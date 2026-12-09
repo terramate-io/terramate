@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/terramate-io/hcl/v2"
 	"github.com/terramate-io/terramate"
 	"github.com/terramate-io/terramate/errors"
 	"github.com/terramate-io/terramate/fs"
@@ -19,21 +18,6 @@ import (
 	"github.com/terramate-io/terramate/run/dag"
 	"github.com/terramate-io/terramate/tg/internal/extract"
 )
-
-// ErrDependencyCycle indicates that the dependencies of Terragrunt modules
-// form a cycle.
-const ErrDependencyCycle errors.Kind = "Terragrunt dependency cycle"
-
-// UndeterminedRead is a place in the configuration of a module that reads a
-// file whose path Terramate cannot determine. Whether such a module is
-// affected by a change of files is not known.
-type UndeterminedRead struct {
-	// Range is the place in the configuration.
-	Range hcl.Range `json:"range"`
-
-	// Reason tells why the path is not known.
-	Reason string `json:"reason"`
-}
 
 // The directories that hold no Terragrunt modules of a project.
 const (
@@ -45,9 +29,13 @@ const (
 // file is parsed once per command.
 var extractor = extract.New()
 
-// loadModuleWithExtractor does what LoadModule does, without the Terragrunt
-// library.
-func loadModuleWithExtractor(rootdir string, dir project.Path, fname string, trackDependencies bool) (*Module, bool, error) {
+// LoadModule loads the Terragrunt module of the configuration file fname in
+// the directory dir of the project at rootdir. It tells if the configuration
+// is a module, which it is when it has a source.
+//
+// The modules of dependency blocks are change triggers of the module only if
+// trackDependencies is set.
+func LoadModule(rootdir string, dir project.Path, fname string, trackDependencies bool) (*Module, bool, error) {
 	absDir := project.AbsPath(rootdir, dir.String())
 	cfgfile := filepath.Join(absDir, fname)
 
@@ -144,9 +132,10 @@ func loadModuleWithExtractor(rootdir string, dir project.Path, fname string, tra
 	return mod, true, nil
 }
 
-// scanModulesWithExtractor does what ScanModules does, without the Terragrunt
-// library.
-func scanModulesWithExtractor(rootdir string, dir project.Path, trackDependencies bool) (Modules, error) {
+// ScanModules scans dir looking for Terragrunt modules. It returns a list of
+// modules with its "DependsOn paths" computed. It fails if the dependencies
+// between the modules form a cycle.
+func ScanModules(rootdir string, dir project.Path, trackDependencies bool) (Modules, error) {
 	absDir := project.AbsPath(rootdir, dir.String())
 	cfgfiles, err := findConfigFiles(absDir)
 	if err != nil {
@@ -159,7 +148,7 @@ func scanModulesWithExtractor(rootdir string, dir project.Path, trackDependencie
 	filesProcessed := map[string]struct{}{}
 	for _, cfgfile := range cfgfiles {
 		cfgdir := project.PrjAbsPath(rootdir, filepath.Dir(cfgfile))
-		mod, isRootModule, err := loadModuleWithExtractor(rootdir, cfgdir, filepath.Base(cfgfile), trackDependencies)
+		mod, isRootModule, err := LoadModule(rootdir, cfgdir, filepath.Base(cfgfile), trackDependencies)
 		if err != nil {
 			fileErrs[cfgfile] = err
 			continue

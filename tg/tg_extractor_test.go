@@ -40,13 +40,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func TestExtractorScanModules(t *testing.T) {
-	t.Parallel()
-	for _, tc := range append(scanTestcases(), extractorTestcases()...) {
-		runScanTestcase(t, tg.ScanModulesWithExtractor, tc)
-	}
-}
-
 const prjSource = `terraform {
   source = "https://some.etc/prj"
 }
@@ -69,8 +62,8 @@ func paths(strs ...string) project.Paths {
 	return res
 }
 
-// extractorTestcases are the cases that only the extractor passes. The
-// embedded Terragrunt library fails them, or behaves differently.
+// extractorTestcases are the cases that the Terragrunt library, which
+// Terramate embedded before, failed or answered differently.
 func extractorTestcases() []testcase {
 	return []testcase{
 		{
@@ -1810,7 +1803,7 @@ dependency "b" {
 			s := sandbox.New(t)
 			s.BuildTree([]string{`f:mod/terragrunt.hcl:` + tc.config})
 
-			_, err := tg.ScanModulesWithExtractor(s.RootDir(), project.NewPath("/"), true)
+			_, err := tg.ScanModules(s.RootDir(), project.NewPath("/"), true)
 			assert.Error(t, err)
 			for _, want := range []string{
 				filepath.Join(s.RootDir(), "mod", "terragrunt.hcl") + tc.wantPos,
@@ -1835,7 +1828,7 @@ inputs = {
 `,
 	})
 
-	modules, err := tg.ScanModulesWithExtractor(s.RootDir(), project.NewPath("/"), true)
+	modules, err := tg.ScanModules(s.RootDir(), project.NewPath("/"), true)
 	assert.NoError(t, err)
 	assert.EqualInts(t, 1, len(modules))
 	assert.EqualInts(t, 1, len(modules[0].UndeterminedReads))
@@ -2022,7 +2015,7 @@ terraform {
 			}
 			s.BuildTree(layout)
 
-			modules, err := tg.ScanModulesWithExtractor(s.RootDir(), project.NewPath("/"), true)
+			modules, err := tg.ScanModules(s.RootDir(), project.NewPath("/"), true)
 			assert.NoError(t, err)
 			assert.EqualInts(t, 1, len(modules))
 			assert.EqualStrings(t, "https://some.etc/prj", modules[0].Source)
@@ -2033,6 +2026,43 @@ terraform {
 			}
 		})
 	}
+}
+
+// A cycle is an error of a scan, which orders the modules. A module that is
+// loaded on its own is not compared with the others, so that the commands
+// that do not order Terragrunt modules work in a project with a cycle.
+func TestLoadModuleDoesNotCheckForDependencyCycles(t *testing.T) {
+	t.Parallel()
+
+	s := sandbox.New(t)
+	s.BuildTree([]string{
+		`f:a/terragrunt.hcl:terraform {
+  source = "https://some.etc/prj"
+}
+
+dependency "b" {
+  config_path = "../b"
+}
+`,
+		`f:b/terragrunt.hcl:terraform {
+  source = "https://some.etc/prj"
+}
+
+dependency "a" {
+  config_path = "../a"
+}
+`,
+	})
+
+	for _, dir := range []string{"/a", "/b"} {
+		mod, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath(dir), "terragrunt.hcl", false)
+		assert.NoError(t, err)
+		assert.IsTrue(t, isModule, "%s is a module", dir)
+		assert.EqualInts(t, 1, len(mod.DependencyBlocks), "dependency blocks of %s", dir)
+	}
+
+	_, err := tg.ScanModules(s.RootDir(), project.NewPath("/"), false)
+	assert.IsTrue(t, errors.IsKind(err, tg.ErrDependencyCycle), "want a dependency cycle error, got: %v", err)
 }
 
 func TestExtractorLoadsModulesFromSeveralGoroutines(t *testing.T) {
@@ -2076,7 +2106,7 @@ terraform {
 	for i := range numModules {
 		go func() {
 			dir := project.NewPath(fmt.Sprintf("/mod%d", i))
-			mod, _, err := tg.LoadModuleWithExtractor(s.RootDir(), dir, "terragrunt.hcl", true)
+			mod, _, err := tg.LoadModule(s.RootDir(), dir, "terragrunt.hcl", true)
 			results <- result{mod: mod, err: err}
 		}()
 	}
@@ -2105,7 +2135,7 @@ func TestExtractorKeepsCommandOutputOffStdoutAndStderr(t *testing.T) {
 
 	var modules tg.Modules
 	stdout, stderr := captureOutput(t, func() {
-		modules, err = tg.ScanModulesWithExtractor(s.RootDir(), project.NewPath("/"), true)
+		modules, err = tg.ScanModules(s.RootDir(), project.NewPath("/"), true)
 	})
 	assert.NoError(t, err)
 	assert.EqualInts(t, 1, len(modules))
@@ -2184,7 +2214,7 @@ include "root" {
 			defer func() { printer.Stderr = origStderr }()
 
 			rootdir := filepath.Join(s.RootDir(), "project")
-			modules, err := tg.ScanModulesWithExtractor(rootdir, project.NewPath("/"), true)
+			modules, err := tg.ScanModules(rootdir, project.NewPath("/"), true)
 			assert.NoError(t, err)
 			assert.EqualInts(t, 1, len(modules))
 			assert.EqualInts(t, 0, len(modules[0].DependsOn))

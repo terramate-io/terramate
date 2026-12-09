@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/gruntwork-io/terragrunt/config"
 	"github.com/rs/zerolog/log"
 	"github.com/terramate-io/terramate/errors"
 )
@@ -102,6 +101,10 @@ func isTerramateFile(filename string) bool {
 	}
 }
 
+// terragruntRootConfigNames are the default names of a Terragrunt
+// configuration file, in lookup order.
+var terragruntRootConfigNames = []string{"terragrunt.hcl", "terragrunt.hcl.json"}
+
 func isTerragruntRootConfig(filename string) bool {
-	return slices.Contains(config.DefaultTerragruntConfigPaths, filename)
+	return slices.Contains(terragruntRootConfigNames, filename)
 }

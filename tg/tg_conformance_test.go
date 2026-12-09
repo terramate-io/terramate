@@ -713,7 +713,7 @@ type terragruntUnit struct {
 func compareWithTerragrunt(t *testing.T, terragrunt, ver, rootdir string, fixture conformanceFixture) {
 	t.Helper()
 
-	scanned, err := tg.ScanModulesWithExtractor(rootdir, project.NewPath("/"), false)
+	scanned, err := tg.ScanModules(rootdir, project.NewPath("/"), false)
 	assert.NoError(t, err, "scanning with the extractor")
 	modules := map[project.Path]*tg.Module{}
 	for _, mod := range scanned {
