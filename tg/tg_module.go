@@ -43,6 +43,10 @@ type (
 		// These represent actual data dependencies and should widen scope for dependency flags.
 		DependencyBlocks project.Paths `json:"dependency_blocks,omitempty"`
 
+		// UndeterminedReads are the places where the module reads a file
+		// whose path cannot be determined.
+		UndeterminedReads []UndeterminedRead `json:"undetermined_reads,omitempty"`
+
 		FilesProcessed map[string]struct{}
 	}
 

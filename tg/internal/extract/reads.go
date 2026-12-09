@@ -1,0 +1,207 @@
+// Copyright 2026 Terramate GmbH
+// SPDX-License-Identifier: MPL-2.0
+
+package extract
+
+import (
+	"path/filepath"
+	"strings"
+
+	"github.com/mitchellh/go-homedir"
+	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
+	"github.com/zclconf/go-cty/cty/function"
+)
+
+// corePrefix is the namespace that the OpenTofu functions are also
+// available in.
+const corePrefix = "core::"
+
+// The functions of Terragrunt that read or locate files.
+const (
+	funcFindInParentFolders  = "find_in_parent_folders"
+	funcReadTerragruntConfig = "read_terragrunt_config"
+	funcReadTfvarsFile       = "read_tfvars_file"
+	funcSopsDecryptFile      = "sops_decrypt_file"
+	funcMarkAsRead           = "mark_as_read"
+	funcMarkGlobAsRead       = "mark_glob_as_read"
+)
+
+// globBoundaryFlag is the option of mark_glob_as_read that sets the
+// directory that the pattern must stay in.
+const globBoundaryFlag = "--terragrunt-boundary"
+
+// tofuReadFuncs are the OpenTofu functions that read files. The path is
+// their first argument.
+var tofuReadFuncs = []string{
+	"file",
+	"filebase64",
+	"filebase64sha256",
+	"filebase64sha512",
+	"fileexists",
+	"filemd5",
+	"fileset",
+	"filesha1",
+	"filesha256",
+	"filesha512",
+	"templatefile",
+}
+
+// trackedFuncs are the functions that read or locate files, with the number
+// of leading arguments that the path depends on.
+var trackedFuncs = func() map[string]int {
+	funcs := map[string]int{
+		funcFindInParentFolders:  1,
+		funcReadTerragruntConfig: 1,
+		funcReadTfvarsFile:       1,
+		funcSopsDecryptFile:      1,
+		funcMarkAsRead:           1,
+		funcMarkGlobAsRead:       3,
+	}
+	for _, name := range tofuReadFuncs {
+		funcs[name] = 1
+	}
+	return funcs
+}()
+
+// pathArgs returns the number of leading arguments that the path of the
+// function with the given name depends on. It is 0 for a function that does
+// not read or locate files.
+func pathArgs(name string) int {
+	return trackedFuncs[strings.TrimPrefix(name, corePrefix)]
+}
+
+// isTrackedFunc tells if the function reads or locates files.
+func isTrackedFunc(name string) bool {
+	return pathArgs(name) > 0
+}
+
+// isReadingFunc tells if the function reads the file at the path that it is
+// given.
+func isReadingFunc(name string) bool {
+	return isTrackedFunc(name) && name != funcFindInParentFolders
+}
+
+// record records the path that the reading function with the given name is
+// called with. It returns false if the path is not known.
+func (s *scope) record(name string, args []cty.Value) bool {
+	name = strings.TrimPrefix(name, corePrefix)
+	for i := 0; i < len(args) && i < pathArgs(name); i++ {
+		if !args[i].IsKnown() {
+			return false
+		}
+	}
+	if name == funcMarkGlobAsRead {
+		if pattern, ok := globPattern(args); ok {
+			s.run.read(globDir(resolvePath(filepath.Dir(s.cfgPath), pattern)))
+		}
+		return true
+	}
+	if len(args) == 0 {
+		return true
+	}
+	path, ok := asString(args[0])
+	if !ok {
+		return true
+	}
+	target := s.readPath(name, path)
+	s.run.read(target)
+	if name == funcReadTerragruntConfig {
+		s.run.readConfig(target)
+	}
+	return true
+}
+
+// readPath returns the file that the reading function with the given name
+// reads when it is called with path.
+func (s *scope) readPath(name, path string) string {
+	switch name {
+	case funcReadTerragruntConfig:
+		target := resolvePath(filepath.Dir(s.cfgPath), path)
+		if isDir(target) {
+			target = defaultConfigPath(target)
+		}
+		return target
+	case funcReadTfvarsFile, funcSopsDecryptFile, funcMarkAsRead:
+		return resolvePath(filepath.Dir(s.cfgPath), path)
+	}
+	if expanded, err := homedir.Expand(path); err == nil {
+		path = expanded
+	}
+	return resolvePath(filepath.Dir(s.file.path), path)
+}
+
+// tracked wraps the reading function fn, so that the path it is called with
+// is recorded, whether or not the call succeeds.
+func (s *scope) tracked(name string, fn function.Function) function.Function {
+	return function.New(&function.Spec{
+		VarParam: anyParam,
+		Type: func(args []cty.Value) (cty.Type, error) {
+			if !s.record(name, args) {
+				s.run.unknownReads++
+				return cty.DynamicPseudoType, nil
+			}
+			return fn.ReturnTypeForValues(args)
+		},
+		Impl: func(args []cty.Value, retType cty.Type) (cty.Value, error) {
+			for i := 0; i < len(args) && i < pathArgs(name); i++ {
+				if !args[i].IsKnown() {
+					return cty.UnknownVal(retType), nil
+				}
+			}
+			return fn.Call(args)
+		},
+	})
+}
+
+// globPattern returns the pattern that mark_glob_as_read is called with.
+func globPattern(args []cty.Value) (string, bool) {
+	var params []string
+	for _, arg := range args {
+		param, ok := asString(arg)
+		if !ok {
+			return "", false
+		}
+		params = append(params, param)
+	}
+	switch {
+	case len(params) > 1 && params[0] == globBoundaryFlag:
+		params = params[2:]
+	case len(params) > 0 && strings.HasPrefix(params[0], globBoundaryFlag+"="):
+		params = params[1:]
+	}
+	if len(params) != 1 {
+		return "", false
+	}
+	return params[0], true
+}
+
+// globDir returns the directory that all matches of the glob pattern are in.
+func globDir(pattern string) string {
+	elems := strings.Split(filepath.ToSlash(pattern), "/")
+	for i, elem := range elems {
+		if strings.ContainsAny(elem, `*?[{\`) {
+			elems = elems[:i]
+			break
+		}
+	}
+	dir := filepath.FromSlash(strings.Join(elems, "/"))
+	if dir == "" {
+		dir = string(filepath.Separator)
+	}
+	return filepath.Clean(dir)
+}
+
+// asString returns the value as a string, if it is known and can be
+// converted to one.
+func asString(val cty.Value) (string, bool) {
+	if !val.IsKnown() || val.IsNull() {
+		return "", false
+	}
+	val, _ = val.Unmark()
+	str, err := convert.Convert(val, cty.String)
+	if err != nil || !str.IsKnown() || str.IsNull() {
+		return "", false
+	}
+	return str.AsString(), true
+}

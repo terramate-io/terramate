@@ -1,0 +1,210 @@
+// Copyright 2026 Terramate GmbH
+// SPDX-License-Identifier: MPL-2.0
+
+package extract
+
+import (
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/terramate-io/hcl/v2"
+	"github.com/terramate-io/hcl/v2/hclsyntax"
+	"github.com/terramate-io/terramate/errors"
+)
+
+// file is a parsed configuration file. It is not changed after it is parsed.
+type file struct {
+	path string
+	body *hclsyntax.Body
+
+	locals       map[string]*hclsyntax.Attribute
+	includes     []*hclsyntax.Block
+	terraform    []*hclsyntax.Block
+	dependency   []*hclsyntax.Block
+	dependencies []*hclsyntax.Block
+	features     []*hclsyntax.Block
+
+	// reads are the calls to the functions that read or locate files.
+	reads []readCall
+
+	// calls are the names of all functions that the file calls.
+	calls map[string]struct{}
+}
+
+// readCall is a call to a function that reads or locates a file.
+type readCall struct {
+	call *hclsyntax.FunctionCallExpr
+
+	// scoped is set when the path of the call depends on a variable that
+	// only exists inside of an expression, like the variable of a for
+	// expression. Such a call cannot be evaluated on its own.
+	scoped bool
+
+	// root is the expression to evaluate for a scoped call: the for
+	// expression that the call is in, or else the expression of its
+	// attribute.
+	root hclsyntax.Expression
+}
+
+// fileEntry is the cached result of parsing a file.
+type fileEntry struct {
+	mu      sync.Mutex
+	parsed  bool
+	modTime time.Time
+	size    int64
+	file    *file
+	err     error
+}
+
+// parse returns the parsed configuration file at path.
+func (x *Extractor) parse(path string) (*file, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, errors.E(err, "reading Terragrunt configuration")
+	}
+	v, _ := x.files.LoadOrStore(path, &fileEntry{})
+	entry := v.(*fileEntry)
+
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if entry.parsed && entry.modTime.Equal(st.ModTime()) && entry.size == st.Size() {
+		return entry.file, entry.err
+	}
+	entry.file, entry.err = parseFile(path)
+	entry.parsed, entry.modTime, entry.size = true, st.ModTime(), st.Size()
+	return entry.file, entry.err
+}
+
+func parseFile(path string) (*file, error) {
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil, errors.E(err, "reading Terragrunt configuration")
+	}
+
+	var body *hclsyntax.Body
+	if strings.HasSuffix(path, ".json") {
+		body, err = parseJSON(src, path)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		parsed, diags := hclsyntax.ParseConfig(src, path, hcl.InitialPos)
+		if diags.HasErrors() {
+			return nil, errors.E(diags)
+		}
+		body = parsed.Body.(*hclsyntax.Body)
+	}
+
+	f := &file{
+		path:   path,
+		body:   body,
+		locals: map[string]*hclsyntax.Attribute{},
+		calls:  map[string]struct{}{},
+	}
+	for _, block := range body.Blocks {
+		switch block.Type {
+		case "locals":
+			for name, attr := range block.Body.Attributes {
+				f.locals[name] = attr
+			}
+		case "include":
+			f.includes = append(f.includes, block)
+		case "terraform":
+			f.terraform = append(f.terraform, block)
+		case "dependency":
+			f.dependency = append(f.dependency, block)
+		case "dependencies":
+			f.dependencies = append(f.dependencies, block)
+		case "feature":
+			f.features = append(f.features, block)
+		}
+	}
+
+	f.collectReads(body)
+	sort.SliceStable(f.reads, func(i, j int) bool {
+		return f.reads[i].call.Range().Start.Byte < f.reads[j].call.Range().Start.Byte
+	})
+	return f, nil
+}
+
+// collectReads finds the calls to the functions that read or locate files in
+// body, wherever they are.
+func (f *file) collectReads(body *hclsyntax.Body) {
+	for _, attr := range body.Attributes {
+		_ = hclsyntax.Walk(attr.Expr, &readCollector{file: f, attr: attr.Expr})
+	}
+	for _, block := range body.Blocks {
+		f.collectReads(block.Body)
+	}
+}
+
+// readCollector collects the function calls of the expression of an
+// attribute.
+type readCollector struct {
+	file *file
+	attr hclsyntax.Expression
+
+	// fors are the for expressions around the node that is visited.
+	fors []*hclsyntax.ForExpr
+}
+
+// Enter implements hclsyntax.Walker.
+func (c *readCollector) Enter(node hclsyntax.Node) hcl.Diagnostics {
+	switch node := node.(type) {
+	case *hclsyntax.ForExpr:
+		c.fors = append(c.fors, node)
+	case *hclsyntax.FunctionCallExpr:
+		c.file.calls[node.Name] = struct{}{}
+		if !isTrackedFunc(node.Name) {
+			break
+		}
+		read := readCall{call: node, root: c.attr, scoped: usesScopedVariable(node)}
+		if read.scoped && len(c.fors) > 0 {
+			// The variable is most likely the one of a for expression.
+			read.root = c.fors[0]
+		}
+		c.file.reads = append(c.file.reads, read)
+	}
+	return nil
+}
+
+// Exit implements hclsyntax.Walker.
+func (c *readCollector) Exit(node hclsyntax.Node) hcl.Diagnostics {
+	if _, ok := node.(*hclsyntax.ForExpr); ok {
+		c.fors = c.fors[:len(c.fors)-1]
+	}
+	return nil
+}
+
+// usesScopedVariable tells if the path of the call depends on a variable that
+// is not one of the variables of a configuration.
+func usesScopedVariable(call *hclsyntax.FunctionCallExpr) bool {
+	for i := 0; i < len(call.Args) && i < pathArgs(call.Name); i++ {
+		for _, traversal := range call.Args[i].Variables() {
+			if _, ok := knownRoots[traversal.RootName()]; !ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// attr returns the attribute of the block with the given name, or nil.
+func attr(block *hclsyntax.Block, name string) *hclsyntax.Attribute {
+	return block.Body.Attributes[name]
+}
+
+// sortedAttrs returns the attributes of body in the order of the file.
+func sortedAttrs(body *hclsyntax.Body) []*hclsyntax.Attribute {
+	attrs := make([]*hclsyntax.Attribute, 0, len(body.Attributes))
+	for _, attr := range body.Attributes {
+		attrs = append(attrs, attr)
+	}
+	sort.Slice(attrs, func(i, j int) bool {
+		return attrs[i].SrcRange.Start.Byte < attrs[j].SrcRange.Start.Byte
+	})
+	return attrs
+}

@@ -17,21 +17,60 @@ import (
 	"github.com/terramate-io/terramate/tg"
 )
 
+// scanFunc is the signature of tg.ScanModules.
+type scanFunc func(rootdir string, dir project.Path, trackDependencies bool) (tg.Modules, error)
+
+type want struct {
+	err     error
+	modules tg.Modules
+}
+
+type testcase struct {
+	name       string
+	layout     []string
+	basedir    project.Path
+	ignoreDeps bool
+	want       want
+
+	// library is what the embedded Terragrunt library returns, where it
+	// differs from want, which is what the extractor returns.
+	library *want
+}
+
 func TestTerragruntScanModules(t *testing.T) {
 	t.Parallel()
-	type want struct {
-		err     error
-		modules tg.Modules
+	for _, tc := range scanTestcases() {
+		if tc.library != nil {
+			tc.want = *tc.library
+		}
+		runScanTestcase(t, tg.ScanModules, tc)
 	}
-	type testcase struct {
-		name       string
-		layout     []string
-		basedir    project.Path
-		ignoreDeps bool
-		want       want
-	}
+}
 
-	for _, tc := range []testcase{
+func runScanTestcase(t *testing.T, scan scanFunc, tc testcase) {
+	t.Run(tc.name, func(t *testing.T) {
+		s := sandbox.New(t)
+		s.BuildTree(tc.layout)
+		basedir := tc.basedir
+		if basedir.String() == "" {
+			basedir = project.NewPath("/")
+		}
+		modules, err := scan(s.RootDir(), basedir, !tc.ignoreDeps)
+		errtest.Assert(t, err, tc.want.err)
+		if err != nil {
+			return
+		}
+		if diff := cmp.Diff(modules, tc.want.modules,
+			cmpopts.IgnoreFields(tg.Module{}, "FilesProcessed"),
+			cmpopts.IgnoreFields(tg.UndeterminedRead{}, "Range"),
+			cmpopts.EquateComparable(project.Path{}), cmpopts.IgnoreUnexported(tg.Module{})); diff != "" {
+			t.Errorf("Diff (want [+], got [-]): %s", diff)
+		}
+	})
+}
+
+func scanTestcases() []testcase {
+	return []testcase{
 		{
 			name: "no terragrunt files",
 		},
@@ -48,11 +87,22 @@ func TestTerragruntScanModules(t *testing.T) {
 			},
 		},
 		{
-			name: "invalid configuration",
+			// The extractor reads only what Terramate needs, so it accepts an
+			// attribute that the embedded version of Terragrunt does not know.
+			name: "terraform block with an unknown attribute",
 			layout: []string{
 				`f:terragrunt.hcl:` + Block("terraform",
 					Str("unknown", "unknown field"),
 				).String(),
+			},
+			library: &want{
+				err: errors.E(tg.ErrParsing),
+			},
+		},
+		{
+			name: "configuration with a syntax error",
+			layout: []string{
+				`f:terragrunt.hcl:terraform {`,
 			},
 			want: want{
 				err: errors.E(tg.ErrParsing),
@@ -925,26 +975,6 @@ func TestTerragruntScanModules(t *testing.T) {
 				},
 			},
 		},
-	} {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			s := sandbox.New(t)
-			s.BuildTree(tc.layout)
-			basedir := tc.basedir
-			if basedir.String() == "" {
-				basedir = project.NewPath("/")
-			}
-			modules, err := tg.ScanModules(s.RootDir(), basedir, !tc.ignoreDeps)
-			errtest.Assert(t, err, tc.want.err)
-			if err != nil {
-				return
-			}
-			if diff := cmp.Diff(modules, tc.want.modules,
-				cmpopts.IgnoreFields(tg.Module{}, "FilesProcessed"),
-				cmpopts.EquateComparable(project.Path{}), cmpopts.IgnoreUnexported(tg.Module{})); diff != "" {
-				t.Errorf("Diff (want [+], got [-]): %s", diff)
-			}
-		})
 	}
 }
 
