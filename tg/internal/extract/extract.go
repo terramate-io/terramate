@@ -621,14 +621,24 @@ func isDir(path string) bool {
 }
 
 // defaultConfigPath returns the path of the configuration file of the
-// directory dir.
+// directory dir. It is the last name that is looked for if the directory
+// has no configuration file, as in Terragrunt.
 func defaultConfigPath(dir string) string {
-	var path string
+	paths := configLookup(dir)
+	return paths[len(paths)-1]
+}
+
+// configLookup returns the paths that are looked at to find the
+// configuration file of the directory dir, in lookup order. The last one is
+// the configuration file, if the directory has one.
+func configLookup(dir string) []string {
+	var paths []string
 	for _, name := range DefaultConfigNames {
-		path = filepath.Join(dir, name)
+		path := filepath.Join(dir, name)
+		paths = append(paths, path)
 		if fileExists(path) {
 			break
 		}
 	}
-	return path
+	return paths
 }

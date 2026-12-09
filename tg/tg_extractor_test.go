@@ -444,6 +444,63 @@ terraform {
 			},
 		},
 		{
+			// Terragrunt looks for terragrunt.hcl and then for
+			// terragrunt.hcl.json. Whichever of them is added changes what
+			// the module reads.
+			name: "module reading the configuration of a directory that has none depends on both names",
+			layout: []string{
+				`d:common`,
+				`f:abc/terragrunt.hcl:locals {
+  common = read_terragrunt_config("../common", { locals = { name = "prj" } })
+}
+
+terraform {
+  source = "https://some.etc/${local.common.locals.name}"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+						DependsOn:  paths("/common/terragrunt.hcl", "/common/terragrunt.hcl.json"),
+					},
+				},
+			},
+		},
+		{
+			// A terragrunt.hcl that is added later is read instead.
+			name: "module reading the configuration of a directory in the JSON syntax depends on both names",
+			layout: []string{
+				`f:common/terragrunt.hcl.json:{
+  "locals": {
+    "name": "prj"
+  }
+}
+`,
+				`f:abc/terragrunt.hcl:locals {
+  common = read_terragrunt_config("../common")
+}
+
+terraform {
+  source = "https://some.etc/${local.common.locals.name}"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+						DependsOn:  paths("/common/terragrunt.hcl", "/common/terragrunt.hcl.json"),
+					},
+				},
+			},
+		},
+		{
 			name: "configuration in the JSON syntax",
 			layout: []string{
 				`f:root.hcl:`,

@@ -118,6 +118,13 @@ func (s *scope) record(name string, args []cty.Value) bool {
 	}
 	s.run.read(target)
 	if name == funcReadTerragruntConfig {
+		// A file that is looked for before the configuration file is read
+		// instead of it once it exists.
+		if dir := resolvePath(filepath.Dir(s.cfgPath), path); isDir(dir) {
+			for _, lookedAt := range configLookup(dir) {
+				s.run.read(lookedAt)
+			}
+		}
 		s.run.readConfig(target)
 	}
 	return true
