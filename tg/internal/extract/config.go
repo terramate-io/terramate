@@ -15,31 +15,33 @@ import (
 
 // readConfig is a configuration that is read with read_terragrunt_config.
 type readConfig struct {
+	path string
+
+	// scope evaluates the configuration. It is nil if the configuration has
+	// no value to evaluate.
+	scope *scope
+
 	evaluating bool
+	evaluated  bool
 
 	val     cty.Value
 	reasons []string
 	err     error
 }
 
-// readConfig evaluates the configuration at path as a whole, once, and
-// records the files that it reads.
+// readConfig records, once, the files that the configuration at path reads.
+// Its value is not needed for that, so it is only evaluated when it is asked
+// for.
 func (r *run) readConfig(path string) *readConfig {
 	if read, ok := r.readConfigs[path]; ok {
-		if read.evaluating {
-			return &readConfig{
-				val:     cty.DynamicVal,
-				reasons: []string{path + " reads itself"},
-			}
-		}
 		return read
 	}
-	read := &readConfig{evaluating: true}
+	read := &readConfig{path: path}
 	r.readConfigs[path] = read
-	defer func() { read.evaluating = false }()
 
 	switch filepath.Base(path) {
 	case stackFileName, valuesFileName:
+		read.evaluated = true
 		read.val = cty.DynamicVal
 		read.reasons = []string{"the values of Terragrunt Stacks are not known to Terramate"}
 		return read
@@ -55,7 +57,7 @@ func (r *run) readConfig(path string) *readConfig {
 		read.err = err
 		return read
 	}
-	read.val, read.reasons = s.readValue()
+	read.scope = s
 
 	s.sweep()
 	for _, inc := range s.includes {
@@ -63,6 +65,27 @@ func (r *run) readConfig(path string) *readConfig {
 		inc.scope.sweep()
 	}
 	return read
+}
+
+// value returns what read_terragrunt_config returns for the configuration,
+// and why parts of it are not known. The configuration is evaluated as a
+// whole, once.
+func (read *readConfig) value() (cty.Value, []string, error) {
+	switch {
+	case read.err != nil:
+		return cty.DynamicVal, nil, read.err
+	case read.evaluated:
+		return read.val, read.reasons, nil
+	case read.evaluating || read.scope == nil:
+		// The scope is nil while the includes of the configuration are
+		// loaded.
+		return cty.DynamicVal, []string{read.path + " reads itself"}, nil
+	}
+	read.evaluating = true
+	read.val, read.reasons = read.scope.readValue()
+	read.evaluating = false
+	read.evaluated = true
+	return read.val, read.reasons, nil
 }
 
 // shallowMergeLevels are the levels of keys that the shallow merge of an

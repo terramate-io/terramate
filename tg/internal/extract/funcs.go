@@ -463,14 +463,14 @@ func (s *scope) readTerragruntConfigFunc() function.Function {
 				}
 				return cty.DynamicVal, errors.E("the Terragrunt configuration %s does not exist", target)
 			}
-			read := s.run.readConfig(target)
-			if read.err != nil {
-				return cty.DynamicVal, read.err
+			val, reasons, err := s.run.readConfig(target).value()
+			if err != nil {
+				return cty.DynamicVal, err
 			}
-			for _, reason := range read.reasons {
+			for _, reason := range reasons {
 				s.run.reason("%s", reason)
 			}
-			return read.val, nil
+			return val, nil
 		},
 	})
 }

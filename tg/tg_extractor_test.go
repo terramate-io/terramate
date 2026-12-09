@@ -1817,6 +1817,49 @@ terraform {
 `,
 			wantRan: []bool{false, true, true},
 		},
+		{
+			// The files that the read configuration reads are tracked without
+			// its values.
+			name: "commands of a configuration that is read and that no fact depends on",
+			root: `locals {
+  unused = %[1]s
+}
+
+inputs = {
+  id = %[2]s
+}
+`,
+			config: `terraform {
+  source = "https://some.etc/prj"
+}
+
+inputs = {
+  common = read_terragrunt_config(find_in_parent_folders("root.hcl"))
+}
+`,
+			wantRan: []bool{false, false},
+		},
+		{
+			// A configuration that is read is evaluated as a whole.
+			name: "commands of a configuration that is read and that the source depends on",
+			root: `locals {
+  module = %[1]s
+}
+
+inputs = {
+  id = %[2]s
+}
+`,
+			config: `locals {
+  common = read_terragrunt_config(find_in_parent_folders("root.hcl"))
+}
+
+terraform {
+  source = "https://some.etc/${local.common.locals.module}"
+}
+`,
+			wantRan: []bool{true, true},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
