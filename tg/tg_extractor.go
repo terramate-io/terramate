@@ -81,7 +81,9 @@ func loadModuleWithExtractor(rootdir string, dir project.Path, fname string, tra
 		if err != nil {
 			return nil, true, errors.E(err, "normalizing local path %q", mod.Source)
 		}
-		mod.Source = rel
+		// The source of a local module starts with "./" or "../", also on
+		// Windows.
+		mod.Source = filepath.ToSlash(rel)
 	}
 
 	dependsOn := map[project.Path]struct{}{}
