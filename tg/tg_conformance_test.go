@@ -1,0 +1,931 @@
+// Copyright 2026 Terramate GmbH
+// SPDX-License-Identifier: MPL-2.0
+
+package tg_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/hashicorp/go-version"
+	"github.com/madlambda/spells/assert"
+	"github.com/terramate-io/terramate/project"
+	"github.com/terramate-io/terramate/test/sandbox"
+	"github.com/terramate-io/terramate/tf"
+	"github.com/terramate-io/terramate/tg"
+)
+
+const (
+	// terragruntBinariesEnv is the directory with the Terragrunt binaries of
+	// the conformance suite, as hack/install-terragrunt-versions.sh installs
+	// them.
+	terragruntBinariesEnv = "TM_TEST_TERRAGRUNT_BINARIES"
+
+	// terragruntRequiredEnv makes the conformance suite fail, instead of
+	// skip, when it cannot run.
+	terragruntRequiredEnv = "TM_TEST_TERRAGRUNT_REQUIRED"
+
+	// terragruntVersionsFile lists the Terragrunt versions that the extractor
+	// is verified against.
+	terragruntVersionsFile = "testdata/conformance/terragrunt-versions.txt"
+
+	// terragruntReportsReads is the first Terragrunt version whose find
+	// command reports the files that a unit reads.
+	terragruntReportsReads = "0.91.3"
+
+	terragruntTimeout = 2 * time.Minute
+)
+
+// conformanceFixture is a project that is given to the extractor and to
+// Terragrunt, to compare what they say about it.
+type conformanceFixture struct {
+	name   string
+	layout []string
+
+	// since is the first of the verified Terragrunt versions that evaluates
+	// the fixture. It is empty if all versions do.
+	since string
+
+	// reads are files that Terragrunt must report as read, in the versions
+	// that report reads. They make sure that the comparison of the reads
+	// compares something.
+	reads []string
+}
+
+// TestExtractorConformsToTerragrunt compares the facts of the extractor with
+// the facts that Terragrunt reports, for each Terragrunt version that the
+// extractor is verified against.
+//
+// Terragrunt reports the source, the dependencies and the var files of a
+// unit with its render command, and the files that a unit reads with its
+// find command. The dependencies are not taken from the find command, because
+// before Terragrunt 1.0.0 it also lists the disabled dependencies.
+func TestExtractorConformsToTerragrunt(t *testing.T) {
+	t.Parallel()
+	for _, ver := range terragruntVersions(t) {
+		t.Run("terragrunt "+ver, func(t *testing.T) {
+			t.Parallel()
+			terragrunt := terragruntBinary(t, ver)
+			for _, fixture := range conformanceFixtures() {
+				if fixture.since != "" && olderThan(t, ver, fixture.since) {
+					continue
+				}
+				t.Run(fixture.name, func(t *testing.T) {
+					t.Parallel()
+					s := sandbox.New(t)
+					s.BuildTree(fixture.layout)
+					compareWithTerragrunt(t, terragrunt, ver, s.RootDir(), fixture)
+				})
+			}
+		})
+	}
+}
+
+func conformanceFixtures() []conformanceFixture {
+	return []conformanceFixture{
+		{
+			name: "units with and without a source",
+			layout: []string{
+				`f:modules/local/main.tf:# a module`,
+				`f:remote/terragrunt.hcl:` + prjSource,
+				`f:local/terragrunt.hcl:terraform {
+  source = "../modules/local"
+}
+`,
+				`f:absolute/terragrunt.hcl:terraform {
+  source = "${get_terragrunt_dir()}/../modules/local"
+}
+`,
+				`f:no-terraform-block/terragrunt.hcl:locals {
+  name = "prj"
+}
+`,
+				`f:no-source/terragrunt.hcl:terraform {
+  extra_arguments "lock" {
+    commands  = ["plan"]
+    arguments = ["-lock=false"]
+  }
+}
+`,
+			},
+		},
+		{
+			name: "dependency blocks and dependencies",
+			layout: []string{
+				`f:app/terragrunt.hcl:` + prjSource + `
+locals {
+  with_queue = true
+  with_mail  = false
+}
+
+dependency "vpc" {
+  config_path  = "../vpc"
+  skip_outputs = true
+
+  mock_outputs = {
+    id = "mock"
+  }
+}
+
+dependency "cache" {
+  config_path = "../cache"
+  enabled     = false
+}
+
+dependency "queue" {
+  config_path  = "${get_terragrunt_dir()}/../queue"
+  enabled      = local.with_queue
+  skip_outputs = true
+}
+
+dependency "mail" {
+  config_path  = "../mail"
+  enabled      = local.with_mail
+  skip_outputs = true
+}
+
+dependencies {
+  paths = ["../db", "../vpc", "${get_terragrunt_dir()}/../dns"]
+}
+
+inputs = {
+  vpc_id = dependency.vpc.outputs.id
+}
+`,
+				`f:vpc/terragrunt.hcl:` + prjSource,
+				`f:cache/terragrunt.hcl:` + prjSource,
+				`f:queue/terragrunt.hcl:` + prjSource,
+				`f:mail/terragrunt.hcl:` + prjSource,
+				`f:db/terragrunt.hcl:` + prjSource,
+				`f:dns/terragrunt.hcl:` + prjSource,
+			},
+		},
+		{
+			name: "include with the path functions",
+			layout: []string{
+				`f:root.hcl:locals {
+  region = "eu-central-1"
+}
+
+terraform {
+  source = "https://some.etc/${path_relative_to_include()}"
+}
+
+dependency "vpc" {
+  config_path  = "${get_parent_terragrunt_dir()}/vpc"
+  skip_outputs = true
+}
+
+dependencies {
+  paths = [
+    "${get_parent_terragrunt_dir()}/shared",
+    "${get_terragrunt_dir()}/${path_relative_from_include()}/network",
+    "${get_original_terragrunt_dir()}/../sibling",
+  ]
+}
+
+inputs = {
+  region = local.region
+}
+`,
+				`f:envs/dev/app/terragrunt.hcl:include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+dependency "db" {
+  config_path  = "../db"
+  skip_outputs = true
+}
+`,
+				`f:envs/dev/db/terragrunt.hcl:` + prjSource,
+				`f:envs/dev/sibling/terragrunt.hcl:` + prjSource,
+				`f:vpc/terragrunt.hcl:` + prjSource,
+				`f:shared/terragrunt.hcl:` + prjSource,
+				`f:network/terragrunt.hcl:` + prjSource,
+			},
+		},
+		{
+			name: "include with shallow merge",
+			layout: []string{
+				`f:root.hcl:terraform {
+  source = "https://some.etc/root"
+
+  extra_arguments "root" {
+    commands           = ["plan"]
+    required_var_files = ["${get_parent_terragrunt_dir()}/root.tfvars"]
+  }
+
+  extra_arguments "common" {
+    commands           = ["plan"]
+    required_var_files = ["${get_parent_terragrunt_dir()}/common.tfvars"]
+  }
+}
+
+dependency "vpc" {
+  config_path = "../vpc"
+  enabled     = false
+}
+
+dependency "db" {
+  config_path  = "../db"
+  skip_outputs = true
+}
+
+dependencies {
+  paths = ["../shared"]
+}
+`,
+				`f:app/terragrunt.hcl:include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+terraform {
+  extra_arguments "common" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/app.tfvars"]
+  }
+}
+
+dependency "vpc" {
+  config_path  = "../network"
+  skip_outputs = true
+}
+
+dependencies {
+  paths = ["../cache"]
+}
+`,
+				`f:keeps/terragrunt.hcl:include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+terraform {
+  source = "https://some.etc/keeps"
+}
+`,
+				`f:vpc/terragrunt.hcl:` + prjSource,
+				`f:network/terragrunt.hcl:` + prjSource,
+				`f:db/terragrunt.hcl:` + prjSource,
+				`f:shared/terragrunt.hcl:` + prjSource,
+				`f:cache/terragrunt.hcl:` + prjSource,
+			},
+		},
+		{
+			name: "exposed include with deep merge",
+			layout: []string{
+				`f:root.hcl:locals {
+  module = "app"
+}
+
+terraform {
+  source = "https://some.etc/root"
+
+  extra_arguments "common" {
+    commands           = ["plan"]
+    required_var_files = ["${get_parent_terragrunt_dir()}/common.tfvars"]
+  }
+}
+
+dependency "vpc" {
+  config_path = "${get_parent_terragrunt_dir()}/vpc"
+  enabled     = false
+}
+
+dependency "db" {
+  config_path  = "${get_parent_terragrunt_dir()}/db"
+  skip_outputs = true
+}
+
+dependencies {
+  paths = ["${get_parent_terragrunt_dir()}/shared"]
+}
+`,
+				`f:app/terragrunt.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  expose         = true
+  merge_strategy = "deep"
+}
+
+terraform {
+  source = "https://some.etc/${include.root.locals.module}"
+
+  extra_arguments "common" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/app.tfvars"]
+  }
+}
+
+dependency "vpc" {
+  config_path  = "../network"
+  skip_outputs = true
+}
+
+dependencies {
+  paths = ["../cache"]
+}
+`,
+				`f:vpc/terragrunt.hcl:` + prjSource,
+				`f:network/terragrunt.hcl:` + prjSource,
+				`f:db/terragrunt.hcl:` + prjSource,
+				`f:shared/terragrunt.hcl:` + prjSource,
+				`f:cache/terragrunt.hcl:` + prjSource,
+			},
+		},
+		{
+			name: "several includes",
+			layout: []string{
+				`f:first.hcl:terraform {
+  source = "https://some.etc/first"
+}
+
+dependency "vpc" {
+  config_path  = "../vpc"
+  skip_outputs = true
+}
+
+dependencies {
+  paths = ["../shared"]
+}
+`,
+				`f:second.hcl:terraform {
+  source = "https://some.etc/second"
+}
+
+dependency "vpc" {
+  config_path  = "../network"
+  skip_outputs = true
+}
+
+dependencies {
+  paths = ["../cache"]
+}
+`,
+				`f:ignored.hcl:terraform {
+  source = "https://some.etc/ignored"
+}
+
+dependencies {
+  paths = ["../ignored"]
+}
+`,
+				`f:app/terragrunt.hcl:include "first" {
+  path = "../first.hcl"
+}
+
+include "second" {
+  path = "${get_terragrunt_dir()}/../second.hcl"
+}
+
+include "ignored" {
+  path           = "../ignored.hcl"
+  merge_strategy = "no_merge"
+}
+`,
+				`f:deep/terragrunt.hcl:include "first" {
+  path           = "../first.hcl"
+  merge_strategy = "deep"
+}
+
+include "second" {
+  path           = "../second.hcl"
+  merge_strategy = "deep"
+}
+`,
+				`f:vpc/terragrunt.hcl:` + prjSource,
+				`f:network/terragrunt.hcl:` + prjSource,
+				`f:shared/terragrunt.hcl:` + prjSource,
+				`f:cache/terragrunt.hcl:` + prjSource,
+				`f:ignored/terragrunt.hcl:` + prjSource,
+			},
+		},
+		{
+			name: "include without label",
+			layout: []string{
+				`f:terragrunt.hcl:locals {
+  team = "platform"
+}
+
+dependencies {
+  paths = ["${get_parent_terragrunt_dir()}/shared"]
+}
+`,
+				`f:svc/api/terragrunt.hcl:include {
+  path = find_in_parent_folders()
+}
+
+terraform {
+  source = "https://some.etc/${path_relative_to_include()}"
+}
+`,
+				`f:shared/terragrunt.hcl:` + prjSource,
+			},
+		},
+		{
+			name: "var files",
+			layout: []string{
+				`f:common.tfvars:hello = "world"`,
+				`f:app/terragrunt.hcl:terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = get_terraform_commands_that_need_vars()
+    required_var_files = [find_in_parent_folders("common.tfvars")]
+    optional_var_files = ["${get_terragrunt_dir()}/optional.tfvars", "relative.tfvars"]
+    arguments          = ["-var-file=${get_terragrunt_dir()}/../argument.tfvars", "-lock=false", "-var", "name=value"]
+  }
+
+  extra_arguments "more" {
+    commands  = ["apply"]
+    arguments = ["-var-file=more.tfvars"]
+  }
+}
+`,
+			},
+		},
+		{
+			name: "files read",
+			layout: []string{
+				`f:data.txt:data`,
+				`f:env.hcl:locals {
+  env  = "dev"
+  data = file("data.txt")
+}
+`,
+				`f:region.hcl:locals {
+  region = "eu-central-1"
+}
+`,
+				`f:app/tpl.tftpl:hello ${name}`,
+				`f:app/encoded.bin:content`,
+				`f:app/vars.tfvars:name = "prj"`,
+				`f:app/marked.txt:content`,
+				`f:app/terragrunt.hcl:locals {
+  env      = read_terragrunt_config(find_in_parent_folders("env.hcl"))
+  region   = read_terragrunt_config("../region.hcl")
+  fallback = read_terragrunt_config("../missing.hcl", { locals = { name = "fallback" } })
+  rendered = templatefile("tpl.tftpl", { name = "world" })
+  encoded  = filebase64("${get_terragrunt_dir()}/encoded.bin")
+  exists   = fileexists("${get_terragrunt_dir()}/maybe.txt")
+  vars     = jsondecode(read_tfvars_file("vars.tfvars"))
+  marked   = mark_as_read("${get_terragrunt_dir()}/marked.txt")
+  docs     = [for name in ["tpl", "encoded"] : fileexists("${name}.txt")]
+}
+
+terraform {
+  source = "https://some.etc/${local.env.locals.env}/${local.region.locals.region}/${local.fallback.locals.name}/${local.vars.name}"
+}
+`,
+			},
+			reads: []string{"/env.hcl", "/region.hcl"},
+		},
+		{
+			name:  "glob marked as read",
+			since: "1.2.4",
+			layout: []string{
+				`f:config/app/a.yaml:a: 1`,
+				`f:config/db/b.yaml:b: 2`,
+				`f:app/terragrunt.hcl:` + prjSource + `
+locals {
+  files = mark_glob_as_read("${get_terragrunt_dir()}/../config/**/*.yaml")
+}
+`,
+			},
+			reads: []string{"/config/app/a.yaml", "/config/db/b.yaml"},
+		},
+		{
+			name: "values of functions",
+			layout: []string{
+				`f:env/app/terragrunt.hcl:feature "tier" {
+  default = "basic"
+}
+
+locals {
+  name    = "prj"
+  full    = "${local.name}-${feature.tier.value}"
+  command = run_cmd("--terragrunt-quiet", "echo", "from-command")
+  env     = get_env("TM_TEST_TG_CONFORMANCE_UNSET", "from-default")
+  dirs    = split("/", get_path_from_repo_root())
+  merged  = merge({ a = "1" }, { b = "2" })
+}
+
+terraform {
+  source = "https://some.etc/${local.full}/${local.command}/${local.env}/${local.dirs[0]}/${basename(get_terragrunt_dir())}/${local.merged.b}"
+}
+
+dependencies {
+  paths = [
+    "${get_repo_root()}/shared",
+    "${get_terragrunt_dir()}/${get_path_to_repo_root()}/network",
+  ]
+}
+`,
+				`f:shared/terragrunt.hcl:` + prjSource,
+				`f:network/terragrunt.hcl:` + prjSource,
+			},
+		},
+		{
+			name: "JSON syntax",
+			layout: []string{
+				`f:root.hcl:dependencies {
+  paths = ["../shared"]
+}
+`,
+				`f:common.tfvars:hello = "world"`,
+				`f:app/terragrunt.hcl.json:{
+  "include": {
+    "root": {
+      "path": "${find_in_parent_folders(\"root.hcl\")}"
+    }
+  },
+  "locals": {
+    "name": "prj"
+  },
+  "terraform": {
+    "source": "https://some.etc/${local.name}",
+    "extra_arguments": {
+      "vars": {
+        "commands": ["plan"],
+        "required_var_files": ["${find_in_parent_folders(\"common.tfvars\")}"]
+      }
+    }
+  },
+  "dependency": {
+    "vpc": {
+      "config_path": "../vpc",
+      "skip_outputs": true
+    },
+    "cache": {
+      "config_path": "../cache",
+      "enabled": false
+    }
+  },
+  "dependencies": {
+    "paths": ["../db"]
+  },
+  "inputs": {
+    "count": 2,
+    "enabled": true
+  }
+}
+`,
+				`f:bare/terragrunt.hcl.json:{
+  "include": {
+    "path": "../root.hcl"
+  },
+  "terraform": {
+    "source": "https://some.etc/bare"
+  }
+}
+`,
+				`f:vpc/terragrunt.hcl:` + prjSource,
+				`f:cache/terragrunt.hcl:` + prjSource,
+				`f:db/terragrunt.hcl:` + prjSource,
+				`f:shared/terragrunt.hcl:` + prjSource,
+			},
+		},
+	}
+}
+
+// terragruntUnit is what Terragrunt reports about a unit.
+type terragruntUnit struct {
+	source           string
+	dependencyBlocks project.Paths
+	after            project.Paths
+	varFiles         project.Paths
+}
+
+// compareWithTerragrunt compares what the extractor and what Terragrunt say
+// about the project at rootdir.
+func compareWithTerragrunt(t *testing.T, terragrunt, ver, rootdir string, fixture conformanceFixture) {
+	t.Helper()
+
+	scanned, err := tg.ScanModulesWithExtractor(rootdir, project.NewPath("/"), false)
+	assert.NoError(t, err, "scanning with the extractor")
+	modules := map[project.Path]*tg.Module{}
+	for _, mod := range scanned {
+		modules[mod.Path] = mod
+	}
+
+	for _, dir := range configDirs(t, rootdir) {
+		unit := renderUnit(t, terragrunt, rootdir, dir)
+		mod, isModule := modules[dir]
+		switch {
+		case unit.source == "" && isModule:
+			t.Errorf("%s: Terragrunt has no source, the extractor has the module %+v", dir, mod)
+			continue
+		case unit.source != "" && !isModule:
+			t.Errorf("%s: Terragrunt has the source %q, the extractor has no module", dir, unit.source)
+			continue
+		case !isModule:
+			continue
+		}
+
+		if unit.source != mod.Source {
+			t.Errorf("%s: source: Terragrunt %q, extractor %q", dir, unit.source, mod.Source)
+		}
+		if diff := cmp.Diff(unit.dependencyBlocks.Strings(), mod.DependencyBlocks.Strings()); diff != "" {
+			t.Errorf("%s: dependency blocks (-Terragrunt +extractor):\n%s", dir, diff)
+		}
+		if diff := cmp.Diff(unit.after.Strings(), mod.After.Strings()); diff != "" {
+			t.Errorf("%s: dependencies (-Terragrunt +extractor):\n%s", dir, diff)
+		}
+		for _, file := range unit.varFiles {
+			if !triggers(mod, file) {
+				t.Errorf("%s: Terragrunt passes the var file %s, the extractor only has %v", dir, file, mod.DependsOn)
+			}
+		}
+	}
+
+	if olderThan(t, ver, terragruntReportsReads) {
+		return
+	}
+
+	var reported project.Paths
+	for dir, files := range findReads(t, terragrunt, rootdir) {
+		mod, isModule := modules[dir]
+		if !isModule {
+			continue
+		}
+		for _, file := range files {
+			if file == mod.ConfigFile || inLocalSource(mod, file) {
+				continue
+			}
+			reported = append(reported, file)
+			if !triggers(mod, file) {
+				t.Errorf("%s: Terragrunt reads %s, the extractor only has %v", dir, file, mod.DependsOn)
+			}
+		}
+	}
+	for _, read := range fixture.reads {
+		if !slices.Contains(reported, project.NewPath(read)) {
+			t.Errorf("Terragrunt does not report %s as read, only %v", read, reported)
+		}
+	}
+}
+
+// triggers tells if a change of the file marks the module as changed: the
+// module depends on the file, or on a directory that the file is in.
+func triggers(mod *tg.Module, file project.Path) bool {
+	for _, dep := range mod.DependsOn {
+		if dep == file || file.HasDirPrefix(dep.String()) {
+			return true
+		}
+	}
+	return false
+}
+
+// inLocalSource tells if the file is in the local source of the module.
+// Terragrunt reports the files of a local source as read, since version
+// 1.2.4. Terramate tracks a local source as a Terraform module instead.
+func inLocalSource(mod *tg.Module, file project.Path) bool {
+	if !(tf.Module{Source: mod.Source}).IsLocal() {
+		return false
+	}
+	return file.HasDirPrefix(mod.Path.Join(mod.Source).String())
+}
+
+// configDirs returns the directories of rootdir that have a Terragrunt
+// configuration.
+func configDirs(t *testing.T, rootdir string) project.Paths {
+	t.Helper()
+	var dirs project.Paths
+	err := filepath.WalkDir(rootdir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() && entry.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		if entry.Name() == "terragrunt.hcl" || entry.Name() == "terragrunt.hcl.json" {
+			dirs = append(dirs, project.PrjAbsPath(rootdir, filepath.Dir(path)))
+		}
+		return nil
+	})
+	assert.NoError(t, err, "finding the configurations of the fixture")
+	return dirs
+}
+
+// renderUnit returns what the render command of Terragrunt says about the
+// unit at dir.
+func renderUnit(t *testing.T, terragrunt, rootdir string, dir project.Path) terragruntUnit {
+	t.Helper()
+
+	absdir := project.AbsPath(rootdir, dir.String())
+	out := runTerragrunt(t, terragrunt, absdir, "render", "--json")
+
+	var rendered struct {
+		Terraform *struct {
+			Source         *string `json:"source"`
+			ExtraArguments map[string]struct {
+				Arguments        []string `json:"arguments"`
+				RequiredVarFiles []string `json:"required_var_files"`
+				OptionalVarFiles []string `json:"optional_var_files"`
+			} `json:"extra_arguments"`
+		} `json:"terraform"`
+		Dependency map[string]struct {
+			ConfigPath string `json:"config_path"`
+			Enabled    *bool  `json:"enabled"`
+		} `json:"dependency"`
+		Dependencies *struct {
+			Paths []string `json:"paths"`
+		} `json:"dependencies"`
+	}
+	assert.NoError(t, json.Unmarshal(out, &rendered), "parsing the rendered unit %s: %s", dir, out)
+
+	// A path of the unit is relative to its directory.
+	prjPath := func(path string) project.Path {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(absdir, path)
+		}
+		return project.PrjAbsPath(rootdir, filepath.Clean(path))
+	}
+
+	var unit terragruntUnit
+	if rendered.Terraform != nil {
+		if rendered.Terraform.Source != nil {
+			unit.source = *rendered.Terraform.Source
+		}
+		for _, args := range rendered.Terraform.ExtraArguments {
+			for _, file := range slices.Concat(args.RequiredVarFiles, args.OptionalVarFiles) {
+				unit.varFiles = append(unit.varFiles, prjPath(file))
+			}
+			for _, arg := range args.Arguments {
+				if file, ok := strings.CutPrefix(arg, "-var-file="); ok {
+					unit.varFiles = append(unit.varFiles, prjPath(file))
+				}
+			}
+		}
+	}
+
+	// Terramate makes a local source that is an absolute path relative to
+	// the module.
+	if filepath.IsAbs(unit.source) {
+		rel, err := filepath.Rel(absdir, filepath.Clean(unit.source))
+		assert.NoError(t, err)
+		unit.source = rel
+	}
+
+	for _, dep := range rendered.Dependency {
+		if dep.Enabled != nil && !*dep.Enabled {
+			continue
+		}
+		unit.dependencyBlocks = append(unit.dependencyBlocks, prjPath(dep.ConfigPath))
+	}
+	unit.after = slices.Clone(unit.dependencyBlocks)
+	if rendered.Dependencies != nil {
+		for _, path := range rendered.Dependencies.Paths {
+			unit.after = append(unit.after, prjPath(path))
+		}
+	}
+
+	unit.dependencyBlocks = sortedPaths(unit.dependencyBlocks)
+	unit.after = sortedPaths(unit.after)
+	unit.varFiles = sortedPaths(unit.varFiles)
+	return unit
+}
+
+// findReads returns the files that each unit of rootdir reads, as the find
+// command of Terragrunt reports them.
+func findReads(t *testing.T, terragrunt, rootdir string) map[project.Path]project.Paths {
+	t.Helper()
+
+	out := runTerragrunt(t, terragrunt, rootdir, "find", "--json", "--reading")
+	var found []struct {
+		Path    string   `json:"path"`
+		Reading []string `json:"reading"`
+	}
+	assert.NoError(t, json.Unmarshal(out, &found), "parsing the found units: %s", out)
+
+	// The paths are relative to the directory of the command.
+	prjPath := func(path string) project.Path {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(rootdir, path)
+		}
+		return project.PrjAbsPath(rootdir, filepath.Clean(path))
+	}
+
+	reads := map[project.Path]project.Paths{}
+	for _, unit := range found {
+		for _, file := range unit.Reading {
+			dir := prjPath(unit.Path)
+			reads[dir] = append(reads[dir], prjPath(file))
+		}
+	}
+	return reads
+}
+
+// runTerragrunt runs a Terragrunt command in dir and returns what it prints.
+func runTerragrunt(t *testing.T, terragrunt, dir string, args ...string) []byte {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), terragruntTimeout)
+	defer cancel()
+
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, terragrunt, args...)
+	cmd.Dir = dir
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	// The settings of the environment must not change what Terragrunt
+	// reports.
+	for _, env := range os.Environ() {
+		if !strings.HasPrefix(env, "TG_") && !strings.HasPrefix(env, "TERRAGRUNT_") {
+			cmd.Env = append(cmd.Env, env)
+		}
+	}
+	cmd.Env = append(cmd.Env, "TG_NON_INTERACTIVE=true", "TG_NO_COLOR=true", "TG_LOG_LEVEL=error")
+
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("%s %s in %s: %v\n%s", filepath.Base(terragrunt), strings.Join(args, " "), dir, err, stderr.String())
+	}
+	return stdout.Bytes()
+}
+
+// terragruntVersions returns the Terragrunt versions that the extractor is
+// verified against.
+func terragruntVersions(t *testing.T) []string {
+	t.Helper()
+
+	file, err := os.Open(terragruntVersionsFile)
+	assert.NoError(t, err)
+	defer func() { assert.NoError(t, file.Close()) }()
+
+	var versions []string
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
+			continue
+		}
+		if !slices.Contains(versions, fields[0]) {
+			versions = append(versions, fields[0])
+		}
+	}
+	assert.NoError(t, scanner.Err())
+	assert.IsTrue(t, len(versions) > 0, "no Terragrunt version in %s", terragruntVersionsFile)
+	return versions
+}
+
+// terragruntBinary returns the path of the Terragrunt binary of a version.
+// The test is skipped if it cannot run, or fails if the conformance suite is
+// required.
+func terragruntBinary(t *testing.T, ver string) string {
+	t.Helper()
+
+	cannotRun := func(format string, args ...any) {
+		t.Helper()
+		if os.Getenv(terragruntRequiredEnv) != "" {
+			t.Fatalf(format, args...)
+		}
+		t.Skipf(format, args...)
+	}
+
+	dir := os.Getenv(terragruntBinariesEnv)
+	if dir == "" {
+		cannotRun("%s is not set. Install the Terragrunt versions with "+
+			"./hack/install-terragrunt-versions.sh <directory> and set it to the directory",
+			terragruntBinariesEnv)
+	}
+	terragrunt, err := filepath.Abs(filepath.Join(dir, "terragrunt-"+ver))
+	assert.NoError(t, err)
+	if _, err := os.Stat(terragrunt); err != nil {
+		cannotRun("Terragrunt %s is not installed: %v. Install it with "+
+			"./hack/install-terragrunt-versions.sh %s", ver, err, dir)
+	}
+
+	// The render command of Terragrunt asks OpenTofu or Terraform for its
+	// version.
+	_, tofuErr := exec.LookPath("tofu")
+	_, terraformErr := exec.LookPath("terraform")
+	if tofuErr != nil && terraformErr != nil {
+		cannotRun("Terragrunt needs tofu or terraform, and none is installed")
+	}
+	return terragrunt
+}
+
+// olderThan tells if the version ver is older than the version other.
+func olderThan(t *testing.T, ver, other string) bool {
+	t.Helper()
+	v, err := version.NewVersion(ver)
+	assert.NoError(t, err)
+	o, err := version.NewVersion(other)
+	assert.NoError(t, err)
+	return v.LessThan(o)
+}
+
+func sortedPaths(paths project.Paths) project.Paths {
+	paths.Sort()
+	return slices.Compact(paths)
+}
