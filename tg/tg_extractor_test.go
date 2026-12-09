@@ -1011,27 +1011,511 @@ include "root" {
 			},
 			want: want{err: errors.E(tg.ErrParsing)},
 		},
+
+		// Attributes that are null are not set.
+		{
+			name: "dependency block whose enabled is null",
+			layout: []string{
+				`f:a/terragrunt.hcl:` + prjSource + `
+dependency "b" {
+  config_path = "../b"
+  enabled     = null
+}
+`,
+				`f:b/terragrunt.hcl:` + prjSource,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:             project.NewPath("/a"),
+						Source:           "https://some.etc/prj",
+						ConfigFile:       project.NewPath("/a/terragrunt.hcl"),
+						After:            paths("/b"),
+						DependencyBlocks: paths("/b"),
+						DependsOn:        paths("/b"),
+					},
+					module("/b"),
+				},
+			},
+		},
+		{
+			name: "source that is null",
+			layout: []string{
+				`f:a/terragrunt.hcl:terraform {
+  source = null
+}
+`,
+				`f:b/terragrunt.hcl:` + prjSource,
+			},
+			want: want{
+				modules: tg.Modules{module("/b")},
+			},
+		},
+		{
+			name: "include whose merge strategy and expose are null",
+			layout: []string{
+				`f:root.hcl:` + prjSource,
+				`f:app/terragrunt.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = null
+  expose         = null
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/app"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/app/terragrunt.hcl"),
+						DependsOn:  paths("/root.hcl"),
+					},
+				},
+			},
+		},
+
+		// A configuration that is read is merged with its includes.
+		{
+			name: "configuration read that has an include",
+			layout: []string{
+				`f:common.hcl:terraform {
+  source = "https://some.etc/common"
+}
+
+inputs = {
+  region = "eu"
+  tags = {
+    a = "1"
+  }
+}
+`,
+				`f:other/terragrunt.hcl:include "common" {
+  path = find_in_parent_folders("common.hcl")
+}
+
+inputs = {
+  own = "own"
+  tags = {
+    b = "2"
+  }
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  other = read_terragrunt_config("../other/terragrunt.hcl")
+}
+
+terraform {
+  source = "${local.other.terraform.source}/${local.other.inputs.region}-${local.other.inputs.own}-${join("", keys(local.other.inputs.tags))}"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/app"),
+						Source:     "https://some.etc/common/eu-own-b",
+						ConfigFile: project.NewPath("/app/terragrunt.hcl"),
+						DependsOn:  paths("/common.hcl", "/other/terragrunt.hcl"),
+					},
+					{
+						Path:       project.NewPath("/other"),
+						Source:     "https://some.etc/common",
+						ConfigFile: project.NewPath("/other/terragrunt.hcl"),
+						DependsOn:  paths("/common.hcl"),
+					},
+				},
+			},
+		},
+		{
+			name: "configuration read that has an include with deep merge",
+			layout: []string{
+				`f:common.hcl:inputs = {
+  region = "eu"
+  tags = {
+    a = "1"
+  }
+}
+`,
+				`f:other/config.hcl:include "common" {
+  path           = find_in_parent_folders("common.hcl")
+  merge_strategy = "deep"
+}
+
+inputs = {
+  tags = {
+    b = "2"
+  }
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  other = read_terragrunt_config("../other/config.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.other.inputs.region}-${join("", keys(local.other.inputs.tags))}"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/app"),
+						Source:     "https://some.etc/eu-ab",
+						ConfigFile: project.NewPath("/app/terragrunt.hcl"),
+						DependsOn:  paths("/common.hcl", "/other/config.hcl"),
+					},
+				},
+			},
+		},
+		{
+			name: "source that depends on the outputs of a dependency of a configuration read",
+			layout: []string{
+				`f:other/config.hcl:dependency "vpc" {
+  config_path = "../vpc"
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  other = read_terragrunt_config("../other/config.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${try(local.other.dependency.vpc.outputs.name, "default")}"
+}
+`,
+			},
+			want: want{err: errors.E(tg.ErrParsing)},
+		},
+
+		// For expressions that read files.
+		{
+			name: "for expression that reads files over a list that is not known",
+			layout: []string{
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = [for f in dependency.b.outputs.files : file(f)]
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "for expression that reads files with a condition that is not known",
+			layout: []string{
+				`f:a.txt:a`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = [for f in ["a.txt"] : file(f) if dependency.b.outputs.enabled]
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "for expression that reads the files that a decrypted file lists",
+			layout: []string{
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = { for name, path in yamldecode(sops_decrypt_file("secrets.enc.yaml")) : name => file(path) }
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/secrets.enc.yaml"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "Terramate does not decrypt files"},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "nested for expression that reads files over a list that is not known",
+			layout: []string{
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = [for dir in ["a", "b"] : [for f in dependency.b.outputs.files[dir] : file("${dir}/${f}")]]
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "for expression that reads known files and uses values that are not known",
+			layout: []string{
+				`f:a.txt:a`,
+				`f:b.txt:b`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = [for f in ["a.txt", "b.txt"] : "${file(f)}-${dependency.b.outputs.name}"]
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/a.txt", "/b.txt"),
+					},
+				},
+			},
+		},
+		{
+			name: "module reading a file whose path is an expanded list",
+			layout: []string{
+				`f:doc.txt:doc`,
+				`f:terragrunt.hcl:` + prjSource + `
+locals {
+  args = ["doc.txt"]
+}
+
+inputs = {
+  doc = file(local.args...)
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/doc.txt"),
+					},
+				},
+			},
+		},
+		{
+			name: "file that is not found in a parent folder is no trigger",
+			layout: []string{
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  env      = try(find_in_parent_folders("env.hcl"), "none")
+  fallback = find_in_parent_folders("env.hcl", "default.hcl")
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{module("/")},
+			},
+		},
+
+		// Values that are marked as sensitive.
+		{
+			name: "facts and var files that are sensitive",
+			layout: []string{
+				`f:a/terragrunt.hcl:terraform {
+  source = sensitive("https://some.etc/prj")
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = sensitive(["${get_terragrunt_dir()}/secret.tfvars"])
+    arguments          = ["-var-file=${sensitive("other.tfvars")}"]
+  }
+}
+
+dependency "b" {
+  config_path = sensitive("../b")
+  enabled     = sensitive(true)
+}
+
+dependencies {
+  paths = sensitive(["../c"])
+}
+
+inputs = {
+  doc = file(sensitive("doc.txt"))
+}
+`,
+				`f:b/terragrunt.hcl:` + prjSource,
+				`f:c/terragrunt.hcl:` + prjSource,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:             project.NewPath("/a"),
+						Source:           "https://some.etc/prj",
+						ConfigFile:       project.NewPath("/a/terragrunt.hcl"),
+						After:            paths("/b", "/c"),
+						DependencyBlocks: paths("/b"),
+						DependsOn:        paths("/a/doc.txt", "/a/other.tfvars", "/a/secret.tfvars", "/b"),
+					},
+					module("/b"),
+					module("/c"),
+				},
+			},
+		},
+
+		// A module that fails is reported.
+		{
+			name: "module that fails and whose configuration another module reads",
+			layout: []string{
+				`f:a/terragrunt.hcl:` + prjSource + `
+locals {
+  b = read_terragrunt_config("../b/terragrunt.hcl")
+}
+`,
+				`f:b/terragrunt.hcl:terraform {
+  source = "https://some.etc/${get_aws_account_id()}"
+}
+`,
+			},
+			want: want{err: errors.E(tg.ErrParsing)},
+		},
+
+		// More of the JSON syntax.
+		{
+			name: "module in JSON syntax that is an array, with a block that is null",
+			layout: []string{
+				`f:a/terragrunt.hcl.json:[
+  {
+    "terraform": {
+      "source": "https://some.etc/prj"
+    },
+    "dependency": null
+  },
+  {
+    "dependencies": {
+      "paths": ["../b"]
+    },
+    "inputs": {
+      "script": "echo ${"
+    }
+  }
+]
+`,
+				`f:b/terragrunt.hcl:` + prjSource,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/a"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/a/terragrunt.hcl.json"),
+						After:      paths("/b"),
+					},
+					module("/b"),
+				},
+			},
+		},
+		{
+			name: "module in JSON syntax that sets an attribute twice",
+			layout: []string{
+				`f:terragrunt.hcl.json:{
+  "terraform": {
+    "source": "https://some.etc/first",
+    "source": "https://some.etc/second"
+  }
+}
+`,
+			},
+			want: want{err: errors.E(tg.ErrParsing)},
+		},
 	}
 }
 
 func TestExtractorReportsWhyAFactIsNotKnown(t *testing.T) {
 	t.Parallel()
-	s := sandbox.New(t)
-	s.BuildTree([]string{
-		`f:mod/terragrunt.hcl:terraform {
+
+	type testcase struct {
+		name   string
+		config string
+		// wantPos is the position of the expression in the configuration.
+		wantPos    string
+		wantReason string
+	}
+
+	for _, tc := range []testcase{
+		{
+			name: "source that depends on a dependency",
+			config: `terraform {
   source = "https://some.etc/${dependency.b.outputs.name}"
 }
 `,
-	})
+			wantPos:    ":2,12",
+			wantReason: "cannot determine terraform.source: the outputs and inputs of a dependency are not known to Terramate",
+		},
+		{
+			name: "source that depends on a feature flag without default",
+			config: `feature "module" {}
 
-	_, err := tg.ScanModulesWithExtractor(s.RootDir(), project.NewPath("/"), true)
-	assert.Error(t, err)
-	for _, want := range []string{
-		filepath.Join(s.RootDir(), "mod", "terragrunt.hcl") + ":2,12",
-		"terraform.source",
-		"the outputs and inputs of a dependency are not known to Terramate",
+terraform {
+  source = "https://some.etc/${feature.module.value}"
+}
+`,
+			wantPos:    ":4,12",
+			wantReason: "cannot determine terraform.source: the feature flag module has no default",
+		},
+		{
+			name: "dependency whose path depends on a configuration that reads itself",
+			config: prjSource + `
+locals {
+  self = read_terragrunt_config("terragrunt.hcl")
+}
+
+dependency "b" {
+  config_path = local.self.locals.self.inputs.path
+}
+`,
+			wantPos:    ":10,17",
+			wantReason: "terragrunt.hcl reads itself",
+		},
 	} {
-		assert.IsTrue(t, strings.Contains(err.Error(), want), "want %q in the error: %v", want, err)
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.New(t)
+			s.BuildTree([]string{`f:mod/terragrunt.hcl:` + tc.config})
+
+			_, err := tg.ScanModulesWithExtractor(s.RootDir(), project.NewPath("/"), true)
+			assert.Error(t, err)
+			for _, want := range []string{
+				filepath.Join(s.RootDir(), "mod", "terragrunt.hcl") + tc.wantPos,
+				tc.wantReason,
+			} {
+				assert.IsTrue(t, strings.Contains(err.Error(), want), "want %q in the error: %v", want, err)
+			}
+			assert.IsTrue(t, !strings.HasSuffix(strings.TrimSpace(err.Error()), ":"),
+				"the error has no reason: %v", err)
+		})
 	}
 }
 
@@ -1062,10 +1546,18 @@ func TestExtractorRunsCommandsOnlyWhenNeeded(t *testing.T) {
 	type testcase struct {
 		name   string
 		config string
-		// wantRan is the number of commands that are expected to run, of the
-		// commands spy0, spy1, ... of the configuration.
+		// root is the configuration that config includes, if any.
+		root string
+		// wantRan tells which of the commands of the configurations are
+		// expected to run.
 		wantRan []bool
 	}
+
+	const includeRoot = `include "root" {
+  path   = find_in_parent_folders("root.hcl")
+  expose = true
+}
+`
 
 	for _, tc := range []testcase{
 		{
@@ -1114,6 +1606,42 @@ dependencies {
 `,
 			wantRan: []bool{true, true, true},
 		},
+		{
+			name: "commands of an exposed include that the source does not depend on",
+			root: `locals {
+  module = "prj"
+  unused = %[1]s
+}
+
+inputs = {
+  id = %[2]s
+}
+`,
+			config: includeRoot + `
+terraform {
+  source = "https://some.etc/${include.root.locals.module}"
+}
+`,
+			wantRan: []bool{false, false},
+		},
+		{
+			name: "command of an exposed include that the source depends on",
+			root: `locals {
+  unused = %[1]s
+}
+
+inputs = {
+  module = %[2]s
+  id     = %[3]s
+}
+`,
+			config: includeRoot + `
+terraform {
+  source = "https://some.etc/${include.root.inputs.module}"
+}
+`,
+			wantRan: []bool{false, true, true},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1133,9 +1661,18 @@ dependencies {
 				calls = append(calls, fmt.Sprintf(`run_cmd(%s%q, %q, %q, "prj")`,
 					options[i], filepath.ToSlash(exe), spyCommand, filepath.ToSlash(marker)))
 			}
-			s.BuildTree([]string{
-				`f:mod/terragrunt.hcl:` + fmt.Sprintf(tc.config, calls...),
-			})
+			// A configuration without a command has no verbs to format.
+			withCalls := func(config string) string {
+				if !strings.Contains(config, "%[") {
+					return config
+				}
+				return fmt.Sprintf(config, calls...)
+			}
+			layout := []string{`f:mod/terragrunt.hcl:` + withCalls(tc.config)}
+			if tc.root != "" {
+				layout = append(layout, `f:root.hcl:`+withCalls(tc.root))
+			}
+			s.BuildTree(layout)
 
 			modules, err := tg.ScanModulesWithExtractor(s.RootDir(), project.NewPath("/"), true)
 			assert.NoError(t, err)

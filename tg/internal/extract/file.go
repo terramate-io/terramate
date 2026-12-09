@@ -47,6 +47,10 @@ type readCall struct {
 	// expression that the call is in, or else the expression of its
 	// attribute.
 	root hclsyntax.Expression
+
+	// nested is set when a scoped call is in a for expression that is
+	// itself in a for expression.
+	nested bool
 }
 
 // fileEntry is the cached result of parsing a file.
@@ -165,6 +169,7 @@ func (c *readCollector) Enter(node hclsyntax.Node) hcl.Diagnostics {
 		if read.scoped && len(c.fors) > 0 {
 			// The variable is most likely the one of a for expression.
 			read.root = c.fors[0]
+			read.nested = len(c.fors) > 1
 		}
 		c.file.reads = append(c.file.reads, read)
 	}

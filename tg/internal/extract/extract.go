@@ -94,15 +94,14 @@ func (x *Extractor) Load(cfgfile string) (*Facts, error) {
 	}
 
 	merged := child.mergedConfig()
-	if merged.source == nil {
-		return &Facts{}, nil
-	}
-
-	facts := &Facts{IsModule: true}
-	facts.Source, err = merged.source.scope.needString(merged.source.attr, "terraform.source")
+	source, isModule, err := merged.resolveSource()
 	if err != nil {
 		return nil, err
 	}
+	if !isModule {
+		return &Facts{}, nil
+	}
+	facts := &Facts{IsModule: true, Source: source}
 
 	basedir := filepath.Dir(cfgfile)
 	for _, name := range merged.dependencyNames {
@@ -234,14 +233,22 @@ type scope struct {
 	locals map[string]*local
 	funcs  map[string]function.Function
 
-	// The values of the variables include and feature, and of the
-	// configuration as a whole. They are evaluated once, when needed.
-	includeVal       *cty.Value
-	includeReasons   []string
+	// The values of the variable feature, of the configuration as a whole
+	// and of its attributes and blocks. They are evaluated once, when needed.
 	featureVal       *cty.Value
+	featureReasons   []string
 	configVal        *cty.Value
 	configReasons    []string
 	evaluatingConfig bool
+	topVals          map[string]*topValue
+}
+
+// topValue is the value of the attribute or of the blocks of a
+// configuration with one name.
+type topValue struct {
+	val     cty.Value
+	isSet   bool
+	reasons []string
 }
 
 // local is the state of a local of a scope.
@@ -250,6 +257,9 @@ type local struct {
 	val        cty.Value
 	reasons    []string
 }
+
+// reasonDependency is why the values of a dependency block are not known.
+const reasonDependency = "the outputs and inputs of a dependency are not known to Terramate"
 
 // knownRoots are the variables that can be referred to in a configuration.
 var knownRoots = map[string]struct{}{
@@ -271,6 +281,7 @@ func (s *scope) eval(expr hclsyntax.Expression) (cty.Value, []string, hcl.Diagno
 	)
 	needLocals := map[string]struct{}{}
 	vars := map[string]cty.Value{}
+	var includeRefs []hcl.Traversal
 
 	for _, traversal := range expr.Variables() {
 		switch root := traversal.RootName(); root {
@@ -281,18 +292,24 @@ func (s *scope) eval(expr hclsyntax.Expression) (cty.Value, []string, hcl.Diagno
 				allLocals = true
 			}
 		case "include":
-			val, rs := s.includeValue()
+			includeRefs = append(includeRefs, traversal)
+		case "feature":
+			val, rs := s.featureValue()
 			vars[root] = val
 			reasons = append(reasons, rs...)
-		case "feature":
-			vars[root] = s.featureValue()
 		case "dependency":
 			vars[root] = cty.DynamicVal
-			reasons = append(reasons, "the outputs and inputs of a dependency are not known to Terramate")
+			reasons = append(reasons, reasonDependency)
 		case "values", "unit", "stack":
 			vars[root] = cty.DynamicVal
 			reasons = append(reasons, "the values of Terragrunt Stacks are not known to Terramate")
 		}
+	}
+
+	if len(includeRefs) > 0 {
+		val, rs := s.includeValue(includeRefs)
+		vars["include"] = val
+		reasons = append(reasons, rs...)
 	}
 
 	if allLocals {
@@ -352,25 +369,47 @@ func (s *scope) local(name string) *local {
 }
 
 // needValue evaluates the expression of attr, which a fact depends on. It
-// fails if the value is not known.
+// fails if the value is not known. The value has no marks, like the one of
+// sensitive.
 func (s *scope) needValue(attr *hclsyntax.Attribute, what string) (cty.Value, error) {
 	val, reasons, _ := s.eval(attr.Expr)
 	if !val.IsWhollyKnown() {
-		return cty.NilVal, errors.E(attr.Expr.Range(),
-			"cannot determine %s: %s", what, strings.Join(reasons, "; "))
+		reason := strings.Join(reasons, "; ")
+		if reason == "" {
+			reason = "the value is not known"
+		}
+		return cty.NilVal, errors.E(attr.Expr.Range(), "cannot determine %s: %s", what, reason)
 	}
+	val, _ = val.UnmarkDeep()
 	return val, nil
 }
 
 func (s *scope) needString(attr *hclsyntax.Attribute, what string) (string, error) {
-	val, err := s.needValue(attr, what)
+	str, isSet, err := s.needOptionalString(attr, what)
 	if err != nil {
 		return "", err
 	}
-	if val.IsNull() || val.Type() != cty.String {
+	if !isSet {
 		return "", errors.E(attr.Expr.Range(), "%s must be a string", what)
 	}
-	return val.AsString(), nil
+	return str, nil
+}
+
+// needOptionalString does what needString does for an attribute that may be
+// null, which is the same as not setting it. It tells if the attribute is
+// set.
+func (s *scope) needOptionalString(attr *hclsyntax.Attribute, what string) (string, bool, error) {
+	val, err := s.needValue(attr, what)
+	if err != nil {
+		return "", false, err
+	}
+	if val.IsNull() {
+		return "", false, nil
+	}
+	if val.Type() != cty.String {
+		return "", false, errors.E(attr.Expr.Range(), "%s must be a string", what)
+	}
+	return val.AsString(), true, nil
 }
 
 func (s *scope) needStrings(attr *hclsyntax.Attribute, what string) ([]string, error) {
@@ -398,6 +437,13 @@ func (s *scope) needStrings(attr *hclsyntax.Attribute, what string) ([]string, e
 // sweep records the paths of all calls to reading functions in the file,
 // wherever they are.
 func (s *scope) sweep() {
+	nestedRoots := map[hclsyntax.Expression]bool{}
+	for _, rc := range s.file.reads {
+		if rc.scoped && rc.nested {
+			nestedRoots[rc.root] = true
+		}
+	}
+
 	sweptRoots := map[hclsyntax.Expression]struct{}{}
 	for _, rc := range s.file.reads {
 		switch {
@@ -405,14 +451,16 @@ func (s *scope) sweep() {
 			// The call cannot be evaluated on its own.
 			if _, ok := sweptRoots[rc.root]; !ok {
 				sweptRoots[rc.root] = struct{}{}
-				s.sweepRoot(rc.root)
+				s.sweepRoot(rc.root, nestedRoots[rc.root])
 			}
+		case rc.call.ExpandFinal:
+			s.sweepExpandedCall(rc.call)
 		case isReadingFunc(rc.call.Name):
 			s.sweepCall(rc.call)
 		default:
 			// A function that locates a file records the file that it
 			// finds, so it is called.
-			s.sweepRoot(rc.call)
+			s.sweepRoot(rc.call, false)
 		}
 	}
 }
@@ -433,26 +481,60 @@ func (s *scope) sweepCall(call *hclsyntax.FunctionCallExpr) {
 	}
 }
 
-// sweepRoot evaluates an expression whose calls to reading functions cannot
-// be evaluated on their own. The functions record the paths when they are
-// called.
-func (s *scope) sweepRoot(root hclsyntax.Expression) {
-	before := s.run.unknownReads
-	_, reasons, diags := s.eval(root)
-	if s.run.unknownReads > before || (diags.HasErrors() && !failedInReadingFunction(diags)) {
-		s.run.addUndetermined(root.Range(), reasons)
+// sweepExpandedCall records the path of a call whose last argument is
+// expanded into the arguments of the function. The function is only called
+// if that argument is known.
+func (s *scope) sweepExpandedCall(call *hclsyntax.FunctionCallExpr) {
+	val, reasons, _ := s.eval(call.Args[len(call.Args)-1])
+	if !val.IsKnown() {
+		s.run.addUndetermined(call.Range(), reasons)
+		return
 	}
+	s.sweepRoot(call, false)
 }
 
-// failedInReadingFunction tells if the evaluation failed inside of a reading
-// function. Such a function records its path before it fails.
-func failedInReadingFunction(diags hcl.Diagnostics) bool {
+// sweepRoot evaluates an expression whose calls to reading functions cannot
+// be evaluated on their own. The functions record the paths when they are
+// called. nested tells if a call is in a for expression inside of root.
+func (s *scope) sweepRoot(root hclsyntax.Expression, nested bool) {
+	before := s.run.unknownReads
+	val, reasons, diags := s.eval(root)
+	switch {
+	case s.run.unknownReads > before:
+	case diags.HasErrors() && !failedInTrackedFunction(diags):
+	case skippedCalls(root, val, nested):
+	default:
+		return
+	}
+	s.run.addUndetermined(root.Range(), reasons)
+}
+
+// skippedCalls tells if the for expression root may not have called the
+// functions in it, given its value. A for expression does not evaluate its
+// result for a collection, a condition or a key that is not known. Its value
+// is not known then.
+func skippedCalls(root hclsyntax.Expression, val cty.Value, nested bool) bool {
+	if _, isFor := root.(*hclsyntax.ForExpr); !isFor {
+		return false
+	}
+	if nested {
+		// The value of an inner for expression is a part of the value.
+		return !val.IsWhollyKnown()
+	}
+	return !val.IsKnown()
+}
+
+// failedInTrackedFunction tells if the evaluation failed inside of a
+// function that reads or locates a file. A function that reads a file
+// records its path before it fails, and a function that locates a file
+// fails if there is no such file.
+func failedInTrackedFunction(diags hcl.Diagnostics) bool {
 	for _, diag := range diags {
 		if diag.Severity != hcl.DiagError {
 			continue
 		}
 		extra, ok := hcl.DiagnosticExtra[hclsyntax.FunctionCallDiagExtra](diag)
-		if !ok || !isReadingFunc(extra.CalledFunctionName()) {
+		if !ok || !isTrackedFunc(extra.CalledFunctionName()) {
 			return false
 		}
 	}
@@ -462,18 +544,31 @@ func failedInReadingFunction(diags hcl.Diagnostics) bool {
 // firstAttr returns the name of the attribute that the traversal takes from
 // its root, as in local.name.
 func firstAttr(traversal hcl.Traversal) (string, bool) {
-	if len(traversal) < 2 {
+	attrs := attrPath(traversal)
+	if len(attrs) == 0 {
 		return "", false
 	}
-	switch step := traversal[1].(type) {
-	case hcl.TraverseAttr:
-		return step.Name, true
-	case hcl.TraverseIndex:
-		if step.Key.IsKnown() && !step.Key.IsNull() && step.Key.Type() == cty.String {
-			return step.Key.AsString(), true
+	return attrs[0], true
+}
+
+// attrPath returns the names of the attributes that the traversal takes
+// from its root, one after the other, as far as they are names.
+func attrPath(traversal hcl.Traversal) []string {
+	var attrs []string
+	for _, step := range traversal[1:] {
+		switch step := step.(type) {
+		case hcl.TraverseAttr:
+			attrs = append(attrs, step.Name)
+			continue
+		case hcl.TraverseIndex:
+			if step.Key.IsKnown() && !step.Key.IsNull() && step.Key.Type() == cty.String {
+				attrs = append(attrs, step.Key.AsString())
+				continue
+			}
 		}
+		break
 	}
-	return "", false
+	return attrs
 }
 
 func diagReason(diags hcl.Diagnostics) string {

@@ -69,9 +69,19 @@ func parseJSON(src []byte, path string) (*hclsyntax.Body, error) {
 	if _, err := p.dec.Token(); err != io.EOF {
 		return nil, errors.E(p.rangeAt(int(p.dec.InputOffset())), "unexpected content after the JSON document")
 	}
-	properties, ok := root.val.([]jsonProperty)
-	if !ok {
-		return nil, errors.E(p.rangeAt(root.offset), "a configuration in the JSON syntax must be an object")
+	// An array of objects is one configuration.
+	objects := []*jsonNode{root}
+	if elems, ok := root.val.([]*jsonNode); ok {
+		objects = elems
+	}
+	var properties []jsonProperty
+	for _, object := range objects {
+		objectProperties, ok := object.val.([]jsonProperty)
+		if !ok {
+			return nil, errors.E(p.rangeAt(object.offset),
+				"a configuration in the JSON syntax must be an object or an array of objects")
+		}
+		properties = append(properties, objectProperties...)
 	}
 	return p.body(root.offset, properties, jsonBlocks)
 }
@@ -159,6 +169,9 @@ func (p *jsonParser) body(offset int, properties []jsonProperty, blocks map[stri
 				return nil, err
 			}
 			attrRange := p.rangeAt(property.node.offset)
+			if _, exists := body.Attributes[property.name]; exists {
+				return nil, errors.E(attrRange, "the attribute %s is set more than once", property.name)
+			}
 			body.Attributes[property.name] = &hclsyntax.Attribute{
 				Name:        property.name,
 				Expr:        expr,
@@ -181,6 +194,10 @@ func (p *jsonParser) body(offset int, properties []jsonProperty, blocks map[stri
 // blocks of that type. A block is an object. Its labels are the names of
 // the properties of nested objects, and an array holds several blocks.
 func (p *jsonParser) blocks(blockType string, labels []string, missingLabels int, node *jsonNode) ([]*hclsyntax.Block, error) {
+	if node.val == nil {
+		// A block that is null is not there.
+		return nil, nil
+	}
 	if elems, ok := node.val.([]*jsonNode); ok {
 		var blocks []*hclsyntax.Block
 		for _, elem := range elems {
@@ -262,7 +279,9 @@ func (p *jsonParser) expr(node *jsonNode) (hclsyntax.Expression, error) {
 	case string:
 		expr, diags := hclsyntax.ParseTemplate([]byte(val), p.path, rng.Start)
 		if diags.HasErrors() {
-			return nil, errors.E(diags)
+			// The string is not a template. Terragrunt fails when it
+			// evaluates it, Terramate may not need it.
+			return &hclsyntax.LiteralValueExpr{Val: cty.StringVal(val), SrcRange: rng}, nil
 		}
 		return expr, nil
 	case []*jsonNode:

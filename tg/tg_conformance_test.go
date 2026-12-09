@@ -233,8 +233,8 @@ dependency "db" {
 }
 
 dependency "vpc" {
-  config_path = "../vpc"
-  enabled     = false
+  config_path  = "../vpc"
+  skip_outputs = true
 }
 
 dependency "db" {
@@ -593,6 +593,85 @@ dependencies {
 				`f:db/terragrunt.hcl:` + prjSource,
 				`f:shared/terragrunt.hcl:` + prjSource,
 			},
+		},
+		{
+			name: "attributes that are null",
+			layout: []string{
+				`f:root.hcl:terraform {
+  source = "https://some.etc/root"
+}
+`,
+				`f:nosource/terragrunt.hcl:terraform {
+  source = null
+}
+`,
+				`f:inherits/terragrunt.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = null
+  expose         = null
+}
+
+terraform {
+  source = null
+}
+`,
+				`f:app/terragrunt.hcl:` + prjSource + `
+dependency "db" {
+  config_path  = "../db"
+  enabled      = null
+  skip_outputs = true
+}
+`,
+				`f:db/terragrunt.hcl:` + prjSource,
+			},
+		},
+		{
+			name: "configuration read that has includes",
+			layout: []string{
+				`f:common.hcl:terraform {
+  source = "https://some.etc/common"
+}
+
+inputs = {
+  region = "eu"
+  tags = {
+    a = "1"
+  }
+}
+`,
+				`f:other/terragrunt.hcl:include "common" {
+  path = find_in_parent_folders("common.hcl")
+}
+
+inputs = {
+  own = "own"
+  tags = {
+    b = "2"
+  }
+}
+`,
+				`f:deep/terragrunt.hcl:include "common" {
+  path           = find_in_parent_folders("common.hcl")
+  merge_strategy = "deep"
+}
+
+inputs = {
+  tags = {
+    b = "2"
+  }
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  other = read_terragrunt_config("../other/terragrunt.hcl")
+  deep  = read_terragrunt_config("../deep/terragrunt.hcl")
+}
+
+terraform {
+  source = "${local.other.terraform.source}/${local.other.inputs.region}-${local.other.inputs.own}-${join("", keys(local.other.inputs.tags))}-${join("", keys(local.deep.inputs.tags))}"
+}
+`,
+			},
+			reads: []string{"/other/terragrunt.hcl", "/deep/terragrunt.hcl"},
 		},
 	}
 }

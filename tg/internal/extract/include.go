@@ -61,15 +61,18 @@ func (s *scope) loadIncludes() error {
 		inc.path = resolvePath(filepath.Dir(s.cfgPath), path)
 
 		if exposeAttr := attr(block, "expose"); exposeAttr != nil {
-			inc.expose, err = s.needBool(exposeAttr, "include.expose")
+			inc.expose, err = s.needBool(exposeAttr, "include.expose", false)
 			if err != nil {
 				return err
 			}
 		}
 		if strategyAttr := attr(block, "merge_strategy"); strategyAttr != nil {
-			inc.strategy, err = s.needString(strategyAttr, "include.merge_strategy")
+			strategy, isSet, err := s.needOptionalString(strategyAttr, "include.merge_strategy")
 			if err != nil {
 				return err
+			}
+			if isSet {
+				inc.strategy = strategy
 			}
 			switch inc.strategy {
 			case strategyNoMerge, strategyShallow, strategyDeep:
@@ -135,44 +138,63 @@ func (s *scope) includesByName() map[string]*include {
 }
 
 // includeValue returns the value of the variable include, which gives access
-// to the exposed includes.
-func (s *scope) includeValue() (cty.Value, []string) {
+// to the exposed includes. It holds the parts that the references refs to
+// the variable name, so that nothing else of the includes is evaluated.
+func (s *scope) includeValue(refs []hcl.Traversal) (cty.Value, []string) {
 	if s.includedBy != nil {
 		return cty.DynamicVal, []string{"an included configuration has no includes"}
 	}
 	if s.loadingIncludes {
 		return cty.DynamicVal, []string{"an include block cannot refer to an include"}
 	}
-	if s.includeVal != nil {
-		return *s.includeVal, s.includeReasons
-	}
 
 	byName := s.includesByName()
-	var (
-		val     cty.Value
-		reasons []string
-	)
-	if bare, ok := byName[""]; ok && len(byName) == 1 {
-		if bare.expose {
-			val, reasons = bare.scope.configValue()
-		} else {
-			val = cty.DynamicVal
-			reasons = []string{"the include is not exposed"}
-		}
-	} else {
-		exposed := map[string]cty.Value{}
-		for name, inc := range byName {
-			if !inc.expose {
-				continue
+	bare, isBare := byName[""]
+	isBare = isBare && len(byName) == 1
+
+	// The parts by the name of the include. An include without label has no
+	// name in a reference.
+	parts := map[string]*configParts{}
+	for _, ref := range refs {
+		path := attrPath(ref)
+		names := []string{""}
+		switch {
+		case isBare:
+		case len(path) == 0:
+			// A reference to all includes.
+			names = names[:0]
+			for name := range byName {
+				names = append(names, name)
 			}
-			incVal, incReasons := inc.scope.configValue()
-			exposed[name] = incVal
-			reasons = append(reasons, incReasons...)
+		default:
+			names[0], path = path[0], path[1:]
 		}
-		val = cty.ObjectVal(exposed)
+		for _, name := range names {
+			if parts[name] == nil {
+				parts[name] = newConfigParts()
+			}
+			parts[name].add(path)
+		}
 	}
-	s.includeVal, s.includeReasons = &val, unique(reasons)
-	return val, s.includeReasons
+
+	if isBare {
+		if !bare.expose {
+			return cty.DynamicVal, []string{"the include is not exposed"}
+		}
+		return bare.scope.partialConfigValue(parts[""])
+	}
+	exposed := map[string]cty.Value{}
+	var reasons []string
+	for name, incParts := range parts {
+		inc, ok := byName[name]
+		if !ok || !inc.expose {
+			continue
+		}
+		val, valReasons := inc.scope.partialConfigValue(incParts)
+		exposed[name] = val
+		reasons = append(reasons, valReasons...)
+	}
+	return cty.ObjectVal(exposed), unique(reasons)
 }
 
 // attrRef is an attribute together with the scope that evaluates it.
@@ -196,7 +218,9 @@ type extraArgsBlock struct {
 
 // config holds the parts of a configuration that the facts come from.
 type config struct {
-	source *attrRef
+	// sources are the sources of the terraform blocks. The first one that is
+	// not null is the source of the module.
+	sources []*attrRef
 
 	dependencyNames []string
 	dependency      map[string]*dependencyBlock
@@ -215,7 +239,7 @@ func (s *scope) ownConfig() *config {
 	}
 	for _, block := range s.file.terraform {
 		if source := attr(block, "source"); source != nil {
-			cfg.source = &attrRef{scope: s, attr: source}
+			cfg.sources = append([]*attrRef{{scope: s, attr: source}}, cfg.sources...)
 		}
 		for _, nested := range block.Body.Blocks {
 			if nested.Type != "extra_arguments" || len(nested.Labels) == 0 {
@@ -272,9 +296,7 @@ func (s *scope) mergedConfig() *config {
 
 // merge merges override into cfg.
 func (cfg *config) merge(override *config, deep bool) {
-	if override.source != nil {
-		cfg.source = override.source
-	}
+	cfg.sources = append(override.sources[:len(override.sources):len(override.sources)], cfg.sources...)
 	for _, name := range override.extraArgNames {
 		if _, ok := cfg.extraArgs[name]; !ok {
 			cfg.extraArgNames = append(cfg.extraArgNames, name)
@@ -305,13 +327,25 @@ func (cfg *config) merge(override *config, deep bool) {
 	cfg.dependenciesPaths = append(cfg.dependenciesPaths, override.dependenciesPaths...)
 }
 
+// resolveSource returns the source of the module, and if there is one. A
+// source that is null is not set, so the source that it overrides counts.
+func (cfg *config) resolveSource() (string, bool, error) {
+	for _, ref := range cfg.sources {
+		source, isSet, err := ref.scope.needOptionalString(ref.attr, "terraform.source")
+		if err != nil || isSet {
+			return source, isSet, err
+		}
+	}
+	return "", false, nil
+}
+
 // resolve returns the directory of the module that the dependency block
 // refers to, and if the block is enabled. A relative path is taken as
 // relative to basedir.
 func (dep *dependencyBlock) resolve(name, basedir string) (string, bool, error) {
 	what := "dependency." + name
 	if dep.enabled != nil {
-		enabled, err := dep.enabled.scope.needBool(dep.enabled.attr, what+".enabled")
+		enabled, err := dep.enabled.scope.needBool(dep.enabled.attr, what+".enabled", true)
 		if err != nil {
 			return "", false, err
 		}
@@ -354,6 +388,7 @@ func (args *extraArgsBlock) trackVarFiles(basedir string) {
 			continue
 		}
 		val, reasons, _ := s.eval(attr.Expr)
+		val, _ = val.UnmarkDeep()
 		if val.IsNull() {
 			continue
 		}
@@ -398,14 +433,14 @@ func mayBeVarFile(arg cty.Value) bool {
 }
 
 // needBool evaluates the expression of attr, which a fact depends on, as a
-// boolean.
-func (s *scope) needBool(attr *hclsyntax.Attribute, what string) (bool, error) {
+// boolean. An attribute that is null is not set, so it has its default def.
+func (s *scope) needBool(attr *hclsyntax.Attribute, what string, def bool) (bool, error) {
 	val, err := s.needValue(attr, what)
 	if err != nil {
 		return false, err
 	}
 	if val.IsNull() {
-		return false, nil
+		return def, nil
 	}
 	switch {
 	case val.Type() == cty.Bool:

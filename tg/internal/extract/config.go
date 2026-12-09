@@ -55,7 +55,7 @@ func (r *run) readConfig(path string) *readConfig {
 		read.err = err
 		return read
 	}
-	read.val, read.reasons = s.configValue()
+	read.val, read.reasons = s.readValue()
 
 	s.sweep()
 	for _, inc := range s.includes {
@@ -63,6 +63,91 @@ func (r *run) readConfig(path string) *readConfig {
 		inc.scope.sweep()
 	}
 	return read
+}
+
+// shallowMergeLevels are the levels of keys that the shallow merge of an
+// include merges for the parts of a configuration that it does not replace
+// as a whole. The inputs are merged by name, as the blocks with a label are.
+// The terraform block is merged by attribute, and its blocks by label.
+var shallowMergeLevels = map[string]int{
+	"inputs":     1,
+	"dependency": 1,
+	"generate":   1,
+	"terraform":  2,
+}
+
+// readValue returns the configuration of the file merged with its includes,
+// which is what read_terragrunt_config returns. The locals are the ones of
+// the file.
+func (s *scope) readValue() (cty.Value, []string) {
+	val, reasons := s.configValue()
+	for i := len(s.includes) - 1; i >= 0; i-- {
+		inc := s.includes[i]
+		if inc.strategy == strategyNoMerge {
+			continue
+		}
+		included, includedReasons := inc.scope.bodyValues(inc.scope.file.body, true)
+		reasons = append(reasons, includedReasons...)
+
+		vals := val.AsValueMap()
+		if vals == nil {
+			vals = map[string]cty.Value{}
+		}
+		for name, base := range included {
+			override, ok := vals[name]
+			if !ok {
+				vals[name] = base
+				continue
+			}
+			// The paths of the dependencies blocks are always joined.
+			deep := inc.strategy == strategyDeep || name == "dependencies"
+			vals[name] = mergeValue(base, override, shallowMergeLevels[name], deep)
+		}
+		val = cty.ObjectVal(vals)
+	}
+	return val, unique(reasons)
+}
+
+// mergeValue merges the value override of a configuration into the value
+// base of a configuration that it includes. The keys of maps are merged for
+// the given number of levels, and below that override replaces base. With
+// deep, maps are merged on all levels and lists are joined.
+func mergeValue(base, override cty.Value, levels int, deep bool) cty.Value {
+	base, _ = base.Unmark()
+	override, _ = override.Unmark()
+	switch {
+	case !override.IsKnown():
+		return override
+	case override.IsNull():
+		return base
+	case base.IsNull():
+		return override
+	}
+
+	baseType, overrideType := base.Type(), override.Type()
+	switch {
+	case (deep || levels > 0) && isMapLike(overrideType) && (isMapLike(baseType) || !base.IsKnown()):
+		if !base.IsKnown() {
+			return cty.DynamicVal
+		}
+		vals := base.AsValueMap()
+		if vals == nil {
+			vals = map[string]cty.Value{}
+		}
+		for key, val := range override.AsValueMap() {
+			if existing, ok := vals[key]; ok {
+				val = mergeValue(existing, val, levels-1, deep)
+			}
+			vals[key] = val
+		}
+		return cty.ObjectVal(vals)
+	case deep && isListLike(overrideType) && (isListLike(baseType) || !base.IsKnown()):
+		if !base.IsKnown() {
+			return cty.DynamicVal
+		}
+		return cty.TupleVal(append(base.AsValueSlice(), override.AsValueSlice()...))
+	}
+	return override
 }
 
 // configValue returns the configuration of the file as a value. The parts
@@ -94,13 +179,112 @@ func (s *scope) configValue() (cty.Value, []string) {
 	return val, s.configReasons
 }
 
+// configParts are the parts of a configuration that expressions refer to.
+type configParts struct {
+	// all is set if the configuration is referred to as a whole.
+	all bool
+
+	// names are the attributes and blocks that are referred to.
+	names map[string]struct{}
+
+	// allLocals is set if the locals are referred to as a whole. Otherwise
+	// locals are the ones that are referred to.
+	allLocals bool
+	locals    map[string]struct{}
+}
+
+func newConfigParts() *configParts {
+	return &configParts{
+		names:  map[string]struct{}{},
+		locals: map[string]struct{}{},
+	}
+}
+
+// add adds the part that the path of attributes into the configuration
+// refers to.
+func (parts *configParts) add(path []string) {
+	switch {
+	case len(path) == 0:
+		parts.all = true
+	case path[0] != "locals":
+		parts.names[path[0]] = struct{}{}
+	case len(path) == 1:
+		parts.allLocals = true
+	default:
+		parts.locals[path[1]] = struct{}{}
+	}
+}
+
+// partialConfigValue returns the configuration of the file as a value that
+// only holds the given parts. No other part is evaluated.
+func (s *scope) partialConfigValue(parts *configParts) (cty.Value, []string) {
+	if parts.all {
+		return s.configValue()
+	}
+	vals := map[string]cty.Value{}
+	var reasons []string
+	for name := range parts.names {
+		top := s.topValue(name)
+		if top.isSet {
+			vals[name] = top.val
+			reasons = append(reasons, top.reasons...)
+		}
+	}
+
+	localNames := parts.locals
+	if parts.allLocals {
+		localNames = map[string]struct{}{}
+		for name := range s.file.locals {
+			localNames[name] = struct{}{}
+		}
+	}
+	if len(localNames) > 0 {
+		locals := map[string]cty.Value{}
+		for name := range localNames {
+			l := s.local(name)
+			if l == nil {
+				continue
+			}
+			locals[name] = l.val
+			reasons = append(reasons, l.reasons...)
+		}
+		vals["locals"] = cty.ObjectVal(locals)
+	}
+	return cty.ObjectVal(vals), unique(reasons)
+}
+
+// topValue returns the value of the attribute or of the blocks of the file
+// with the given name. It is evaluated once.
+func (s *scope) topValue(name string) *topValue {
+	if top, ok := s.topVals[name]; ok {
+		return top
+	}
+	vals, reasons := s.namedBodyValues(s.file.body, true, name)
+	top := &topValue{reasons: reasons}
+	top.val, top.isSet = vals[name]
+	if s.topVals == nil {
+		s.topVals = map[string]*topValue{}
+	}
+	s.topVals[name] = top
+	return top
+}
+
 // bodyValues returns the values of the attributes and blocks of body. Blocks
 // without labels are objects, blocks with labels are objects by their first
-// label.
+// label. A dependency block has outputs and inputs, which are not known.
 func (s *scope) bodyValues(body *hclsyntax.Body, top bool) (map[string]cty.Value, []string) {
+	return s.namedBodyValues(body, top, "")
+}
+
+// namedBodyValues does what bodyValues does. If only is not empty, it only
+// evaluates the attribute or the blocks with that name.
+func (s *scope) namedBodyValues(body *hclsyntax.Body, top bool, only string) (map[string]cty.Value, []string) {
 	vals := map[string]cty.Value{}
 	var reasons []string
 	for _, attr := range sortedAttrs(body) {
+		if only != "" && attr.Name != only {
+			continue
+		}
 		val, valReasons, _ := s.eval(attr.Expr)
 		vals[attr.Name] = val
 		reasons = append(reasons, valReasons...)
@@ -111,8 +295,16 @@ func (s *scope) bodyValues(body *hclsyntax.Body, top bool) (map[string]cty.Value
 		if top && (block.Type == "locals" || block.Type == "include") {
 			continue
 		}
+		if only != "" && block.Type != only {
+			continue
+		}
 		blockVals, blockReasons := s.bodyValues(block.Body, false)
 		reasons = append(reasons, blockReasons...)
+		if top && block.Type == "dependency" {
+			blockVals["outputs"] = cty.DynamicVal
+			blockVals["inputs"] = cty.DynamicVal
+			reasons = append(reasons, reasonDependency)
+		}
 
 		byType, ok := blocks[block.Type]
 		if !ok {
@@ -135,24 +327,30 @@ func (s *scope) bodyValues(body *hclsyntax.Body, top bool) (map[string]cty.Value
 
 // featureValue returns the value of the variable feature. A feature flag has
 // its default value.
-func (s *scope) featureValue() cty.Value {
+func (s *scope) featureValue() (cty.Value, []string) {
 	if s.featureVal != nil {
-		return *s.featureVal
+		return *s.featureVal, s.featureReasons
 	}
 	features := map[string]cty.Value{}
+	var reasons []string
 	for _, block := range s.file.features {
 		if len(block.Labels) == 0 {
 			continue
 		}
+		name := block.Labels[0]
 		val := cty.DynamicVal
 		if def := attr(block, "default"); def != nil {
-			val, _, _ = s.eval(def.Expr)
+			var defReasons []string
+			val, defReasons, _ = s.eval(def.Expr)
+			reasons = append(reasons, defReasons...)
+		} else {
+			reasons = append(reasons, "the feature flag "+name+" has no default")
 		}
-		features[block.Labels[0]] = cty.ObjectVal(map[string]cty.Value{"value": val})
+		features[name] = cty.ObjectVal(map[string]cty.Value{"value": val})
 	}
 	val := cty.ObjectVal(features)
-	s.featureVal = &val
-	return val
+	s.featureVal, s.featureReasons = &val, unique(reasons)
+	return val, s.featureReasons
 }
 
 // constraintCheckFunc returns the function constraint_check, which tells if

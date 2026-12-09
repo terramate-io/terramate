@@ -362,7 +362,7 @@ func (s *scope) parentTerragruntDir(params []string) (string, error) {
 func relPath(base, target string) (string, error) {
 	rel, err := filepath.Rel(base, target)
 	if err != nil {
-		return "", err
+		return "", errors.E(err, "making %s relative to %s", target, base)
 	}
 	return filepath.ToSlash(rel), nil
 }
