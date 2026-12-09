@@ -626,6 +626,30 @@ dependency "db" {
 			},
 		},
 		{
+			// A null in the unit does not enable the dependency again.
+			name: "dependency that an include disables and a deep merge keeps disabled",
+			layout: []string{
+				`f:root.hcl:dependency "db" {
+  config_path = "../db"
+  enabled     = false
+}
+`,
+				`f:app/terragrunt.hcl:` + prjSource + `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "db" {
+  config_path  = "../db"
+  enabled      = null
+  skip_outputs = true
+}
+`,
+				`f:db/terragrunt.hcl:` + prjSource,
+			},
+		},
+		{
 			name: "configuration read that has includes",
 			layout: []string{
 				`f:common.hcl:terraform {

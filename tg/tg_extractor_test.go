@@ -936,6 +936,63 @@ inputs = {
 			},
 		},
 		{
+			// An attribute that is null is not set, so the deep merge keeps
+			// the value of the included block.
+			name: "deep merge keeps a dependency disabled if the module sets enabled to null",
+			layout: []string{
+				`f:root.hcl:dependency "db" {
+  config_path = "../db"
+  enabled     = false
+}
+
+dependency "cache" {
+  config_path = "../cache"
+  enabled     = false
+}
+`,
+				`f:app/terragrunt.hcl:` + prjSource + `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "db" {
+  config_path = "../db"
+  enabled     = null
+}
+
+dependency "cache" {
+  config_path = "../cache"
+  enabled     = true
+}
+`,
+				`f:db/terragrunt.hcl:` + prjSource,
+				`f:cache/terragrunt.hcl:` + prjSource,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:             project.NewPath("/app"),
+						Source:           "https://some.etc/prj",
+						ConfigFile:       project.NewPath("/app/terragrunt.hcl"),
+						After:            paths("/cache"),
+						DependencyBlocks: paths("/cache"),
+						DependsOn:        paths("/cache", "/root.hcl"),
+					},
+					{
+						Path:       project.NewPath("/cache"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/cache/terragrunt.hcl"),
+					},
+					{
+						Path:       project.NewPath("/db"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/db/terragrunt.hcl"),
+					},
+				},
+			},
+		},
+		{
 			name: "module passing a var file whose path is not known",
 			layout: []string{
 				`f:terragrunt.hcl:terraform {

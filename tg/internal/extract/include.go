@@ -209,7 +209,11 @@ type attrRef struct {
 type dependencyBlock struct {
 	rng        hcl.Range
 	configPath *attrRef
-	enabled    *attrRef
+
+	// enabled is the attribute of the block, followed by the ones of the
+	// blocks that it is deep merged into. The first one that is not null
+	// counts.
+	enabled []*attrRef
 }
 
 // extraArgsBlock is an extra_arguments block of a terraform block.
@@ -264,7 +268,7 @@ func (s *scope) ownConfig() *config {
 			dep.configPath = &attrRef{scope: s, attr: configPath}
 		}
 		if enabled := attr(block, "enabled"); enabled != nil {
-			dep.enabled = &attrRef{scope: s, attr: enabled}
+			dep.enabled = []*attrRef{{scope: s, attr: enabled}}
 		}
 		if _, ok := cfg.dependency[name]; !ok {
 			cfg.dependencyNames = append(cfg.dependencyNames, name)
@@ -321,9 +325,9 @@ func (cfg *config) merge(override *config, deep bool) {
 		if dep.configPath != nil {
 			merged.configPath = dep.configPath
 		}
-		if dep.enabled != nil {
-			merged.enabled = dep.enabled
-		}
+		// An enabled that is null is not set, so the one of the included
+		// block counts. Only the value tells, so both are kept.
+		merged.enabled = slices.Concat(dep.enabled, existing.enabled)
 		cfg.dependency[name] = &merged
 	}
 	cfg.dependenciesPaths = append(cfg.dependenciesPaths, override.dependenciesPaths...)
@@ -346,14 +350,18 @@ func (cfg *config) resolveSource() (string, bool, error) {
 // relative to basedir.
 func (dep *dependencyBlock) resolve(name, basedir string) (string, bool, error) {
 	what := "dependency." + name
-	if dep.enabled != nil {
-		enabled, err := dep.enabled.scope.needBool(dep.enabled.attr, what+".enabled", true)
+	for _, ref := range dep.enabled {
+		enabled, isSet, err := ref.scope.needOptionalBool(ref.attr, what+".enabled")
 		if err != nil {
 			return "", false, err
+		}
+		if !isSet {
+			continue
 		}
 		if !enabled {
 			return "", false, nil
 		}
+		break
 	}
 	if dep.configPath == nil {
 		return "", false, errors.E(dep.rng, "%s has no config_path", what)
@@ -451,20 +459,33 @@ func mayBeVarFile(arg cty.Value) bool {
 // needBool evaluates the expression of attr, which a fact depends on, as a
 // boolean. An attribute that is null is not set, so it has its default def.
 func (s *scope) needBool(attr *hclsyntax.Attribute, what string, def bool) (bool, error) {
-	val, err := s.needValue(attr, what)
+	val, isSet, err := s.needOptionalBool(attr, what)
 	if err != nil {
 		return false, err
 	}
-	if val.IsNull() {
+	if !isSet {
 		return def, nil
 	}
-	switch {
-	case val.Type() == cty.Bool:
-		return val.True(), nil
-	case val.Type() == cty.String && val.AsString() == "true":
-		return true, nil
-	case val.Type() == cty.String && val.AsString() == "false":
-		return false, nil
+	return val, nil
+}
+
+// needOptionalBool does what needBool does, and tells if the attribute is
+// set instead of giving it a default.
+func (s *scope) needOptionalBool(attr *hclsyntax.Attribute, what string) (val, isSet bool, err error) {
+	value, err := s.needValue(attr, what)
+	if err != nil {
+		return false, false, err
 	}
-	return false, errors.E(attr.Expr.Range(), "%s must be a boolean", what)
+	if value.IsNull() {
+		return false, false, nil
+	}
+	switch {
+	case value.Type() == cty.Bool:
+		return value.True(), true, nil
+	case value.Type() == cty.String && value.AsString() == "true":
+		return true, true, nil
+	case value.Type() == cty.String && value.AsString() == "false":
+		return false, true, nil
+	}
+	return false, false, errors.E(attr.Expr.Range(), "%s must be a boolean", what)
 }
