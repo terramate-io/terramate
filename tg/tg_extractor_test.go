@@ -275,6 +275,60 @@ inputs = {
 			},
 		},
 		{
+			// fileset joins the path and the pattern, so the pattern can
+			// select files below the path, or outside of it.
+			name: "module depends on the directory that the path and the pattern of fileset select",
+			layout: []string{
+				`f:abc/terragrunt.hcl:` + prjSource + `
+locals {
+  all     = fileset("${get_terragrunt_dir()}/manifests", "**/*.yaml")
+  below   = fileset("${get_terragrunt_dir()}/envs", "prod/*.yaml")
+  outside = fileset(get_terragrunt_dir(), "../shared/*.yaml")
+  one     = fileset(get_terragrunt_dir(), "one.yaml")
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+						DependsOn: paths(
+							"/abc/envs/prod",
+							"/abc/manifests",
+							"/abc/one.yaml",
+							"/shared",
+						),
+					},
+				},
+			},
+		},
+		{
+			// The pattern can lead out of the path, so the path alone does
+			// not tell which files are read.
+			name: "module with a fileset pattern that is not known",
+			layout: []string{
+				`f:abc/terragrunt.hcl:` + prjSource + `
+locals {
+  files = fileset(get_terragrunt_dir(), "${get_aws_account_id()}/*.yaml")
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "Terramate does not call AWS for get_aws_account_id"},
+						},
+					},
+				},
+			},
+		},
+		{
 			name: "module depends on the files read inside of a for expression",
 			layout: []string{
 				`f:abc/a.txt:a`,

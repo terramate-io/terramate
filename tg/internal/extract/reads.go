@@ -27,12 +27,16 @@ const (
 	funcMarkGlobAsRead       = "mark_glob_as_read"
 )
 
+// funcFileset is the OpenTofu function that reads the files that a pattern
+// selects below a path.
+const funcFileset = "fileset"
+
 // globBoundaryFlag is the option of mark_glob_as_read that sets the
 // directory that the pattern must stay in.
 const globBoundaryFlag = "--terragrunt-boundary"
 
 // tofuReadFuncs are the OpenTofu functions that read files. The path is
-// their first argument.
+// their first argument. fileset joins its second argument to it.
 var tofuReadFuncs = []string{
 	"file",
 	"filebase64",
@@ -40,7 +44,7 @@ var tofuReadFuncs = []string{
 	"filebase64sha512",
 	"fileexists",
 	"filemd5",
-	"fileset",
+	funcFileset,
 	"filesha1",
 	"filesha256",
 	"filesha512",
@@ -61,6 +65,8 @@ var trackedFuncs = func() map[string]int {
 	for _, name := range tofuReadFuncs {
 		funcs[name] = 1
 	}
+	// The pattern is joined to the path, so it can lead out of the path.
+	funcs[funcFileset] = 2
 	return funcs
 }()
 
@@ -105,6 +111,11 @@ func (s *scope) record(name string, args []cty.Value) bool {
 		return true
 	}
 	target := s.readPath(name, path)
+	if name == funcFileset && len(args) > 1 {
+		if pattern, ok := asString(args[1]); ok {
+			target = globDir(filepath.Join(target, pattern))
+		}
+	}
 	s.run.read(target)
 	if name == funcReadTerragruntConfig {
 		s.run.readConfig(target)
