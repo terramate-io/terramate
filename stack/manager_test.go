@@ -169,6 +169,104 @@ func TestListChangedStacks(t *testing.T) {
 			},
 		},
 		{
+			name: "Terragrunt stack that reads the files of its own directory: another file changed",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStacksReadingDirectoriesRepo(t, `fileset(get_terragrunt_dir(), "*.yaml")`, `[]`, "other.txt", false)
+			},
+			want: listTestResult{
+				list: []string{"/tg-stack-a", "/tg-stack-b"},
+			},
+		},
+		{
+			name: "Terragrunt stack that reads the files of a directory: a file in it changed",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStacksReadingDirectoriesRepo(t, `fileset("../data/sub", "*.yaml")`, `[]`, "sub/a.yaml", false)
+			},
+			want: listTestResult{
+				list:    []string{"/tg-stack-a", "/tg-stack-b"},
+				changed: []string{"/tg-stack-a"},
+			},
+		},
+		{
+			// Git keeps no empty directories, so the directory is gone, too.
+			name: "Terragrunt stack that reads the files of a directory: the last file in it was deleted",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStacksReadingDirectoriesRepo(t, `fileset("../data/sub", "*.yaml")`, `[]`, "sub/a.yaml", true)
+			},
+			want: listTestResult{
+				list:    []string{"/tg-stack-a", "/tg-stack-b"},
+				changed: []string{"/tg-stack-a"},
+			},
+		},
+		{
+			name: "Terragrunt stack that checks for a file that does not exist: the file was created",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStacksReadingDirectoriesRepo(t, `fileexists("../data/new.txt")`, `[]`, "new.txt", false)
+			},
+			want: listTestResult{
+				list:    []string{"/tg-stack-a", "/tg-stack-b"},
+				changed: []string{"/tg-stack-a"},
+			},
+		},
+		{
+			// The pattern leads out of the path that fileset is given.
+			name: "Terragrunt stack that reads the files of a directory with a pattern that leaves the path: a file in it changed",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStacksReadingDirectoriesRepo(t, `fileset(get_terragrunt_dir(), "../data/sub/*.yaml")`, `[]`, "sub/a.yaml", false)
+			},
+			want: listTestResult{
+				list:    []string{"/tg-stack-a", "/tg-stack-b"},
+				changed: []string{"/tg-stack-a"},
+			},
+		},
+		{
+			name: "Terragrunt stack that checks for a path below a file: another file changed",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStacksReadingDirectoriesRepo(t, `fileexists("${get_terragrunt_dir()}/terragrunt.hcl/x")`, `[]`, "other.txt", false)
+			},
+			want: listTestResult{
+				list: []string{"/tg-stack-a", "/tg-stack-b"},
+			},
+		},
+		{
+			name: "Terragrunt stacks that read the files of the directory of each other: another file changed",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStacksReadingDirectoriesRepo(t, `fileset("../tg-stack-b", "*.yaml")`, `fileset("../tg-stack-a", "*.yaml")`, "other.txt", false)
+			},
+			want: listTestResult{
+				list: []string{"/tg-stack-a", "/tg-stack-b"},
+			},
+		},
+		{
+			// No file changed, so the file that the stack reads did not either.
+			name: "Terragrunt stack that reads a file whose path is not known: no file changed",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStackWithUndeterminedReadRepo(t, false)
+			},
+			want: listTestResult{
+				list: []string{"/tg-stack"},
+			},
+		},
+		{
+			name: "Terragrunt stack that reads a file whose path is not known: another file changed",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStackWithUndeterminedReadRepo(t, true)
+			},
+			want: listTestResult{
+				list:    []string{"/tg-stack"},
+				changed: []string{"/tg-stack"},
+			},
+		},
+		{
 			name: "(terragrunt: auto): single Terragrunt stack with single local Terraform module changed",
 			repobuilder: func(t *testing.T) repository {
 				t.Helper()
@@ -331,6 +429,28 @@ func TestListChangedStackReason(t *testing.T) {
 	if !strings.Contains(changed[0].Reason, "modules/module1") ||
 		!strings.Contains(changed[0].Reason, "../module2") {
 		t.Fatalf("unexpected reason %q (modules: %+v)", changed[0].Reason, repo.modules)
+	}
+}
+
+func TestListChangedTerragruntStackWithUndeterminedReadReason(t *testing.T) {
+	t.Parallel()
+	repo := terragruntStackWithUndeterminedReadRepo(t, true)
+
+	m := newManager(t, repo.Dir)
+	report, err := m.ListChanged(stack.ChangeConfig{BaseRef: defaultBranch})
+	assert.NoError(t, err, "unexpected error")
+
+	changed := report.Stacks
+	assert.EqualInts(t, 1, len(changed), "unexpected number of entries")
+	assert.EqualStrings(t, "/tg-stack", changed[0].Stack.Dir.String(), "stack dir mismatch")
+	for _, want := range []string{
+		`module "/tg-stack"`,
+		"a file whose path cannot be determined",
+		"/tg-stack/terragrunt.hcl:6,9",
+		"Terramate does not call AWS for get_aws_account_id",
+	} {
+		assert.IsTrue(t, strings.Contains(changed[0].Reason, want),
+			"want %q in the reason %q", want, changed[0].Reason)
 	}
 }
 
@@ -797,6 +917,109 @@ func singleTerragruntStackWithNoChangesRepo(t *testing.T) repository {
 
 	// now we branch again and modify the module
 	assert.NoError(t, g.Checkout("testbranch2", true), "create branch testbranch2 failed")
+	return repo
+}
+
+// terragruntStackWithUndeterminedReadRepo creates a repository with a
+// Terragrunt stack that has no changes and reads a file whose path Terramate
+// cannot determine. If changeFile is set, a file that no stack is known to
+// use changes.
+func terragruntStackWithUndeterminedReadRepo(t *testing.T, changeFile bool) repository {
+	repo := singleMergeCommitRepoNoStack(t)
+	test.WriteFile(t, repo.Dir, "terramate.tm.hcl", Doc(
+		Block("terramate",
+			Block("config",
+				Expr("experiments", `["terragrunt"]`),
+			),
+		),
+	).String())
+
+	stack := test.Mkdir(t, repo.Dir, "tg-stack")
+	root, err := config.LoadRoot(repo.Dir, false)
+	assert.NoError(t, err)
+	createStack(t, root, stack)
+
+	g := test.NewGitWrapper(t, repo.Dir, []string{})
+	assert.NoError(t, g.Checkout("testbranch", true), "create branch failed")
+
+	test.WriteFile(t, stack, "terragrunt.hcl", `terraform {
+  source = "https://some.etc/prj"
+}
+
+inputs = {
+  doc = file("${get_aws_account_id()}.txt")
+}
+`)
+
+	assert.NoError(t, g.Add(repo.Dir), "add files")
+	assert.NoError(t, g.Commit("files"), "commit files")
+
+	addMergeCommit(t, repo.Dir, "testbranch")
+	assert.NoError(t, g.DeleteBranch("testbranch"), "delete testbranch")
+
+	assert.NoError(t, g.Checkout("testbranch2", true), "create branch testbranch2 failed")
+	if changeFile {
+		test.WriteFile(t, repo.Dir, "data/123456789012.txt", `changed`)
+		assert.NoError(t, g.Add(repo.Dir), "add files")
+		assert.NoError(t, g.Commit("data changed"), "commit files")
+	}
+	return repo
+}
+
+// terragruntStacksReadingDirectoriesRepo creates a repository with two
+// Terragrunt stacks that have no changes. The expressions filesA and filesB
+// tell which files the stacks read. The directory data, which is no stack,
+// holds the files other.txt and sub/a.yaml. The file change of it changes: it
+// is deleted if remove is set.
+func terragruntStacksReadingDirectoriesRepo(t *testing.T, filesA, filesB, change string, remove bool) repository {
+	repo := singleMergeCommitRepoNoStack(t)
+	test.WriteFile(t, repo.Dir, "terramate.tm.hcl", Doc(
+		Block("terramate",
+			Block("config",
+				Expr("experiments", `["terragrunt"]`),
+			),
+		),
+	).String())
+
+	stackA := test.Mkdir(t, repo.Dir, "tg-stack-a")
+	stackB := test.Mkdir(t, repo.Dir, "tg-stack-b")
+	root, err := config.LoadRoot(repo.Dir, false)
+	assert.NoError(t, err)
+	createStack(t, root, stackA)
+	createStack(t, root, stackB)
+
+	g := test.NewGitWrapper(t, repo.Dir, []string{})
+	assert.NoError(t, g.Checkout("testbranch", true), "create branch failed")
+
+	for dir, files := range map[string]string{stackA: filesA, stackB: filesB} {
+		test.WriteFile(t, dir, "terragrunt.hcl", Doc(
+			Block("terraform",
+				Str("source", "https://some.etc/prj"),
+			),
+			Block("locals",
+				Expr("files", files),
+			),
+		).String())
+	}
+	data := test.Mkdir(t, repo.Dir, "data")
+	test.WriteFile(t, data, "other.txt", `content`)
+	test.WriteFile(t, data, "sub/a.yaml", `content`)
+
+	assert.NoError(t, g.Add(repo.Dir), "add files")
+	assert.NoError(t, g.Commit("files"), "commit files")
+
+	addMergeCommit(t, repo.Dir, "testbranch")
+	assert.NoError(t, g.DeleteBranch("testbranch"), "delete testbranch")
+
+	assert.NoError(t, g.Checkout("testbranch2", true), "create branch testbranch2 failed")
+	if remove {
+		// As in a fresh checkout, the directory of the file is gone with it.
+		test.RemoveAll(t, filepath.Join(data, filepath.Dir(change)))
+	} else {
+		test.WriteFile(t, data, change, `changed`)
+	}
+	assert.NoError(t, g.Add(repo.Dir), "add files")
+	assert.NoError(t, g.Commit("data changed"), "commit files")
 	return repo
 }
 

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/rs/zerolog/log"
 	"github.com/terramate-io/terramate/config"
@@ -35,6 +36,10 @@ type (
 			stacks       []Entry
 			stacksMap    map[string]Entry
 			changedFiles map[string]project.Paths // gitBaseRef -> changed files
+
+			// undeterminedReads are the Terragrunt modules that were already
+			// warned about, because they read files whose paths are not known.
+			undeterminedReads map[project.Path]struct{}
 		}
 	}
 
@@ -364,7 +369,7 @@ rangeStacks:
 			// terragrunt module is not a root module
 			continue
 		}
-		changed, why, err := m.tgModuleChanged(stack, tgMod, cfg.BaseRef, stackSet)
+		changed, why, err := m.tgModuleChanged(stack, tgMod, cfg.BaseRef, stackSet, map[project.Path]struct{}{})
 		if err != nil {
 			return nil, errors.E(ErrListChanged, err, "checking if Terragrunt module changes")
 		}
@@ -664,9 +669,18 @@ func (m *Manager) changedFiles(gitBaseRef string, dirtyFiles ...project.Path) (p
 	return m.cache.changedFiles[gitBaseRef], nil
 }
 
+// tgModuleChanged tells if the Terragrunt module changed, and why. The modules
+// in visited are not checked again: a module can depend on its own directory,
+// and modules can depend on the directories of each other.
 func (m *Manager) tgModuleChanged(
 	stack *config.Stack, tgMod *tg.Module, gitBaseRef string, stackSet map[project.Path]Entry,
+	visited map[project.Path]struct{},
 ) (changed bool, why string, err error) {
+	if _, ok := visited[tgMod.Path]; ok {
+		return false, "", nil
+	}
+	visited[tgMod.Path] = struct{}{}
+
 	tfMod := tf.Module{Source: tgMod.Source}
 	if tfMod.IsLocal() {
 		changed, why, err := m.tfModuleChanged(tfMod, project.AbsPath(m.root.HostDir(), tgMod.Path.String()), gitBaseRef, make(map[string]bool))
@@ -700,23 +714,26 @@ func (m *Manager) tgModuleChanged(
 		}
 
 		depAbsPath := project.AbsPath(m.root.HostDir(), dep.String())
-		// if the dep is a directory, check if it changed
 		info, err := os.Lstat(depAbsPath)
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
+		// A path below a file does not exist either.
+		missing := errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+		if err != nil && !missing {
 			return false, "", errors.E(ErrListChanged, "checking if Terragrunt module changes", err)
 		}
-		if !info.IsDir() {
+		if err == nil && !info.IsDir() {
 			// if it's not a directory, then if changed it shall have been detected by the changedFiles.
 			continue
 		}
 
+		// The dep is a directory, or it is gone. If it is gone, it was a
+		// directory if a file in it changed: its last file was deleted.
 		for _, file := range changedFiles {
 			if file.HasDirPrefix(dep.String()) {
 				return true, fmt.Sprintf("module %q changed because %q changed", tgMod.Path, dep), nil
 			}
+		}
+		if missing {
+			continue
 		}
 
 		// if the dep is a another Terragrunt module, check if it changed
@@ -730,7 +747,7 @@ func (m *Manager) tgModuleChanged(
 				continue
 			}
 
-			changed, why, err := m.tgModuleChanged(stack, depTgMod, gitBaseRef, stackSet)
+			changed, why, err := m.tgModuleChanged(stack, depTgMod, gitBaseRef, stackSet, visited)
 			if err != nil {
 				return false, "", errors.E(ErrListChanged, "checking if Terragrunt module changes", err)
 			}
@@ -740,7 +757,47 @@ func (m *Manager) tgModuleChanged(
 		}
 	}
 
+	if len(tgMod.UndeterminedReads) > 0 {
+		// Terramate does not know all the files that the module reads, so it
+		// cannot tell that the module did not change.
+		m.warnUndeterminedReads(tgMod)
+		read := tgMod.UndeterminedReads[0]
+		return true, fmt.Sprintf("module %q reads a file whose path cannot be determined (%s: %s)",
+			tgMod.Path, m.undeterminedReadPosition(read), read.Reason), nil
+	}
+
 	return false, "", nil
+}
+
+// warnUndeterminedReads warns, once per module, that the Terragrunt module
+// reads files whose paths are not known.
+func (m *Manager) warnUndeterminedReads(tgMod *tg.Module) {
+	if _, ok := m.cache.undeterminedReads[tgMod.Path]; ok {
+		return
+	}
+	if m.cache.undeterminedReads == nil {
+		m.cache.undeterminedReads = map[project.Path]struct{}{}
+	}
+	m.cache.undeterminedReads[tgMod.Path] = struct{}{}
+
+	for _, read := range tgMod.UndeterminedReads {
+		printer.Stderr.WarnWithDetails(
+			"Terramate change detection cannot determine a file that a Terragrunt module reads. Marking the module as changed",
+			errors.E("The Terragrunt module %s reads a file whose path is not known at %s: %s",
+				tgMod.Path, m.undeterminedReadPosition(read), read.Reason),
+		)
+	}
+}
+
+// undeterminedReadPosition returns the place of the read in the
+// configuration, with the file as a path of the project if it is in it.
+func (m *Manager) undeterminedReadPosition(read tg.UndeterminedRead) string {
+	file := read.Range.Filename
+	rootdir := m.root.HostDir()
+	if file == rootdir || strings.HasPrefix(file, rootdir+string(filepath.Separator)) {
+		file = project.PrjAbsPath(rootdir, file).String()
+	}
+	return fmt.Sprintf("%s:%d,%d", file, read.Range.Start.Line, read.Range.Start.Column)
 }
 
 // listChangedFiles lists all changed files in the dir directory.
