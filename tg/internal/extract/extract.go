@@ -272,9 +272,29 @@ var knownRoots = map[string]struct{}{
 	"stack":      {},
 }
 
+// notTemplates returns the errors of the strings in expr that are not
+// templates.
+func (s *scope) notTemplates(expr hclsyntax.Expression) hcl.Diagnostics {
+	if len(s.file.notTemplates) == 0 {
+		return nil
+	}
+	var diags hcl.Diagnostics
+	_ = hclsyntax.VisitAll(expr, func(node hclsyntax.Node) hcl.Diagnostics {
+		if expr, ok := node.(hclsyntax.Expression); ok {
+			diags = append(diags, s.file.notTemplates[expr]...)
+		}
+		return nil
+	})
+	return diags
+}
+
 // eval evaluates expr. If it cannot be evaluated, the value is unknown. The
 // reasons tell why the value is not wholly known.
 func (s *scope) eval(expr hclsyntax.Expression) (cty.Value, []string, hcl.Diagnostics) {
+	if diags := s.notTemplates(expr); diags.HasErrors() {
+		return cty.DynamicVal, []string{diagReason(diags)}, diags
+	}
+
 	var (
 		reasons   []string
 		allLocals bool

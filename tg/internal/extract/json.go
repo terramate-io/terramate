@@ -55,19 +55,30 @@ type jsonParser struct {
 	src  []byte
 	path string
 	dec  *json.Decoder
+
+	// notTemplates has the errors of the strings that are not templates, by
+	// the expression that stands for each string.
+	notTemplates map[hclsyntax.Expression]hcl.Diagnostics
 }
 
-// parseJSON parses a configuration in the JSON syntax.
-func parseJSON(src []byte, path string) (*hclsyntax.Body, error) {
-	p := &jsonParser{src: src, path: path, dec: json.NewDecoder(bytes.NewReader(src))}
+// parseJSON parses a configuration in the JSON syntax. It also returns the
+// errors of the strings that are not templates, by the expression that stands
+// for each string. Such a string is an error when it is evaluated.
+func parseJSON(src []byte, path string) (*hclsyntax.Body, map[hclsyntax.Expression]hcl.Diagnostics, error) {
+	p := &jsonParser{
+		src:          src,
+		path:         path,
+		dec:          json.NewDecoder(bytes.NewReader(src)),
+		notTemplates: map[hclsyntax.Expression]hcl.Diagnostics{},
+	}
 	p.dec.UseNumber()
 
 	root, err := p.decode()
 	if err != nil {
-		return nil, errors.E(err, p.rangeAt(int(p.dec.InputOffset())), "parsing the JSON syntax")
+		return nil, nil, errors.E(err, p.rangeAt(int(p.dec.InputOffset())), "parsing the JSON syntax")
 	}
 	if _, err := p.dec.Token(); err != io.EOF {
-		return nil, errors.E(p.rangeAt(int(p.dec.InputOffset())), "unexpected content after the JSON document")
+		return nil, nil, errors.E(p.rangeAt(int(p.dec.InputOffset())), "unexpected content after the JSON document")
 	}
 	// An array of objects is one configuration.
 	objects := []*jsonNode{root}
@@ -78,12 +89,16 @@ func parseJSON(src []byte, path string) (*hclsyntax.Body, error) {
 	for _, object := range objects {
 		objectProperties, ok := object.val.([]jsonProperty)
 		if !ok {
-			return nil, errors.E(p.rangeAt(object.offset),
+			return nil, nil, errors.E(p.rangeAt(object.offset),
 				"a configuration in the JSON syntax must be an object or an array of objects")
 		}
 		properties = append(properties, objectProperties...)
 	}
-	return p.body(root.offset, properties, jsonBlocks)
+	body, err := p.body(root.offset, properties, jsonBlocks)
+	if err != nil {
+		return nil, nil, err
+	}
+	return body, p.notTemplates, nil
 }
 
 // decode reads the next value of the document.
@@ -280,8 +295,10 @@ func (p *jsonParser) expr(node *jsonNode) (hclsyntax.Expression, error) {
 		expr, diags := hclsyntax.ParseTemplate([]byte(val), p.path, rng.Start)
 		if diags.HasErrors() {
 			// The string is not a template. Terragrunt fails when it
-			// evaluates it, Terramate may not need it.
-			return &hclsyntax.LiteralValueExpr{Val: cty.StringVal(val), SrcRange: rng}, nil
+			// evaluates it, and so does Terramate, which may not need it.
+			literal := &hclsyntax.LiteralValueExpr{Val: cty.StringVal(val), SrcRange: rng}
+			p.notTemplates[literal] = diags
+			return literal, nil
 		}
 		return expr, nil
 	case []*jsonNode:

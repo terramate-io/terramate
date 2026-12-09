@@ -32,6 +32,11 @@ type file struct {
 
 	// calls are the names of all functions that the file calls.
 	calls map[string]struct{}
+
+	// notTemplates has the errors of the strings that are not templates, by
+	// the expression that stands for each string. Only a file in the JSON
+	// syntax has them: in the HCL syntax they are syntax errors.
+	notTemplates map[hclsyntax.Expression]hcl.Diagnostics
 }
 
 // readCall is a call to a function that reads or locates a file.
@@ -88,9 +93,12 @@ func parseFile(path string) (*file, error) {
 		return nil, errors.E(err, "reading Terragrunt configuration")
 	}
 
-	var body *hclsyntax.Body
+	var (
+		body         *hclsyntax.Body
+		notTemplates map[hclsyntax.Expression]hcl.Diagnostics
+	)
 	if strings.HasSuffix(path, ".json") {
-		body, err = parseJSON(src, path)
+		body, notTemplates, err = parseJSON(src, path)
 		if err != nil {
 			return nil, err
 		}
@@ -103,10 +111,11 @@ func parseFile(path string) (*file, error) {
 	}
 
 	f := &file{
-		path:   path,
-		body:   body,
-		locals: map[string]*hclsyntax.Attribute{},
-		calls:  map[string]struct{}{},
+		path:         path,
+		body:         body,
+		locals:       map[string]*hclsyntax.Attribute{},
+		calls:        map[string]struct{}{},
+		notTemplates: notTemplates,
 	}
 	for _, block := range body.Blocks {
 		switch block.Type {

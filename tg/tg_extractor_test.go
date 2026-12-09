@@ -1670,6 +1670,35 @@ locals {
 			},
 		},
 		{
+			// Terragrunt fails when it evaluates a string that is not a
+			// template. Terramate evaluates the source.
+			name: "module in JSON syntax whose source is not a template",
+			layout: []string{
+				`f:terragrunt.hcl.json:{
+  "terraform": {
+    "source": "https://some.etc/${"
+  }
+}
+`,
+			},
+			want: want{err: errors.E(tg.ErrParsing)},
+		},
+		{
+			name: "module in JSON syntax whose source uses a local that is not a template",
+			layout: []string{
+				`f:terragrunt.hcl.json:{
+  "locals": {
+    "module": "prj-${"
+  },
+  "terraform": {
+    "source": "https://some.etc/${local.module}"
+  }
+}
+`,
+			},
+			want: want{err: errors.E(tg.ErrParsing)},
+		},
+		{
 			name: "module in JSON syntax that sets an attribute twice",
 			layout: []string{
 				`f:terragrunt.hcl.json:{
