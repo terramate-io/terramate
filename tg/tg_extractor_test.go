@@ -199,6 +199,44 @@ dependency "a" {
 			},
 		},
 		{
+			// OpenTofu and Terraform take a flag with one or two dashes, and
+			// its value in the same argument or in the next one.
+			name: "module depends on the var files of every form of the var-file flag",
+			layout: []string{
+				`f:abc/terragrunt.hcl:terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands = ["plan"]
+    arguments = [
+      "-var-file=a.tfvars",
+      "--var-file=b.tfvars",
+      "-var-file", "c.tfvars",
+      "--var-file", "d.tfvars",
+      "-var", "name=e.tfvars",
+      "-lock=false",
+    ]
+  }
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+						DependsOn: paths(
+							"/abc/a.tfvars",
+							"/abc/b.tfvars",
+							"/abc/c.tfvars",
+							"/abc/d.tfvars",
+						),
+					},
+				},
+			},
+		},
+		{
 			name: "module marking a file as read depends on it",
 			layout: []string{
 				`f:marker.txt:content`,
@@ -906,6 +944,32 @@ inputs = {
   extra_arguments "vars" {
     commands  = ["plan"]
     arguments = ["-var=account=${get_aws_account_id()}", "-var-file=${get_aws_account_id()}.tfvars"]
+  }
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "Terramate does not call AWS for get_aws_account_id"},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "module passing a var file in an argument of its own whose path is not known",
+			layout: []string{
+				`f:terragrunt.hcl:terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands  = ["plan"]
+    arguments = ["-var-file", "env-${get_aws_account_id()}.tfvars"]
   }
 }
 `,

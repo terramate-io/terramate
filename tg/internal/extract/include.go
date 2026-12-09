@@ -5,6 +5,7 @@ package extract
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/terramate-io/hcl/v2"
@@ -20,9 +21,10 @@ const (
 	strategyDeep    = "deep"
 )
 
-// varFileFlag is the flag that passes a var file in the arguments of an
-// extra_arguments block.
-const varFileFlag = "-var-file="
+// varFileFlags are the spellings of the flag that passes a var file in the
+// arguments of an extra_arguments block. OpenTofu and Terraform take a flag
+// with one or two dashes, and its value after "=" or in the next argument.
+var varFileFlags = []string{"-var-file", "--var-file"}
 
 // include is an evaluated include block.
 type include struct {
@@ -399,10 +401,15 @@ func (args *extraArgsBlock) trackVarFiles(basedir string) {
 		if !val.CanIterateElements() {
 			continue
 		}
+		// pathIsNext tells that the last argument was the var file flag
+		// without a value, so the next argument is the path.
+		pathIsNext := false
 		for it := val.ElementIterator(); it.Next(); {
 			_, elem := it.Element()
+			isPath := name != "arguments" || pathIsNext
+			pathIsNext = false
 			if !elem.IsKnown() {
-				if name != "arguments" || mayBeVarFile(elem) {
+				if isPath || mayBeVarFile(elem) {
 					s.run.addUndetermined(attr.Expr.Range(), reasons)
 				}
 				continue
@@ -411,12 +418,16 @@ func (args *extraArgsBlock) trackVarFiles(basedir string) {
 				continue
 			}
 			path := elem.AsString()
-			if name == "arguments" {
-				var ok bool
-				path, ok = strings.CutPrefix(path, varFileFlag)
-				if !ok {
+			if !isPath {
+				flag, value, hasValue := strings.Cut(path, "=")
+				if !slices.Contains(varFileFlags, flag) {
 					continue
 				}
+				if !hasValue {
+					pathIsNext = true
+					continue
+				}
+				path = value
 			}
 			s.run.read(resolvePath(basedir, path))
 		}
@@ -429,7 +440,12 @@ func mayBeVarFile(arg cty.Value) bool {
 		return arg.Type() == cty.DynamicPseudoType
 	}
 	prefix := arg.Range().StringPrefix()
-	return strings.HasPrefix(varFileFlag, prefix) || strings.HasPrefix(prefix, varFileFlag)
+	for _, flag := range varFileFlags {
+		if strings.HasPrefix(flag, prefix) || strings.HasPrefix(prefix, flag) {
+			return true
+		}
+	}
+	return false
 }
 
 // needBool evaluates the expression of attr, which a fact depends on, as a
