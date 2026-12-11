@@ -260,7 +260,9 @@ func (git *Git) RemoteAdd(name string, url string) error {
 
 // HasRemotes returns if a there are any remotes configured.
 func (git *Git) HasRemotes() (bool, error) {
-	res, err := git.exec("config", "--get-regexp", "remote\\.")
+	// Anchored: other keys can contain "remote.", e.g. a conditional include
+	// on the URL of a remote (includeIf.hasconfig:remote.*.url:...).
+	res, err := git.exec("config", "--get-regexp", `^remote\.`)
 	if err != nil {
 		return false, err
 	}

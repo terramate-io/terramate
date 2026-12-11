@@ -22,6 +22,8 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
 
 ## Unreleased
 
+This release has breaking changes, see **Changed**. It starts the `0.18.0` release candidates with `0.18.0-rc1`.
+
 ### Added
 
 - Add support for a range of Terragrunt versions. Terramate is verified against Terragrunt v0.82.0, v0.88.0, v0.91.3, v1.0.0 and v1.2.4.
@@ -59,6 +61,8 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
 - Fix an error when a Terragrunt module reads a config with `read_terragrunt_config()` that uses the outputs of a `dependency` block.
 - Fix Terramate reading `terragrunt.hcl.json` instead of `terragrunt.hcl` in a directory with both, depending on the file system.
 - Fix Terragrunt change detection being off when the stacks only have `terragrunt.hcl.json` files.
+- Fix Terramate taking a repository without a remote as one with a remote when the git config has a key that contains `remote.`, e.g. `includeIf "hasconfig:remote.*.url:..."`.
+  Commands then failed with `unable to reach remote default branch`.
 
 ## 0.17.4
 
