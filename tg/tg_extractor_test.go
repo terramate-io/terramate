@@ -3831,7 +3831,7 @@ locals {
 }
 `,
 			})
-			mod, isModule, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false)
+			mod, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false)
 			if tc.wantErr {
 				assert.Error(t, err, "the load must fail on the expose")
 				return
