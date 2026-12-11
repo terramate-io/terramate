@@ -1214,6 +1214,57 @@ func TestTerragruntOtherConfigFileWarning(t *testing.T) {
 	}
 }
 
+// With --eval, the warning about --config is about the command as it runs
+// in each stack, whose program or configuration file can be interpolated.
+func TestTerragruntOtherConfigFileWarningOfAnEvaluatedCommand(t *testing.T) {
+	t.Parallel()
+
+	const warning = `Warning: Terramate only reads Terragrunt configurations named terragrunt\.hcl or terragrunt\.hcl\.json`
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "program that is interpolated",
+			args: []string{"${global.program}", "--config", "main.hcl", "plan"},
+			want: []string{warning, regexp.QuoteMeta(`The option --config main.hcl of the command sets`)},
+		},
+		{
+			name: "configuration file that is interpolated",
+			args: []string{"terragrunt", "--config=${global.config}", "plan"},
+			want: []string{warning, regexp.QuoteMeta(`The option --config main.hcl of the command sets`)},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := sandbox.New(t)
+			s.BuildTree([]string{
+				`s:a`,
+				`f:a/globals.tm.hcl:` + Globals(
+					Str("program", "terragrunt"),
+					Str("config", "main.hcl"),
+				).String(),
+				`f:a/main.hcl:` + Block("terraform", Str("source", "github.com/some/repo")).String(),
+			})
+			s.Git().CommitAll("create the stacks")
+			s.Git().Push("main")
+			s.Git().CheckoutNew("change")
+			s.RootEntry().CreateFile("a/changed.txt", "changed")
+			s.Git().CommitAll("change the stack")
+
+			cli := NewCLI(t, s.RootDir(), RemoveEnv(os.Environ(), "TG_CONFIG", "TERRAGRUNT_CONFIG")...)
+			args := append([]string{"run", "--changed", "--dry-run", "--eval", "--"}, tc.args...)
+			AssertRunResult(t, cli.Run(args...), RunExpected{
+				IgnoreStdout:  true,
+				StderrRegexes: tc.want,
+			})
+		})
+	}
+}
+
 func TestRunEvalSelectsStacksWhoseFeatureFlagsFailToEvaluateElsewhere(t *testing.T) {
 	t.Parallel()
 
