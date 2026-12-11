@@ -311,6 +311,9 @@ func (x *Extractor) load(cfgfile string, env Env, opts loadOptions) (*Facts, *ru
 	if err := child.loadAutoinclude(); err != nil {
 		return nil, r, err
 	}
+	if err := child.checkFeatureDefaults(); err != nil {
+		return nil, r, err
+	}
 
 	merged := child.mergedConfig()
 	// A source that cannot be determined is set, as far as Terramate

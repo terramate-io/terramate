@@ -3261,18 +3261,6 @@ include "root" {
 			wantReason: "an include block cannot refer to the variable feature",
 		},
 		{
-			name: "source that depends on a feature flag without default",
-			config: `feature "module" {}
-
-terraform {
-  source = "https://some.etc/${feature.module.value}"
-}
-`,
-			wantPos:       ":4,12",
-			wantReason:    "cannot determine terraform.source: the feature flag module has no default",
-			sourceUnknown: true,
-		},
-		{
 			name: "source that depends on a feature flag whose default refers to a feature flag",
 			config: `feature "region" {
   default = "eu"
@@ -3799,6 +3787,153 @@ terraform {
 			for _, want := range []string{tc.wantUndetermined, missing} {
 				assert.IsTrue(t, strings.Contains(joined, want), "want %q in the undetermined reads: %s", want, joined)
 			}
+		})
+	}
+}
+
+// Terragrunt fails on a feature flag without a default of a configuration or
+// of a file that it includes and merges, whether or not a value refers to
+// it, also in try, and also if the environment sets the flag.
+func TestExtractorFailsOnAFeatureFlagWithoutDefault(t *testing.T) {
+	t.Parallel()
+
+	const noDefault = "the feature flag x has no default"
+
+	type testcase struct {
+		name   string
+		layout []string
+		env    tg.Env
+		// wantSource is the source of /app, if it loads.
+		wantSource string
+		// wantErr is part of the error, if /app fails to load.
+		wantErr string
+	}
+
+	for _, tc := range []testcase{
+		{
+			name: "source that refers to the flag",
+			layout: []string{
+				`f:app/terragrunt.hcl:feature "x" {}
+
+terraform {
+  source = "https://some.etc/${feature.x.value}"
+}
+`,
+			},
+			wantErr: noDefault,
+		},
+		{
+			name: "source that refers to the flag in try",
+			layout: []string{
+				`f:app/terragrunt.hcl:feature "x" {}
+
+terraform {
+  source = "https://some.etc/${try(feature.x.value, "prj")}"
+}
+`,
+			},
+			wantErr: noDefault,
+		},
+		{
+			name: "flag that the environment sets",
+			env:  tg.Env{Vars: map[string]string{"TG_FEATURE": "x=prj"}},
+			layout: []string{
+				`f:app/terragrunt.hcl:feature "x" {}
+
+terraform {
+  source = "https://some.etc/${feature.x.value}"
+}
+`,
+			},
+			wantErr: noDefault,
+		},
+		{
+			name: "flag that no value refers to",
+			layout: []string{
+				`f:app/terragrunt.hcl:feature "x" {}
+` + prjSource,
+			},
+			wantErr: noDefault,
+		},
+		{
+			name: "flag of an included file",
+			layout: []string{
+				`f:root.hcl:feature "x" {}`,
+				`f:app/terragrunt.hcl:include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+` + prjSource,
+			},
+			wantErr: noDefault,
+		},
+		{
+			name: "flag of a configuration read",
+			layout: []string{
+				`f:cfg.hcl:feature "x" {}
+
+locals {
+  name = "prj"
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  cfg = read_terragrunt_config("../cfg.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.cfg.locals.name}"
+}
+`,
+			},
+			wantErr: noDefault,
+		},
+		{
+			// try catches the failure of read_terragrunt_config.
+			name: "flag of a configuration read in try",
+			layout: []string{
+				`f:cfg.hcl:feature "x" {}
+
+locals {
+  name = "cfg"
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  cfg = try(read_terragrunt_config("../cfg.hcl"), { locals = { name = "prj" } })
+}
+
+terraform {
+  source = "https://some.etc/${local.cfg.locals.name}"
+}
+`,
+			},
+			wantSource: "https://some.etc/prj",
+		},
+		{
+			// Terragrunt 1.2.4 loads it.
+			name: "flag of an included file that is not merged",
+			layout: []string{
+				`f:root.hcl:feature "x" {}`,
+				`f:app/terragrunt.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "no_merge"
+}
+` + prjSource,
+			},
+			wantSource: "https://some.etc/prj",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.New(t)
+			s.BuildTree(tc.layout)
+
+			mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, tc.env)
+			if tc.wantErr != "" {
+				assert.Error(t, err, "loaded a module whose source is unknown because %q", moduleSourceUnknown(mod))
+				assert.IsTrue(t, strings.Contains(err.Error(), tc.wantErr), "want %q in the error: %v", tc.wantErr, err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.EqualStrings(t, tc.wantSource, mod.Source)
 		})
 	}
 }
