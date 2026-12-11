@@ -18,6 +18,7 @@ import (
 
 // readConfig is a configuration that is read with read_terragrunt_config.
 type readConfig struct {
+	run  *run
 	path string
 
 	// scope evaluates the configuration. It is nil if the configuration has
@@ -39,7 +40,7 @@ func (r *run) readConfig(path string) *readConfig {
 	if read, ok := r.readConfigs[path]; ok {
 		return read
 	}
-	read := &readConfig{path: path}
+	read := &readConfig{run: r, path: path}
 	r.readConfigs[path] = read
 
 	switch filepath.Base(path) {
@@ -50,6 +51,7 @@ func (r *run) readConfig(path string) *readConfig {
 		return read
 	}
 
+	r.readConfigsToSweep = append(r.readConfigsToSweep, read)
 	f, err := r.x.parse(path)
 	if err != nil {
 		read.err = err
@@ -61,13 +63,25 @@ func (r *run) readConfig(path string) *readConfig {
 		return read
 	}
 	read.scope = s
+	return read
+}
 
+// sweep records the files that the configuration and its includes read. If
+// its includes cannot be determined, the files that they read cannot be
+// either.
+func (read *readConfig) sweep() {
+	if read.scope == nil {
+		if errors.IsKind(read.err, ErrUndetermined) {
+			read.run.addUndeterminedErr(read.err)
+		}
+		return
+	}
+	s := read.scope
 	s.sweep()
 	for _, inc := range s.includes {
-		r.read(inc.path)
+		s.run.read(inc.path)
 		inc.scope.sweep()
 	}
-	return read
 }
 
 // value returns what read_terragrunt_config returns for the configuration,
@@ -85,6 +99,11 @@ func (read *readConfig) value() (cty.Value, []string, error) {
 		return cty.DynamicVal, []string{read.path + " reads itself"}, nil
 	}
 	read.evaluating = true
+	if err := read.scope.checkNullConfigPaths(); err != nil {
+		read.evaluating = false
+		read.err = err
+		return cty.DynamicVal, nil, err
+	}
 	read.val, read.reasons = read.scope.readValue()
 	read.evaluating = false
 	read.evaluated = true
@@ -127,7 +146,9 @@ func (s *scope) readValue() (cty.Value, []string) {
 			}
 			// The paths of the dependencies blocks are always joined.
 			deep := inc.strategy == strategyDeep || name == "dependencies"
-			vals[name] = mergeValue(base, override, shallowMergeLevels[name], deep)
+			// An attribute that is null is not set, but the inputs are a
+			// map, where null is a value like any other.
+			vals[name] = mergeValue(base, override, shallowMergeLevels[name], deep, name == "inputs")
 		}
 		val = cty.ObjectVal(vals)
 	}
@@ -137,8 +158,10 @@ func (s *scope) readValue() (cty.Value, []string) {
 // mergeValue merges the value override of a configuration into the value
 // base of a configuration that it includes. The keys of maps are merged for
 // the given number of levels, and below that override replaces base. With
-// deep, maps are merged on all levels and lists are joined.
-func mergeValue(base, override cty.Value, levels int, deep bool) cty.Value {
+// deep, maps are merged on all levels and lists are joined. An override that
+// is null keeps base, unless nullElems is set and it is the element of a
+// map, which it then replaces.
+func mergeValue(base, override cty.Value, levels int, deep, nullElems bool) cty.Value {
 	base, _ = base.Unmark()
 	override, _ = override.Unmark()
 	switch {
@@ -161,8 +184,8 @@ func mergeValue(base, override cty.Value, levels int, deep bool) cty.Value {
 			vals = map[string]cty.Value{}
 		}
 		for key, val := range override.AsValueMap() {
-			if existing, ok := vals[key]; ok {
-				val = mergeValue(existing, val, levels-1, deep)
+			if existing, ok := vals[key]; ok && !(nullElems && isNull(val)) {
+				val = mergeValue(existing, val, levels-1, deep, nullElems)
 			}
 			vals[key] = val
 		}
@@ -174,6 +197,12 @@ func mergeValue(base, override cty.Value, levels int, deep bool) cty.Value {
 		return cty.TupleVal(append(base.AsValueSlice(), override.AsValueSlice()...))
 	}
 	return override
+}
+
+// isNull tells if the value is a known null, whatever its marks.
+func isNull(val cty.Value) bool {
+	val, _ = val.Unmark()
+	return val.IsKnown() && val.IsNull()
 }
 
 // configValue returns the configuration of the file as a value. The parts

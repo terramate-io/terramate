@@ -300,6 +300,50 @@ func (s *scope) mergedConfig() *config {
 	return cfg
 }
 
+// checkNullConfigPaths returns an error if a dependency block of the file,
+// or of an include that is merged into it, sets config_path to null without
+// disabling itself. Terragrunt rejects such a block, whatever the blocks it
+// is merged with say: before 1.2.4 it fails to merge or to read it, since
+// then it rejects it. A block whose values cannot be determined is left to
+// the evaluation of the dependencies.
+func (s *scope) checkNullConfigPaths() error {
+	scopes := []*scope{s}
+	for _, inc := range s.includes {
+		if inc.strategy != strategyNoMerge {
+			scopes = append(scopes, inc.scope)
+		}
+	}
+	for _, s := range scopes {
+		for _, block := range s.file.dependency {
+			if err := s.checkNullConfigPath(block); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *scope) checkNullConfigPath(block *hclsyntax.Block) error {
+	configPath := attr(block, "config_path")
+	if configPath == nil || len(block.Labels) == 0 {
+		return nil
+	}
+	val, _, diags := s.eval(configPath.Expr)
+	val, _ = val.Unmark()
+	if diags.HasErrors() || !val.IsKnown() || !val.IsNull() {
+		return nil
+	}
+	what := "dependency." + block.Labels[0]
+	if enabled := attr(block, "enabled"); enabled != nil {
+		on, isSet, err := s.needOptionalBool(enabled, what+".enabled")
+		if err != nil || (isSet && !on) {
+			return nil
+		}
+	}
+	return errors.E(configPath.Expr.Range(),
+		"%s sets config_path to null; set it to a path, or set enabled to false", what)
+}
+
 // merge merges override into cfg.
 func (cfg *config) merge(override *config, deep bool) {
 	cfg.sources = append(override.sources[:len(override.sources):len(override.sources)], cfg.sources...)

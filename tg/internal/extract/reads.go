@@ -5,9 +5,12 @@ package extract
 
 import (
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/mitchellh/go-homedir"
+	"github.com/terramate-io/terramate/errors"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 	"github.com/zclconf/go-cty/cty/function"
@@ -36,6 +39,9 @@ const (
 // funcFileset is the OpenTofu function that reads the files that a pattern
 // selects below a path.
 const funcFileset = "fileset"
+
+// funcPathexpand is the OpenTofu function that expands ~ in a path.
+const funcPathexpand = "pathexpand"
 
 // globBoundaryFlag is the option of mark_glob_as_read that sets the
 // directory that the pattern must stay in.
@@ -149,10 +155,76 @@ func (s *scope) readPath(name, path string) string {
 	case funcReadTfvarsFile, funcSopsDecryptFile, funcMarkAsRead:
 		return resolvePath(filepath.Dir(s.cfgPath), path)
 	}
-	if expanded, err := homedir.Expand(path); err == nil {
-		path = expanded
+	if expandsHome(name) {
+		if expanded, err := s.run.expandHome(path); err == nil {
+			path = expanded
+		}
 	}
 	return resolvePath(filepath.Dir(s.file.path), path)
+}
+
+// expandsHome tells if the reading function with the given name expands ~
+// in its path. The OpenTofu functions do, except fileset.
+func expandsHome(name string) bool {
+	return name != funcFileset && slices.Contains(tofuReadFuncs, name)
+}
+
+// expandHome replaces a leading ~ of path with the home directory, as
+// OpenTofu does. OpenTofu takes the home directory from the environment of
+// Terragrunt, which can differ from the one of the process.
+func (r *run) expandHome(path string) (string, error) {
+	if path == "" || path[0] != '~' {
+		return path, nil
+	}
+	if len(path) > 1 && path[1] != '/' && path[1] != '\\' {
+		return "", errors.E("cannot expand user-specific home dir")
+	}
+	home, err := r.homeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, path[1:]), nil
+}
+
+// homeDir returns the home directory, from the environment variables that
+// OpenTofu takes it from, in their order. Without them, it is the home
+// directory of the user.
+func (r *run) homeDir() (string, error) {
+	vars := [][]string{{"HOME"}}
+	if runtime.GOOS == "windows" {
+		vars = append(vars, []string{"USERPROFILE"}, []string{"HOMEDRIVE", "HOMEPATH"})
+	}
+	for _, names := range vars {
+		var home string
+		for _, name := range names {
+			val, _ := r.lookupEnv(name)
+			if val == "" {
+				home = ""
+				break
+			}
+			home += val
+		}
+		if home != "" {
+			return home, nil
+		}
+	}
+	return homedir.Dir()
+}
+
+// pathexpandFunc returns the function pathexpand, which expands ~ with the
+// home directory of the environment of Terragrunt.
+func (s *scope) pathexpandFunc() function.Function {
+	return function.New(&function.Spec{
+		Params: []function.Parameter{{Name: "path", Type: cty.String}},
+		Type:   function.StaticReturnType(cty.String),
+		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
+			path, err := s.run.expandHome(args[0].AsString())
+			if err != nil {
+				return cty.UnknownVal(cty.String), err
+			}
+			return cty.StringVal(path), nil
+		},
+	})
 }
 
 // tracked wraps the reading function fn, so that the path it is called with
@@ -173,9 +245,30 @@ func (s *scope) tracked(name string, fn function.Function) function.Function {
 					return cty.UnknownVal(retType), nil
 				}
 			}
+			// The OpenTofu function would expand ~ with the home directory
+			// of the process.
+			if expandsHome(name) && len(args) > 0 {
+				args = s.expandHomeArg(args)
+			}
 			return fn.Call(args)
 		},
 	})
+}
+
+// expandHomeArg returns the arguments with ~ expanded in the path, which is
+// the first one. A path that cannot be expanded is left to the function.
+func (s *scope) expandHomeArg(args []cty.Value) []cty.Value {
+	path, marks := args[0].Unmark()
+	if path.IsNull() || path.Type() != cty.String {
+		return args
+	}
+	expanded, err := s.run.expandHome(path.AsString())
+	if err != nil || expanded == path.AsString() {
+		return args
+	}
+	args = slices.Clone(args)
+	args[0] = cty.StringVal(expanded).WithMarks(marks)
+	return args
 }
 
 // globPattern returns the pattern that mark_glob_as_read is called with.

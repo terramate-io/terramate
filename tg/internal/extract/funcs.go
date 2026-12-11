@@ -90,6 +90,8 @@ func (s *scope) functions(tofu map[string]function.Function) map[string]function
 		funcs[name] = s.tracked(name, tofu[name])
 		funcs[corePrefix+name] = funcs[name]
 	}
+	funcs[funcPathexpand] = s.pathexpandFunc()
+	funcs[corePrefix+funcPathexpand] = funcs[funcPathexpand]
 	// The templates are rendered with the functions that record the files
 	// that they read.
 	templateFuncs := s.templateFuncs(tofu, 0)
@@ -97,6 +99,10 @@ func (s *scope) functions(tofu map[string]function.Function) map[string]function
 		funcs[name] = templateFuncs[name]
 		funcs[corePrefix+name] = templateFuncs[name]
 	}
+
+	// try records when it does not evaluate calls of reading functions.
+	funcs[funcTry] = s.tryFunc()
+	funcs[corePrefix+funcTry] = funcs[funcTry]
 
 	// Functions that read or locate files.
 	funcs[funcFindInParentFolders] = s.findInParentFoldersFunc()
@@ -169,7 +175,7 @@ func (s *scope) functions(tofu map[string]function.Function) map[string]function
 
 	// Environment.
 	funcs["get_env"] = s.getEnvFunc()
-	funcs["run_cmd"] = stringFunc(s.runCmd)
+	funcs["run_cmd"] = s.runCmdFunc()
 
 	// The command that Terragrunt runs. Terramate runs none.
 	funcs["get_terraform_command"] = stringFunc(func([]string) (string, error) {
@@ -447,9 +453,37 @@ func (s *scope) getEnvFunc() function.Function {
 	})
 }
 
-// runCmd implements the function run_cmd. The output of the command is not
-// printed.
-func (s *scope) runCmd(params []string) (string, error) {
+// reasonNoCommand is why the output of a command is not known in the sweep.
+const reasonNoCommand = "Terramate does not run commands that no fact needs"
+
+// runCmdFunc returns the function run_cmd. The output of the command is not
+// printed. In the sweep, no command is run: the output is the one of the
+// same command that the facts ran, or else it is not known.
+func (s *scope) runCmdFunc() function.Function {
+	return function.New(&function.Spec{
+		VarParam: knownParam,
+		Type:     function.StaticReturnType(cty.String),
+		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
+			params, err := stringParams(args)
+			if err != nil {
+				return cty.UnknownVal(cty.String), err
+			}
+			out, known, err := s.runCmd(params)
+			switch {
+			case err != nil:
+				return cty.UnknownVal(cty.String), err
+			case !known:
+				s.run.reason("%s", reasonNoCommand)
+				return cty.UnknownVal(cty.String), nil
+			}
+			return cty.StringVal(out), nil
+		},
+	})
+}
+
+// runCmd runs the command of run_cmd and returns its output. It tells if the
+// output is known, which it is not for a command that the sweep would run.
+func (s *scope) runCmd(params []string) (string, bool, error) {
 	var noCache, globalCache bool
 	for len(params) > 0 {
 		switch params[0] {
@@ -459,11 +493,31 @@ func (s *scope) runCmd(params []string) (string, error) {
 		case "--terragrunt-no-cache":
 			noCache = true
 		default:
-			return s.run.x.cmds.run(filepath.Dir(s.cfgPath), params, noCache, globalCache)
+			if noCache && globalCache {
+				// Before Terragrunt 0.91, --terragrunt-no-cache is not an
+				// option, and is run as the command, which fails as well.
+				return "", true, errors.E("the --terragrunt-global-cache and --terragrunt-no-cache " +
+					"options of run_cmd cannot be used together")
+			}
+			dir := filepath.Dir(s.cfgPath)
+			key := cmdKey(dir, params, globalCache)
+			if s.run.sweeping {
+				// A command without cache may give another output each
+				// time, so the output of the facts is not reused.
+				res, ok := s.run.cmdResults[key]
+				if !ok || noCache {
+					return "", false, nil
+				}
+				return res.out, true, res.err
+			}
+			s.run.runsCommands = true
+			out, err := s.run.x.cmds.run(dir, params, s.run.env.Vars, noCache, globalCache)
+			s.run.cmdResults[key] = cmdResult{out: out, err: err}
+			return out, true, err
 		}
 		params = params[1:]
 	}
-	return "", errors.E("run_cmd expects a command")
+	return "", true, errors.E("run_cmd expects a command")
 }
 
 // readTerragruntConfigFunc returns the function read_terragrunt_config.

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,6 +25,10 @@ import (
 // command that a configuration runs with run_cmd.
 const spyCommand = "tg-test-spy"
 
+// envSpyCommand is the first argument that makes the test binary act as a
+// command that prints the environment variable named by its second argument.
+const envSpyCommand = "tg-test-env-spy"
+
 // unsetEnvVar is an environment variable that is never set.
 const unsetEnvVar = "TM_TEST_TG_EXTRACTOR_UNSET"
 
@@ -35,6 +40,10 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		fmt.Println(os.Args[3])
+		os.Exit(0)
+	}
+	if len(os.Args) == 3 && os.Args[1] == envSpyCommand {
+		fmt.Println(os.Getenv(os.Args[2]))
 		os.Exit(0)
 	}
 	// The feature flags of the environment would change what the tests
@@ -568,6 +577,33 @@ inputs = {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
 						DependsOn:  paths("/abc/a.txt", "/abc/b.txt"),
+					},
+				},
+			},
+		},
+		{
+			// The variable of the for expression hides local, so the first
+			// argument of try fails and the second one reads the file.
+			name: "module depends on the fallback of try whose argument refers to a for variable named like a configuration variable",
+			layout: []string{
+				`f:abc/fallback.txt:fallback`,
+				`f:abc/terragrunt.hcl:` + prjSource + `
+locals {
+  name = "a"
+}
+
+inputs = {
+  docs = [for local in [1] : try(local.name, file("fallback.txt"))]
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+						DependsOn:  paths("/abc/fallback.txt"),
 					},
 				},
 			},
@@ -2396,6 +2432,7 @@ terraform {
 	assert.EqualStrings(t, "https://some.etc/eu", mod.Source)
 	assert.EqualStrings(t, "/dev.txt", strings.Join(mod.DependsOn.Strings(), ","))
 	assert.EqualStrings(t, "TERRAGRUNT_FEATURE,TG_FEATURE,TM_TEST_TG_REGION", strings.Join(mod.Env, ","))
+	assert.IsTrue(t, !mod.RunsCommands, "the module runs no command")
 
 	mod = load(tg.Env{Vars: map[string]string{"TM_TEST_TG_REGION": "us", "TG_FEATURE": "env=prod"}})
 	assert.EqualStrings(t, "https://some.etc/us", mod.Source)
@@ -2408,6 +2445,85 @@ terraform {
 		Features: []string{"env=qa"},
 	})
 	assert.EqualStrings(t, "/qa.txt", strings.Join(mod.DependsOn.Strings(), ","))
+}
+
+func TestExtractorRunsCommandsInTheEnvironmentOfTerragrunt(t *testing.T) {
+	t.Parallel()
+
+	exe, err := os.Executable()
+	assert.NoError(t, err)
+	const envVar = "TM_TEST_TG_CMD_REGION"
+
+	for _, option := range []string{"", "--terragrunt-global-cache", "--terragrunt-no-cache"} {
+		t.Run("option "+option, func(t *testing.T) {
+			t.Parallel()
+			args := fmt.Sprintf("%q, %q, %q", filepath.ToSlash(exe), envSpyCommand, envVar)
+			if option != "" {
+				args = fmt.Sprintf("%q, %s", option, args)
+			}
+			s := sandbox.NoGit(t, true)
+			s.BuildTree([]string{
+				`f:app/terragrunt.hcl:terraform {
+  source = "https://some.etc/${run_cmd(` + args + `)}"
+}
+`,
+			})
+			load := func(env tg.Env) string {
+				t.Helper()
+				mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, env)
+				assert.NoError(t, err)
+				assert.IsTrue(t, mod.RunsCommands, "the module runs a command")
+				return mod.Source
+			}
+			region := func(name string) tg.Env {
+				return tg.Env{Vars: map[string]string{envVar: name}}
+			}
+
+			// The extractor is shared, so the results of a command are kept
+			// across the loads. A command must still see the environment
+			// of each load.
+			assert.EqualStrings(t, "https://some.etc/eu", load(region("eu")))
+			assert.EqualStrings(t, "https://some.etc/us", load(region("us")))
+			assert.EqualStrings(t, "https://some.etc/eu", load(region("eu")))
+			assert.EqualStrings(t, "https://some.etc/", load(tg.Env{}))
+		})
+	}
+}
+
+func TestExtractorExpandsTheHomeDirectoryOfTerragrunt(t *testing.T) {
+	t.Parallel()
+
+	s := sandbox.NoGit(t, true)
+	s.BuildTree([]string{
+		`f:home1/x.txt:one`,
+		`f:home2/x.txt:two`,
+		`f:app/~/z.txt:z`,
+		`f:app/terragrunt.hcl:terraform {
+  source = "https://some.etc/${trimspace(file("~/x.txt"))}/${fileexists("~/x.txt")}/${join(",", fileset("~", "*.txt"))}?dir=${pathexpand("~/y")}"
+}
+`,
+	})
+	load := func(home string) *tg.Module {
+		t.Helper()
+		env := tg.Env{Vars: map[string]string{"HOME": filepath.Join(s.RootDir(), home)}}
+		mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, env)
+		assert.NoError(t, err)
+		return mod
+	}
+
+	// OpenTofu expands ~ in the paths of its file functions, but not in
+	// the path of fileset, which stays relative to the module.
+	source := func(text, home string) string {
+		return "https://some.etc/" + text + "/true/z.txt?dir=" + filepath.Join(s.RootDir(), home, "y")
+	}
+	mod := load("home1")
+	assert.EqualStrings(t, source("one", "home1"), mod.Source)
+	assert.EqualStrings(t, "/app/~,/home1/x.txt", strings.Join(mod.DependsOn.Strings(), ","))
+	assert.IsTrue(t, slices.Contains(mod.Env, "HOME"), "HOME is not in the environment of the module: %v", mod.Env)
+
+	mod = load("home2")
+	assert.EqualStrings(t, source("two", "home2"), mod.Source)
+	assert.EqualStrings(t, "/app/~,/home2/x.txt", strings.Join(mod.DependsOn.Strings(), ","))
 }
 
 func TestExtractorRecordsTheFilesThatAreNotFound(t *testing.T) {
@@ -2486,10 +2602,21 @@ func TestExtractorRunsCommandsOnlyWhenNeeded(t *testing.T) {
 		config string
 		// root is the configuration that config includes, if any.
 		root string
+		// files are more files of the project. They can have commands too.
+		files []string
 		// wantRan tells which of the commands of the configurations are
 		// expected to run.
 		wantRan []bool
+		// wantDependsOn are files that the module must depend on.
+		wantDependsOn []string
+		// wantUndetermined is the number of reads that are not determined.
+		wantUndetermined int
+		// wantReason is part of the reason of each read that is not
+		// determined.
+		wantReason string
 	}
+
+	const reasonNoCommand = "Terramate does not run commands that no fact needs"
 
 	const includeRoot = `include "root" {
   path   = find_in_parent_folders("root.hcl")
@@ -2524,13 +2651,146 @@ inputs = {
 			wantRan: []bool{false, false},
 		},
 		{
+			// The read is not determined instead.
 			name: "command that the path of a read file depends on",
 			config: prjSource + `
 inputs = {
   doc = try(file("${%[1]s}.txt"), "")
 }
 `,
-			wantRan: []bool{true},
+			wantRan:          []bool{false},
+			wantUndetermined: 1,
+			wantReason:       reasonNoCommand,
+		},
+		{
+			// The output of the command is known once a fact needs it.
+			name: "command that a fact and the path of a read file depend on",
+			config: `terraform {
+  source = "https://some.etc/${%[1]s}"
+}
+
+inputs = {
+  doc = file("${%[1]s}.txt")
+}
+`,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/mod/prj.txt"},
+		},
+		{
+			name: "command of a local that a fact and the path of a read file depend on",
+			config: `locals {
+  name = %[1]s
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+
+inputs = {
+  doc = file("${local.name}.txt")
+}
+`,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/mod/prj.txt"},
+		},
+		{
+			// Without the output of the command, the fallback may be read.
+			name: "command in an argument of try before a read",
+			config: prjSource + `
+inputs = {
+  doc = try(%[1]s, file("fallback.txt"))
+}
+`,
+			wantRan:       []bool{false},
+			wantDependsOn: []string{"/mod/fallback.txt"},
+		},
+		{
+			name:  "command next to a read in a for expression",
+			files: []string{`f:mod/a.txt:a`},
+			config: prjSource + `
+inputs = {
+  docs = [for name in ["a"] : { doc = file("${name}.txt"), id = %[1]s }]
+}
+`,
+			wantRan:       []bool{false},
+			wantDependsOn: []string{"/mod/a.txt"},
+		},
+		{
+			// try stops at an argument that is not known, so the read is not
+			// determined.
+			name: "command in an argument of try before a read in a for expression",
+			config: prjSource + `
+inputs = {
+  docs = [for name in ["a"] : try(%[1]s, file("${name}.txt"))]
+}
+`,
+			wantRan:          []bool{false},
+			wantUndetermined: 1,
+		},
+		{
+			name:  "command in a variable of a template that the template does not use",
+			files: []string{`f:mod/static.tftpl:static`},
+			config: prjSource + `
+inputs = {
+  doc = templatefile("static.tftpl", { unused = %[1]s })
+}
+`,
+			wantRan:       []bool{false},
+			wantDependsOn: []string{"/mod/static.tftpl"},
+		},
+		{
+			name:  "command in a variable that a template reads a file with",
+			files: []string{`f:mod/name.tftpl:${file("${name}.txt")}`},
+			config: prjSource + `
+inputs = {
+  doc = templatefile("name.tftpl", { name = %[1]s })
+}
+`,
+			wantRan:          []bool{false},
+			wantDependsOn:    []string{"/mod/name.tftpl"},
+			wantUndetermined: 1,
+			wantReason:       reasonNoCommand,
+		},
+		{
+			// The variable of the for expression hides local, so the local
+			// is not evaluated.
+			name: "command of a local that the variable of a for expression in the source hides",
+			config: `locals {
+  unused = %[1]s
+}
+
+terraform {
+  source = "https://some.etc/${[for local in ["prj"] : local][0]}"
+}
+`,
+			wantRan: []bool{false},
+		},
+		{
+			name:  "command in a variable that a template passes to try before a read",
+			files: []string{`f:mod/try.tftpl:${try(name, file("fallback.txt"))}`},
+			config: prjSource + `
+inputs = {
+  doc = templatefile("try.tftpl", { name = %[1]s })
+}
+`,
+			wantRan:          []bool{false},
+			wantDependsOn:    []string{"/mod/try.tftpl"},
+			wantUndetermined: 1,
+			wantReason:       reasonNoCommand,
+		},
+		{
+			name: "command in a for expression whose variable hides a configuration variable",
+			config: prjSource + `
+locals {
+  unused = %[1]s
+}
+
+inputs = {
+  docs = [for local in [1] : try(local.unused, file("fallback.txt"))]
+}
+`,
+			wantRan:       []bool{false},
+			wantDependsOn: []string{"/mod/fallback.txt"},
 		},
 		{
 			// The collection of a for expression is evaluated outside of the
@@ -2619,6 +2879,43 @@ inputs = {
 			wantRan: []bool{false, false},
 		},
 		{
+			name: "command in an argument of try before a read in a configuration that is read and that no fact depends on",
+			root: `locals {
+  doc = try(%[1]s, file("${get_terragrunt_dir()}/fallback.txt"))
+}
+`,
+			config: prjSource + `
+inputs = {
+  common = read_terragrunt_config(find_in_parent_folders("root.hcl"))
+}
+`,
+			wantRan:       []bool{false},
+			wantDependsOn: []string{"/root.hcl", "/fallback.txt"},
+		},
+		{
+			// The files that the included file reads are not known.
+			name: "command in the include of a configuration that is read and that no fact depends on",
+			files: []string{
+				`f:other/unit.hcl:include {
+  path = "${%[1]s}.hcl"
+}
+`,
+				`f:other/prj.hcl:locals {
+  doc = file("data.txt")
+}
+`,
+			},
+			config: prjSource + `
+inputs = {
+  other = read_terragrunt_config("../other/unit.hcl")
+}
+`,
+			wantRan:          []bool{false},
+			wantDependsOn:    []string{"/other/unit.hcl"},
+			wantUndetermined: 1,
+			wantReason:       reasonNoCommand,
+		},
+		{
 			// A configuration that is read is evaluated as a whole.
 			name: "commands of a configuration that is read and that the source depends on",
 			root: `locals {
@@ -2669,6 +2966,9 @@ terraform {
 			if tc.root != "" {
 				layout = append(layout, `f:root.hcl:`+withCalls(tc.root))
 			}
+			for _, file := range tc.files {
+				layout = append(layout, withCalls(file))
+			}
 			s.BuildTree(layout)
 
 			modules, err := tg.ScanModules(s.RootDir(), project.NewPath("/"), true)
@@ -2679,6 +2979,17 @@ terraform {
 			for i, want := range tc.wantRan {
 				_, err := os.Stat(markers[i])
 				assert.IsTrue(t, (err == nil) == want, "command %d ran: %t, want %t", i, err == nil, want)
+			}
+			mod := modules[0]
+			for _, file := range tc.wantDependsOn {
+				assert.IsTrue(t, slices.Contains(mod.DependsOn, project.NewPath(file)),
+					"the module does not depend on %s, only on %v", file, mod.DependsOn)
+			}
+			assert.EqualInts(t, tc.wantUndetermined, len(mod.UndeterminedReads),
+				"undetermined reads: %+v", mod.UndeterminedReads)
+			for _, read := range mod.UndeterminedReads {
+				assert.IsTrue(t, strings.Contains(read.Reason, tc.wantReason),
+					"the reason %q does not tell %q", read.Reason, tc.wantReason)
 			}
 		})
 	}

@@ -61,6 +61,10 @@ type conformanceFixture struct {
 	// that report reads. They make sure that the comparison of the reads
 	// compares something.
 	reads []string
+
+	// fails tells that Terragrunt fails to render each unit of the fixture,
+	// so the extractor must fail to load it.
+	fails bool
 }
 
 // TestExtractorConformsToTerragrunt compares the facts of the extractor with
@@ -807,6 +811,192 @@ terraform {
 			reads: []string{"/other/terragrunt.hcl", "/deep/terragrunt.hcl"},
 		},
 		{
+			// Without an include, the functions of the include refer to the
+			// unit itself.
+			name: "path functions of the include without an include",
+			layout: []string{
+				`f:app/terragrunt.hcl:terraform {
+  source = "https://some.etc/${path_relative_to_include()}/${path_relative_from_include()}/${basename(get_parent_terragrunt_dir())}"
+}
+`,
+			},
+		},
+		{
+			// Before 0.91.3, --terragrunt-no-cache is not an option, so
+			// Terragrunt runs it as the command, and fails.
+			name: "run_cmd with both cache options",
+			layout: []string{
+				`f:app/terragrunt.hcl:terraform {
+  source = "https://some.etc/${run_cmd("--terragrunt-global-cache", "--terragrunt-no-cache", "echo", "x")}"
+}
+`,
+			},
+			fails: true,
+		},
+		{
+			name: "configuration read whose deep merge sets a dependency config_path to null",
+			layout: []string{
+				`f:root.hcl:dependency "db" {
+  config_path = "../db"
+}
+`,
+				`f:cfg/app.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "db" {
+  config_path = null
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  app = read_terragrunt_config("../cfg/app.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.app.dependency.db.config_path}"
+}
+`,
+			},
+			fails: true,
+		},
+		{
+			// The block that sets config_path to null must disable itself.
+			name: "dependency that sets config_path to null in a deep merge with an include that disables it",
+			layout: []string{
+				`f:root.hcl:dependency "db" {
+  config_path = "../db"
+  enabled     = false
+}
+`,
+				`f:app/terragrunt.hcl:` + prjSource + `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "db" {
+  config_path = null
+}
+`,
+			},
+			fails: true,
+		},
+		{
+			name: "configuration read with a disabled dependency whose config_path is null",
+			layout: []string{
+				`f:cfg/app.hcl:dependency "db" {
+  config_path = null
+  enabled     = false
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  app = read_terragrunt_config("../cfg/app.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.app.dependency.db.enabled}"
+}
+`,
+			},
+		},
+		{
+			// Before 1.2.4, Terragrunt fails to deep merge a config_path
+			// that is null. Since then, the block that sets it to null
+			// can disable itself, and the deep merge keeps the path of
+			// the include.
+			name:  "disabled dependency that sets config_path to null in a deep merge",
+			since: "1.2.4",
+			layout: []string{
+				`f:root.hcl:dependency "db" {
+  config_path = "../db"
+}
+`,
+				`f:cfg/app.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "db" {
+  config_path = null
+  enabled     = false
+}
+`,
+				`f:app/terragrunt.hcl:` + prjSource + `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "db" {
+  config_path = null
+  enabled     = false
+}
+`,
+				`f:reader/terragrunt.hcl:locals {
+  app = read_terragrunt_config("../cfg/app.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.app.dependency.db.config_path}"
+}
+`,
+				`f:db/terragrunt.hcl:` + prjSource,
+			},
+		},
+		{
+			// A null in the inputs replaces the input of the include. An
+			// inputs attribute that is null is not set.
+			name: "inputs that are null in a configuration read",
+			layout: []string{
+				`f:root.hcl:inputs = {
+  a = "x"
+  t = {
+    a = "x"
+    b = "y"
+  }
+}
+`,
+				`f:cfg/shallow.hcl:include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+inputs = {
+  a = null
+}
+`,
+				`f:cfg/deep.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+inputs = {
+  a = null
+  t = {
+    a = null
+  }
+}
+`,
+				`f:cfg/none.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+inputs = null
+`,
+				`f:app/terragrunt.hcl:locals {
+  shallow = read_terragrunt_config("../cfg/shallow.hcl").inputs
+  deep    = read_terragrunt_config("../cfg/deep.hcl").inputs
+  none    = read_terragrunt_config("../cfg/none.hcl").inputs
+}
+
+terraform {
+  source = "https://some.etc/${local.shallow.a == null ? "null" : local.shallow.a}-${local.deep.a == null ? "null" : local.deep.a}-${local.deep.t.a == null ? "null" : local.deep.t.a}-${local.deep.t.b}-${local.none.a}"
+}
+`,
+			},
+		},
+		{
 			// Terragrunt stops at the first argument of try that does not
 			// fail. own has the file that the first argument reads, fallback
 			// has not.
@@ -824,6 +1014,23 @@ terraform {
 				`f:fallback/terragrunt.hcl:` + tryUnit,
 			},
 			reads: []string{"/own/application.hcl", "/application.hcl"},
+		},
+		{
+			// The variable of the for expression hides local, so the first
+			// argument of try fails and Terragrunt reads the fallback. Before
+			// 1.2.4, Terragrunt does not report the files that file reads.
+			name:  "try in a for expression whose variable is named like a configuration variable",
+			since: "1.2.4",
+			layout: []string{
+				`f:app/fallback.txt:fallback`,
+				`f:app/terragrunt.hcl:` + prjSource + `
+locals {
+  name = "a"
+  docs = [for local in [1] : try(local.name, file("fallback.txt"))]
+}
+`,
+			},
+			reads: []string{"/app/fallback.txt"},
 		},
 	}
 }
@@ -851,6 +1058,11 @@ type terragruntUnit struct {
 // about the project at rootdir.
 func compareWithTerragrunt(t *testing.T, terragrunt, ver, rootdir string, fixture conformanceFixture) {
 	t.Helper()
+
+	if fixture.fails {
+		compareFailures(t, terragrunt, rootdir)
+		return
+	}
 
 	scanned, err := tg.ScanModules(rootdir, project.NewPath("/"), false)
 	assert.NoError(t, err, "scanning with the extractor")
@@ -906,6 +1118,26 @@ func compareWithTerragrunt(t *testing.T, terragrunt, ver, rootdir string, fixtur
 	for _, read := range fixture.reads {
 		check.IsTrue(slices.Contains(reported, project.NewPath(read)),
 			"Terragrunt does not report %s as read, only %v", read, reported)
+	}
+}
+
+// compareFailures checks that the extractor fails to load each unit of the
+// project at rootdir, as Terragrunt fails to render it.
+func compareFailures(t *testing.T, terragrunt, rootdir string) {
+	t.Helper()
+	dirs := configDirs(t, rootdir)
+	assert.IsTrue(t, len(dirs) > 0, "the fixture has no unit")
+	for _, dir := range dirs {
+		absdir := project.AbsPath(rootdir, dir.String())
+		_, _, err := execTerragrunt(t, terragrunt, absdir, "render", "--json")
+		assert.Error(t, err, "%s: Terragrunt renders the unit, the fixture expects it to fail", dir)
+
+		fname := "terragrunt.hcl"
+		if _, err := os.Stat(filepath.Join(absdir, fname)); err != nil {
+			fname = "terragrunt.hcl.json"
+		}
+		_, _, err = tg.LoadModule(rootdir, dir, fname, false)
+		assert.Error(t, err, "%s: Terragrunt fails to render the unit, the extractor loads it", dir)
 	}
 }
 
@@ -1063,6 +1295,15 @@ func findReads(t *testing.T, terragrunt, rootdir string) map[project.Path]projec
 // runTerragrunt runs a Terragrunt command in dir and returns what it prints.
 func runTerragrunt(t *testing.T, terragrunt, dir string, args ...string) []byte {
 	t.Helper()
+	stdout, stderr, err := execTerragrunt(t, terragrunt, dir, args...)
+	assert.NoError(t, err, "%s %s in %s:\n%s", filepath.Base(terragrunt), strings.Join(args, " "), dir, stderr)
+	return stdout
+}
+
+// execTerragrunt runs a Terragrunt command in dir and returns what it prints
+// to stdout and to stderr.
+func execTerragrunt(t *testing.T, terragrunt, dir string, args ...string) ([]byte, string, error) {
+	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), terragruntTimeout)
 	defer cancel()
@@ -1083,8 +1324,10 @@ func runTerragrunt(t *testing.T, terragrunt, dir string, args ...string) []byte 
 	cmd.Env = append(cmd.Env, "TG_NON_INTERACTIVE=true", "TG_NO_COLOR=true", "TG_LOG_LEVEL=error")
 
 	err := cmd.Run()
-	assert.NoError(t, err, "%s %s in %s:\n%s", filepath.Base(terragrunt), strings.Join(args, " "), dir, stderr.String())
-	return stdout.Bytes()
+	if ctx.Err() != nil {
+		t.Fatalf("%s %s in %s: %v", filepath.Base(terragrunt), strings.Join(args, " "), dir, ctx.Err())
+	}
+	return stdout.Bytes(), stderr.String(), err
 }
 
 // terragruntVersions returns the Terragrunt versions that the extractor is
