@@ -3723,6 +3723,41 @@ func TestExtractorRunsCommandsInTheEnvironmentOfTerragrunt(t *testing.T) {
 	}
 }
 
+func TestExtractorFindsCommandsInThePathOfTheEnvironment(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("the command is a shell script")
+	}
+
+	// The command is only in the PATH of the environment that Terragrunt
+	// runs in, not in the PATH of the tests. Terragrunt finds it there.
+	const command = "tm-test-tg-choose-source"
+	bin := t.TempDir()
+	assert.NoError(t, os.WriteFile(filepath.Join(bin, command), []byte("#!/bin/sh\necho prj\n"), 0o700))
+
+	s := sandbox.NoGit(t, true)
+	s.BuildTree([]string{
+		`f:app/terragrunt.hcl:terraform {
+  source = "https://some.etc/${run_cmd("` + command + `")}"
+}
+`,
+	})
+	load := func(env tg.Env) (*tg.Module, error) {
+		mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, env)
+		return mod, err
+	}
+
+	mod, err := load(tg.Env{Vars: map[string]string{"PATH": bin}})
+	assert.NoError(t, err)
+	assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
+
+	// Without a PATH in the environment, the PATH of the tests is the one
+	// that Terragrunt has, and the command is not in it.
+	_, err = load(tg.Env{})
+	assert.IsTrue(t, err != nil, "the command is not in the PATH of the tests")
+}
+
 func TestExtractorExpandsTheHomeDirectoryOfTerragrunt(t *testing.T) {
 	t.Parallel()
 
