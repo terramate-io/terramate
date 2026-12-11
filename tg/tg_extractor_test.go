@@ -5138,6 +5138,61 @@ inputs = {
 			wantRan: []bool{true},
 		},
 		{
+			// The other command does not affect the path, so it does not
+			// run.
+			name:  "command next to a read in a for expression whose path needs another command",
+			files: []string{`f:mod/prj.txt:prj`},
+			config: prjSource + `
+locals {
+  docs = [for name in [""] : {
+    doc    = file("${name}${%[1]s}.txt")
+    unused = %[2]s
+  }]
+}
+`,
+			wantRan:       []bool{true, false},
+			wantDependsOn: []string{"/mod/prj.txt"},
+		},
+		{
+			name:  "local with a command next to a read in a for expression whose path needs another command",
+			files: []string{`f:mod/prj.txt:prj`},
+			config: prjSource + `
+locals {
+  other = %[2]s
+  docs = [for name in [""] : {
+    doc    = file("${name}${%[1]s}.txt")
+    unused = local.other
+  }]
+}
+`,
+			wantRan:       []bool{true, false},
+			wantDependsOn: []string{"/mod/prj.txt"},
+		},
+		{
+			name:  "command next to a read in a template loop whose path needs another command",
+			files: []string{`f:mod/prj.txt:prj`},
+			config: prjSource + `
+locals {
+  docs = "%%{ for name in [""] }${file("${name}${%[1]s}.txt")}${%[2]s}%%{ endfor }"
+}
+`,
+			wantRan:       []bool{true, false},
+			wantDependsOn: []string{"/mod/prj.txt"},
+		},
+		{
+			// The value of an element is only evaluated if its key is
+			// known.
+			name:  "command that the key of a for expression that reads files depends on",
+			files: []string{`f:mod/prj.txt:prj`},
+			config: prjSource + `
+locals {
+  docs = { for name in ["prj"] : "${name}-${%[1]s}" => file("${name}.txt") if %[2]s != "" }
+}
+`,
+			wantRan:       []bool{true, true},
+			wantDependsOn: []string{"/mod/prj.txt"},
+		},
+		{
 			name:  "command in a variable of a template that the template does not use",
 			files: []string{`f:mod/static.tftpl:static`},
 			config: prjSource + `
