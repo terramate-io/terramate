@@ -233,6 +233,16 @@ func LoadModuleWithEnv(
 			DependencyBlock: i < len(facts.UnresolvedDependencies),
 		})
 	}
+	// A dependency block of only other Terragrunt versions that cannot be
+	// determined leaves OtherDependencyBlocks incomplete. It orders
+	// nothing, so it does not fail a load that tracks the dependencies.
+	for _, dep := range facts.OtherUnresolvedDependencies {
+		mod.UnresolvedDependencies = append(mod.UnresolvedDependencies, UnresolvedDependency{
+			Range:           dep.Range,
+			Reason:          dep.Reason,
+			DependencyBlock: true,
+		})
+	}
 	mod.Env = facts.Env
 	mod.RunsCommands = facts.RunsCommands
 	for _, w := range facts.Warnings {

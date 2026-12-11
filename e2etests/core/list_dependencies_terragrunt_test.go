@@ -4,6 +4,7 @@
 package core_test
 
 import (
+	"path/filepath"
 	"testing"
 
 	. "github.com/terramate-io/terramate/e2etests/internal/runner"
@@ -485,5 +486,58 @@ func TestListTerragruntDependencyFiltersTakeTheDependenciesOfEachVersion(t *test
 	})
 	AssertRunResult(t, cli.Run("list", "--changed", "--only-all-dependencies"), RunExpected{
 		Stdout: nljoin("new", "old"),
+	})
+}
+
+// Terragrunt 1.1.0 and later merge terragrunt.autoinclude.hcl, which moves
+// the dependency of the consumer to stack new. For older versions, the
+// dependency cannot be determined, so the consumer may depend on any stack.
+func TestListTerragruntDependencyFiltersWithUnknownDependenciesOfOtherVersions(t *testing.T) {
+	t.Parallel()
+
+	const reason = "cannot determine dependency.dep.config_path: " +
+		"Terramate does not call AWS for get_aws_account_id"
+
+	s := sandbox.New(t)
+	s.BuildTree([]string{
+		"s:other",
+		"s:new",
+		"s:consumer",
+		"f:other/terragrunt.hcl:" + Doc(
+			Block("terraform",
+				Str("source", "github.com/example/module"),
+			),
+		).String(),
+		"f:new/terragrunt.hcl:" + Doc(
+			Block("terraform",
+				Str("source", "github.com/example/module"),
+			),
+		).String(),
+		"f:consumer/terragrunt.hcl:" + Doc(
+			Block("terraform",
+				Str("source", "github.com/example/module"),
+			),
+			Block("dependency",
+				Labels("dep"),
+				Expr("config_path", `"../${get_aws_account_id()}"`),
+			),
+		).String(),
+		"f:consumer/terragrunt.autoinclude.hcl:" + Doc(
+			Block("dependency",
+				Labels("dep"),
+				Str("config_path", "../new"),
+			),
+		).String(),
+	})
+	s.Git().CommitAll("init stacks")
+
+	// Change detection marks the consumer as changed with any change, so
+	// the stacks are selected by directory.
+	cli := NewCLI(t, filepath.Join(s.RootDir(), "other"))
+
+	// The consumer may depend on stack other.
+	AssertRunResult(t, cli.Run("list", "--include-all-dependents"), RunExpected{
+		Status:      1,
+		StderrRegex: "dependencies of stack /consumer: .*" + reason,
 	})
 }
