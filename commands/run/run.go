@@ -138,8 +138,10 @@ func (s *Spec) Exec(ctx context.Context, cli commands.CLI) error {
 	}
 
 	// Change detection and the dependency flags read the Terragrunt
-	// modules, but only the files of the default names.
-	if s.GitFilter.IsChanged || s.HasDependencyFilters() {
+	// modules, but only the files of the default names. With --eval, the
+	// command is checked as it is evaluated in each stack that runs it.
+	warnConfigFlags := s.GitFilter.IsChanged || s.HasDependencyFilters()
+	if warnConfigFlags && !s.EvalCmd {
 		tg.WarnConfigFlags(s.Command)
 	}
 
@@ -292,6 +294,9 @@ func (s *Spec) Exec(ctx context.Context, cli commands.CLI) error {
 			run.Tasks[0].Cmd, err = s.evalRunArgs(run.Stack, s.Target, run.Tasks[0].Cmd)
 			if err != nil {
 				return errors.D("%s", "unable to evaluate command").WithError(err)
+			}
+			if warnConfigFlags {
+				tg.WarnConfigFlags(run.Tasks[0].Cmd)
 			}
 		}
 		runs = append(runs, run)
