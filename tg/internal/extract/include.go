@@ -189,7 +189,7 @@ func (s *scope) includeValue(refs []hcl.Traversal) (cty.Value, []string) {
 		if !bare.expose {
 			return cty.DynamicVal, []string{"the include is not exposed"}
 		}
-		return bare.scope.partialConfigValue(parts[""])
+		return bare.scope.exposedValue(parts[""])
 	}
 	exposed := map[string]cty.Value{}
 	var reasons []string
@@ -198,7 +198,7 @@ func (s *scope) includeValue(refs []hcl.Traversal) (cty.Value, []string) {
 		if !ok || !inc.expose {
 			continue
 		}
-		val, valReasons := inc.scope.partialConfigValue(incParts)
+		val, valReasons := inc.scope.exposedValue(incParts)
 		exposed[name] = val
 		reasons = append(reasons, valReasons...)
 	}

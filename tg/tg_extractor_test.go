@@ -2409,6 +2409,68 @@ locals {
 			},
 		},
 		{
+			// An exposed include has the values of its autoinclude file,
+			// which override its own. Its locals are its own.
+			name: "autoinclude file of an exposed include",
+			layout: []string{
+				`f:inc/root.hcl:locals {
+  name = "root"
+}
+
+inputs = {
+  region = "eu"
+  keep   = "k"
+}
+`,
+				`f:inc/terragrunt.autoinclude.hcl:locals {
+  name = "auto"
+}
+
+inputs = {
+  region = "auto"
+}
+`,
+				`f:web/terragrunt.hcl:include "root" {
+  path   = "../inc/root.hcl"
+  expose = true
+}
+
+terraform {
+  source = "https://some.etc/${include.root.inputs.region}/${include.root.inputs.keep}/${include.root.locals.name}"
+}
+`,
+				`f:whole/terragrunt.hcl:include {
+  path   = "../inc/root.hcl"
+  expose = true
+}
+
+locals {
+  all = include
+}
+
+terraform {
+  source = "https://some.etc/${local.all.inputs.region}/${local.all.locals.name}"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/web"),
+						Source:     "https://some.etc/auto/k/root",
+						ConfigFile: project.NewPath("/web/terragrunt.hcl"),
+						DependsOn:  paths("/inc/root.hcl", "/inc/terragrunt.autoinclude.hcl"),
+					},
+					{
+						Path:       project.NewPath("/whole"),
+						Source:     "https://some.etc/auto/root",
+						ConfigFile: project.NewPath("/whole/terragrunt.hcl"),
+						DependsOn:  paths("/inc/root.hcl", "/inc/terragrunt.autoinclude.hcl"),
+					},
+				},
+			},
+		},
+		{
 			name: "autoinclude file of a configuration that is read",
 			layout: []string{
 				`f:shared/common.hcl:inputs = {

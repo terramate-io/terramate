@@ -1169,10 +1169,23 @@ locals {
 locals {
   data = file("data.txt")
 }
+
+inputs = {
+  tier = "auto"
+}
 `,
 				`f:inc/data.txt:data`,
 				`f:web/terragrunt.hcl:include "root" {
   path = "../inc/root.hcl"
+}
+`,
+				`f:exposed/terragrunt.hcl:include {
+  path   = "../inc/root.hcl"
+  expose = true
+}
+
+terraform {
+  source = "https://some.etc/${include.inputs.tier}"
 }
 `,
 				`f:shared/common.hcl:inputs = {

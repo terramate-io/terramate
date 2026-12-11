@@ -61,8 +61,10 @@ func (cfg *config) mergeAutoinclude(s *scope) {
 }
 
 // withAutoincludeValues merges the values of the autoinclude of the scope
-// into vals, which are the values of the configuration of the scope.
-func (s *scope) withAutoincludeValues(vals map[string]cty.Value) (map[string]cty.Value, []string) {
+// into vals, which are the values of the configuration of the scope. If
+// parts is not nil, only the attributes and blocks that it refers to are
+// merged.
+func (s *scope) withAutoincludeValues(vals map[string]cty.Value, parts *configParts) (map[string]cty.Value, []string) {
 	if s.autoinclude == nil {
 		return vals, nil
 	}
@@ -70,7 +72,26 @@ func (s *scope) withAutoincludeValues(vals map[string]cty.Value) (map[string]cty
 	auto := val.AsValueMap()
 	// The locals of the autoinclude are its own.
 	delete(auto, "locals")
+	if parts != nil && !parts.all {
+		for name := range auto {
+			if _, ok := parts.names[name]; !ok {
+				delete(auto, name)
+			}
+		}
+	}
 	return mergeValues(vals, auto, false), reasons
+}
+
+// exposedValue returns the configuration of the file of the scope as an
+// include exposes it, with only the given parts. The autoinclude of the
+// file is merged into it, as Terragrunt 1.1.0 and later do.
+func (s *scope) exposedValue(parts *configParts) (cty.Value, []string) {
+	val, reasons := s.partialConfigValue(parts)
+	if s.autoinclude == nil || !val.IsKnown() {
+		return val, reasons
+	}
+	vals, autoReasons := s.withAutoincludeValues(val.AsValueMap(), parts)
+	return cty.ObjectVal(vals), unique(append(reasons, autoReasons...))
 }
 
 // mergeValues merges the values override of the attributes and blocks of a
