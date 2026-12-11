@@ -31,7 +31,9 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
     or a block or an attribute that is newer than this release.
   - Terramate makes no calls to AWS and decrypts no SOPS files while it reads Terragrunt configurations.
     `get_aws_account_id()`, `sops_decrypt_file()` and similar functions give a value that is not known.
-    This is an error only if the source, an `include` or a dependency of a module needs the value.
+    This is an error only if the source or an `include` of a module needs the value.
+    If a dependency of a module needs it, it is an error only where the dependency is needed:
+    in `terramate create --all-terragrunt`, and in a dependency flag of `list` and `run` that follows the dependencies of the module.
   - `run_cmd()` runs only if Terramate needs its result, and its output is never printed.
   - Change detection tracks more files:
     - Var files passed with `required_var_files`, `optional_var_files` or a `-var-file` argument of an `extra_arguments` block.
@@ -39,13 +41,15 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
       with `sops_decrypt_file()`, and files marked with `mark_as_read()`.
     - The directory that `fileset()` or `mark_glob_as_read()` selects files in. Every change below this directory counts.
     - Files that a module looks for and that do not exist. The stack is reported as changed when such a file is created.
+  - Terragrunt configurations are read in the environment that Terramate runs Terragrunt with:
+    the variables of `terramate.config.run.env`, and the feature flags that the command of `terramate run` passes with `--feature`.
+    `TG_FEATURE` and the feature flags of included configurations are applied as Terragrunt applies them.
   - A relative path passed to `file()` is now resolved against the directory of the file that contains the call, as Terragrunt does.
     It was resolved against the directory of the module, which is different if the call is in an included or a read file.
   - `find_in_parent_folders()` now also searches the folders above the root of the Terramate project, as it does in Terragrunt.
     Files outside of the project are not tracked by change detection, and a warning is shown for them.
   - A Terragrunt stack is now reported as changed, with a warning, if Terramate cannot determine a file that its module reads and any file changed,
     e.g. for `file("${get_aws_account_id()}.txt")`.
-  - A `dependency` block whose `config_path` or `enabled` cannot be determined is an error. Terramate does not guess the order of the modules.
   - If a module overrides a `dependency` block of an included configuration by name, only the path of the overriding block counts,
     as `terragrunt render` reports it. The overridden path counted, too.
   - A Terragrunt configuration that cannot be read is now an error, unless a module includes it.

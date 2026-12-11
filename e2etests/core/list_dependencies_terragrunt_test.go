@@ -279,3 +279,74 @@ func TestListTerragruntDependenciesPathsDoNotWidenScope(t *testing.T) {
 		Stdout: nljoin("stack-c"),
 	})
 }
+
+// A dependency that Terramate cannot determine leaves the stack out of change
+// detection's concern, but a dependency filter that needs it fails.
+func TestListTerragruntDependencyFiltersWithUnknownDependencies(t *testing.T) {
+	t.Parallel()
+
+	const reason = "cannot determine dependency.unknown.config_path: " +
+		"Terramate does not call AWS for get_aws_account_id"
+
+	s := sandbox.New(t)
+	s.BuildTree([]string{
+		"s:stack-a",
+		"s:stack-b",
+		"s:stack-c",
+		"f:stack-a/terragrunt.hcl:" + Doc(
+			Block("terraform",
+				Str("source", "github.com/example/module"),
+			),
+		).String(),
+		"f:stack-b/terragrunt.hcl:" + Doc(
+			Block("terraform",
+				Str("source", "github.com/example/module"),
+			),
+			Block("dependency",
+				Labels("stack_a"),
+				Str("config_path", "../stack-a"),
+			),
+		).String(),
+		"f:stack-c/terragrunt.hcl:" + Doc(
+			Block("terraform",
+				Str("source", "github.com/example/module"),
+			),
+			Block("dependency",
+				Labels("unknown"),
+				Expr("config_path", `"../stack-${get_aws_account_id()}"`),
+			),
+		).String(),
+	})
+	s.Git().CommitAll("init stacks")
+	s.Git().Push("main")
+	s.Git().CheckoutNew("test-branch")
+
+	cli := NewCLI(t, s.RootDir())
+
+	s.RootEntry().CreateFile("stack-b/test.txt", "change")
+	s.Git().CommitAll("change stack-b")
+
+	// The dependencies of stack-c are not needed.
+	AssertRunResult(t, cli.Run("list", "--changed", "--include-all-dependencies"), RunExpected{
+		Stdout: nljoin("stack-a", "stack-b"),
+	})
+
+	// stack-c may depend on stack-b.
+	AssertRunResult(t, cli.Run("list", "--changed", "--include-all-dependents"), RunExpected{
+		Status:      1,
+		StderrRegex: "dependencies of stack /stack-c: .*" + reason,
+	})
+
+	s.RootEntry().CreateFile("stack-c/test.txt", "change")
+	s.Git().CommitAll("change stack-c")
+
+	// Change detection does not need the dependencies.
+	AssertRunResult(t, cli.Run("list", "--changed"), RunExpected{
+		Stdout: nljoin("stack-b", "stack-c"),
+	})
+
+	AssertRunResult(t, cli.Run("list", "--changed", "--include-all-dependencies"), RunExpected{
+		Status:      1,
+		StderrRegex: "dependencies of stack /stack-c: .*" + reason,
+	})
+}

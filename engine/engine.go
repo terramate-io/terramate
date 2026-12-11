@@ -29,6 +29,7 @@ import (
 	"github.com/terramate-io/terramate/hcl/info"
 	"github.com/terramate-io/terramate/printer"
 	"github.com/terramate-io/terramate/project"
+	runutil "github.com/terramate-io/terramate/run"
 	"github.com/terramate-io/terramate/stack"
 	"github.com/terramate-io/terramate/stdlib"
 	"github.com/terramate-io/terramate/ui/tui/cliconfig"
@@ -78,6 +79,10 @@ type (
 		uimode UIMode
 
 		loadTerragruntModules bool
+
+		// tgFeatures are the feature flags that the command passes to
+		// Terragrunt.
+		tgFeatures []string
 	}
 
 	// GitFilter holds the configuration for git change detection.
@@ -193,9 +198,37 @@ func (e *Engine) ReloadConfig(ctx context.Context) error {
 		return err
 	}
 
+	setTerragruntEnv(rootcfg, e.tgFeatures)
 	e.project.root = rootcfg
 
 	return nil
+}
+
+// SetTerragruntFeatures sets the feature flags that the command passes to
+// Terragrunt, as KEY=VALUE. The Terragrunt modules are loaded with them.
+func (e *Engine) SetTerragruntFeatures(features []string) {
+	e.tgFeatures = features
+	setTerragruntEnv(e.project.root, features)
+}
+
+// setTerragruntEnv makes the Terragrunt modules of the configuration load in
+// the environment that Terramate runs Terragrunt with.
+func setTerragruntEnv(root *config.Root, features []string) {
+	root.SetTerragruntEnv(config.TerragruntEnv{
+		Vars: func(st *config.Stack) (map[string]string, error) {
+			envVars, err := runutil.LoadEnv(root, st)
+			if err != nil {
+				return nil, err
+			}
+			vars := make(map[string]string, len(envVars))
+			for _, kv := range envVars {
+				name, val, _ := strings.Cut(kv, "=")
+				vars[name] = val
+			}
+			return vars, nil
+		},
+		Features: features,
+	})
 }
 
 // CLIConfig returns the CLI configuration.
@@ -481,31 +514,66 @@ func (e *Engine) ApplyDependencyFilters(opts DependencyFilters, stacks config.Li
 		stacksMap[path] = st
 	}
 
+	// A dependency filter reads the dependencies of stacks, which must be
+	// known. The dependencies of the stacks found are read too when the
+	// filter follows them.
+	directDependencies := func(paths []string) ([]string, error) {
+		if err := graph.checkDependenciesKnown(paths); err != nil {
+			return nil, err
+		}
+		return graph.GetDirectDependenciesForStacks(paths), nil
+	}
+	allDependencies := func(paths []string) ([]string, error) {
+		deps := graph.GetAllDependenciesForStacks(paths)
+		if err := graph.checkDependenciesKnown(slices.Concat(paths, deps)); err != nil {
+			return nil, err
+		}
+		return deps, nil
+	}
+	dependents := func(get func([]string) []string, paths []string) ([]string, error) {
+		if err := graph.checkDependentsKnown(); err != nil {
+			return nil, err
+		}
+		return get(paths), nil
+	}
+
 	// Apply filters in order: only → include → exclude
 	resultPaths := make(map[string]bool)
 
 	// Step 1: Handle "only" filters (replace selection)
 	if opts.OnlyAllDependencies {
 		logger.Debug().Msg("applying only-all-dependencies filter")
-		deps := graph.GetAllDependenciesForStacks(currentStackPaths)
+		deps, err := allDependencies(currentStackPaths)
+		if err != nil {
+			return nil, err
+		}
 		for _, dep := range deps {
 			resultPaths[dep] = true
 		}
 	} else if opts.OnlyDirectDependencies {
 		logger.Debug().Msg("applying only-direct-dependencies filter")
-		deps := graph.GetDirectDependenciesForStacks(currentStackPaths)
+		deps, err := directDependencies(currentStackPaths)
+		if err != nil {
+			return nil, err
+		}
 		for _, dep := range deps {
 			resultPaths[dep] = true
 		}
 	} else if opts.OnlyDirectDependents {
 		logger.Debug().Msg("applying only-direct-dependents filter")
-		deps := graph.GetDirectDependentsForStacks(currentStackPaths)
+		deps, err := dependents(graph.GetDirectDependentsForStacks, currentStackPaths)
+		if err != nil {
+			return nil, err
+		}
 		for _, dep := range deps {
 			resultPaths[dep] = true
 		}
 	} else if opts.OnlyAllDependents {
 		logger.Debug().Msg("applying only-all-dependents filter")
-		deps := graph.GetAllDependentsForStacks(currentStackPaths)
+		deps, err := dependents(graph.GetAllDependentsForStacks, currentStackPaths)
+		if err != nil {
+			return nil, err
+		}
 		for _, dep := range deps {
 			resultPaths[dep] = true
 		}
@@ -519,28 +587,40 @@ func (e *Engine) ApplyDependencyFilters(opts DependencyFilters, stacks config.Li
 	// Step 2: Handle "include" filters (add to selection)
 	if opts.IncludeAllDependencies {
 		logger.Debug().Msg("applying include-all-dependencies filter")
-		deps := graph.GetAllDependenciesForStacks(currentStackPaths)
+		deps, err := allDependencies(currentStackPaths)
+		if err != nil {
+			return nil, err
+		}
 		for _, dep := range deps {
 			resultPaths[dep] = true
 		}
 	}
 	if opts.IncludeDirectDependencies {
 		logger.Debug().Msg("applying include-direct-dependencies filter")
-		deps := graph.GetDirectDependenciesForStacks(currentStackPaths)
+		deps, err := directDependencies(currentStackPaths)
+		if err != nil {
+			return nil, err
+		}
 		for _, dep := range deps {
 			resultPaths[dep] = true
 		}
 	}
 	if opts.IncludeDirectDependents {
 		logger.Debug().Msg("applying include-direct-dependents filter")
-		deps := graph.GetDirectDependentsForStacks(currentStackPaths)
+		deps, err := dependents(graph.GetDirectDependentsForStacks, currentStackPaths)
+		if err != nil {
+			return nil, err
+		}
 		for _, dep := range deps {
 			resultPaths[dep] = true
 		}
 	}
 	if opts.IncludeAllDependents {
 		logger.Debug().Msg("applying include-all-dependents filter")
-		deps := graph.GetAllDependentsForStacks(currentStackPaths)
+		deps, err := dependents(graph.GetAllDependentsForStacks, currentStackPaths)
+		if err != nil {
+			return nil, err
+		}
 		for _, dep := range deps {
 			resultPaths[dep] = true
 		}
@@ -555,14 +635,20 @@ func (e *Engine) ApplyDependencyFilters(opts DependencyFilters, stacks config.Li
 
 	if opts.ExcludeAllDependencies {
 		logger.Debug().Msg("applying exclude-all-dependencies filter")
-		deps := graph.GetAllDependenciesForStacks(currentResultPaths)
+		deps, err := allDependencies(currentResultPaths)
+		if err != nil {
+			return nil, err
+		}
 		for _, dep := range deps {
 			delete(resultPaths, dep)
 		}
 	}
 	if opts.ExcludeAllDependents {
 		logger.Debug().Msg("applying exclude-all-dependents filter")
-		deps := graph.GetAllDependentsForStacks(currentResultPaths)
+		deps, err := dependents(graph.GetAllDependentsForStacks, currentResultPaths)
+		if err != nil {
+			return nil, err
+		}
 		for _, dep := range deps {
 			delete(resultPaths, dep)
 		}

@@ -24,6 +24,7 @@ import (
 	"github.com/terramate-io/terramate/hcl/ast"
 	"github.com/terramate-io/terramate/printer"
 	"github.com/terramate-io/terramate/project"
+	"github.com/terramate-io/terramate/tg"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -122,6 +123,12 @@ func (s *Spec) Exec(ctx context.Context, cli commands.CLI) error {
 
 	if len(s.Command) == 0 {
 		return errors.E("run expects a command")
+	}
+
+	// Terragrunt reads its configuration with the feature flags of its
+	// command line, so the modules are loaded with them too.
+	if features := tg.FeatureFlags(s.Command); len(features) > 0 {
+		s.engine.SetTerragruntFeatures(features)
 	}
 
 	err := CheckOutdatedGeneratedCode(ctx, s.engine, s.Safeguards, s.workingDir)

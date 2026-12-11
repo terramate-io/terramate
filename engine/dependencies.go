@@ -4,6 +4,8 @@
 package engine
 
 import (
+	"slices"
+
 	"github.com/rs/zerolog/log"
 	"github.com/terramate-io/terramate/config"
 	"github.com/terramate-io/terramate/errors"
@@ -16,6 +18,10 @@ type DependencyGraph struct {
 
 	// dependents maps a stack path to its direct dependents (what depends on it)
 	dependents map[string][]string
+
+	// unresolved maps the path of a stack whose Terragrunt dependencies are
+	// not all known to the reason.
+	unresolved map[string]string
 }
 
 // NewDependencyGraph creates a new dependency graph from the given stacks.
@@ -33,6 +39,7 @@ func (e *Engine) NewDependencyGraph(stacks config.List[*config.SortableStack], t
 	graph := &DependencyGraph{
 		dependencies: make(map[string][]string),
 		dependents:   make(map[string][]string),
+		unresolved:   make(map[string]string),
 	}
 
 	rootcfg := e.Config()
@@ -110,6 +117,11 @@ func (e *Engine) NewDependencyGraph(stacks config.List[*config.SortableStack], t
 			if _, isStack := stackPaths[modStackPath]; !isStack {
 				// Module doesn't correspond to a stack in the current set, skip
 				continue
+			}
+
+			if len(mod.UnresolvedDependencies) > 0 {
+				dep := mod.UnresolvedDependencies[0]
+				graph.unresolved[modStackPath] = errors.E(dep.Range, dep.Reason).Error()
 			}
 
 			// Process each dependency block path
@@ -347,4 +359,31 @@ func (g *DependencyGraph) DetectCycles() [][]string {
 	}
 
 	return cycles
+}
+
+// ErrUnresolvedDependencies indicates that the dependencies of a stack that a
+// dependency filter needs are not known.
+const ErrUnresolvedDependencies errors.Kind = "dependencies of a stack are not known"
+
+// checkDependenciesKnown returns an error if the dependencies of one of the
+// stacks are not all known.
+func (g *DependencyGraph) checkDependenciesKnown(stackPaths []string) error {
+	sorted := slices.Clone(stackPaths)
+	slices.Sort(sorted)
+	for _, path := range sorted {
+		if reason, ok := g.unresolved[path]; ok {
+			return errors.E(ErrUnresolvedDependencies, "dependencies of stack %s: %s", path, reason)
+		}
+	}
+	return nil
+}
+
+// checkDependentsKnown returns an error if the dependencies of any stack are
+// not all known: a stack with an unknown dependency may depend on any stack.
+func (g *DependencyGraph) checkDependentsKnown() error {
+	paths := make([]string, 0, len(g.unresolved))
+	for path := range g.unresolved {
+		paths = append(paths, path)
+	}
+	return g.checkDependenciesKnown(paths)
 }

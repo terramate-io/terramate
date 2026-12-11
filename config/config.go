@@ -67,6 +67,31 @@ type Root struct {
 	runtime project.Runtime
 
 	hclOpts []hcl.Option
+
+	// tgEnv is the environment that Terramate runs Terragrunt with.
+	tgEnv TerragruntEnv
+}
+
+// TerragruntEnv is the environment that Terramate runs Terragrunt with in a
+// stack, where it differs from the environment of Terramate.
+type TerragruntEnv struct {
+	// Vars returns the environment variables that terramate.config.run.env
+	// sets for the stack.
+	Vars func(st *Stack) (map[string]string, error)
+
+	// Features are the feature flags that the command line of Terragrunt
+	// sets, as KEY=VALUE.
+	Features []string
+}
+
+// tgFeatureEnv is the environment variable of the feature flags of
+// Terragrunt. A module that looks it up uses feature flags.
+const tgFeatureEnv = "TG_FEATURE"
+
+// SetTerragruntEnv sets the environment that Terramate runs Terragrunt with.
+// It must be set before the Terragrunt modules are used.
+func (root *Root) SetTerragruntEnv(env TerragruntEnv) {
+	root.tgEnv = env
 }
 
 // Tree is the configuration tree.
@@ -102,6 +127,12 @@ type Tree struct {
 
 	// used for caching the loaded stack.
 	muStacks sync.Mutex
+
+	// The Terragrunt module in the environment that Terramate runs
+	// Terragrunt with, if it differs from terragruntModule.
+	tgEnvOnce   sync.Once
+	tgEnvModule *tg.Module
+	tgEnvErr    error
 }
 
 // DirElem represents a node which is represented by a directory.
@@ -483,6 +514,80 @@ func (tree *Tree) Stacks() List[*Tree] {
 	return stacks
 }
 
+// loadTerragruntModuleInEnv loads the Terragrunt module of the stack again,
+// in the environment that Terramate runs Terragrunt with, if the module looks
+// up an environment variable that differs there. The environment of a stack
+// is only evaluated if its terramate.config.run.env sets a variable that the
+// module looks up, or if the module uses feature flags that the command line
+// sets.
+func (tree *Tree) loadTerragruntModuleInEnv() {
+	mod := tree.terragruntModule
+	root := tree.Root()
+	if len(mod.Env) == 0 || !tree.IsStack() {
+		return
+	}
+
+	lookups := map[string]struct{}{}
+	for _, name := range mod.Env {
+		lookups[name] = struct{}{}
+	}
+	_, usesFeatures := lookups[tgFeatureEnv]
+	features := usesFeatures && len(root.tgEnv.Features) > 0
+
+	setsLookup := false
+	for node := tree; node != nil && !setsLookup && root.tgEnv.Vars != nil; node = node.Parent {
+		if !node.Node.HasRunEnv() {
+			continue
+		}
+		for name := range node.Node.Terramate.Config.Run.Env.Attributes {
+			if _, ok := lookups[name]; ok {
+				setsLookup = true
+				break
+			}
+		}
+	}
+	if !features && !setsLookup {
+		return
+	}
+
+	env := tg.Env{Vars: map[string]string{}}
+	differs := features
+	if features {
+		env.Features = root.tgEnv.Features
+	}
+	if setsLookup {
+		st, err := tree.Stack()
+		if err != nil {
+			tree.tgEnvErr = err
+			return
+		}
+		vars, err := root.tgEnv.Vars(st)
+		if err != nil {
+			tree.tgEnvErr = errors.E(err, "loading the environment of Terragrunt in stack %s", tree.Dir())
+			return
+		}
+		for name, val := range vars {
+			if _, ok := lookups[name]; !ok {
+				continue
+			}
+			env.Vars[name] = val
+			if current, ok := os.LookupEnv(name); !ok || current != val {
+				differs = true
+			}
+		}
+	}
+	if !differs {
+		return
+	}
+
+	envMod, _, err := tg.LoadModuleWithEnv(root.HostDir(), tree.Dir(), tree.TgRootFile, false, env)
+	if err != nil {
+		tree.tgEnvErr = err
+		return
+	}
+	tree.tgEnvModule = envMod
+}
+
 // IsTerragruntModule tells if the node is a Terragrunt module.
 func (tree *Tree) IsTerragruntModule() bool {
 	return tree.TgRootFile != ""
@@ -495,6 +600,13 @@ func (tree *Tree) TerragruntModule() (*tg.Module, error) {
 	}
 	<-tree.terragruntModuleLoadFinished
 	if tree.terragruntModule != nil {
+		tree.tgEnvOnce.Do(tree.loadTerragruntModuleInEnv)
+		if tree.tgEnvErr != nil {
+			return nil, tree.tgEnvErr
+		}
+		if tree.tgEnvModule != nil {
+			return tree.tgEnvModule, nil
+		}
 		return tree.terragruntModule, nil
 	}
 

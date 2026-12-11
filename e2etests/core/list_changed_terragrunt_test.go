@@ -368,3 +368,103 @@ func envWithoutAWSCredentials(t *testing.T) []string {
 		"AWS_SHARED_CREDENTIALS_FILE="+missing,
 	)
 }
+
+// Terramate runs Terragrunt with the variables of terramate.config.run.env
+// and with the feature flags of the command, so a module reads the files that
+// they select.
+func TestListChangedTerragruntStacksInTheEnvironmentOfTerragrunt(t *testing.T) {
+	t.Parallel()
+
+	const tgConfig = `
+feature "env" {
+  default = "dev"
+}
+
+locals {
+  data     = file("../data/${get_env("TM_TEST_TG_DATA", "dev")}.txt")
+  settings = file("../settings/${feature.env.value}.txt")
+}
+
+terraform {
+  source = "github.com/some/repo"
+}
+`
+	for _, tc := range []struct {
+		name    string
+		change  string
+		command []string
+		want    []string
+	}{
+		{
+			name:   "file that run.env selects",
+			change: "data/prod.txt",
+			want:   []string{"app"},
+		},
+		{
+			name:   "file that run.env does not select",
+			change: "data/dev.txt",
+		},
+		{
+			name:    "file that the feature flags of the command select",
+			change:  "settings/qa.txt",
+			command: []string{"terragrunt", "plan", "--feature=env=qa"},
+			want:    []string{"app"},
+		},
+		{
+			name:   "file that the default of a feature flag selects",
+			change: "settings/dev.txt",
+			want:   []string{"app"},
+		},
+		{
+			name:    "file that the default of a feature flag selects, set by the command",
+			change:  "settings/dev.txt",
+			command: []string{"terragrunt", "plan", "--feature", "env=qa"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := sandbox.New(t)
+			s.BuildTree([]string{
+				"s:app",
+				"f:app/terragrunt.hcl:" + tgConfig,
+				"f:data/dev.txt:dev",
+				"f:data/prod.txt:prod",
+				"f:settings/dev.txt:dev",
+				"f:settings/qa.txt:qa",
+				`f:terramate.tm:terramate {
+  config {
+    run {
+      env {
+        TM_TEST_TG_DATA = "prod"
+      }
+    }
+  }
+}
+`,
+			})
+			s.Git().CommitAll("init")
+			s.Git().Push("main")
+			s.Git().CheckoutNew("change")
+			s.RootEntry().CreateFile(tc.change, "changed")
+			s.Git().CommitAll("change")
+
+			cli := NewCLI(t, s.RootDir())
+			if tc.command == nil {
+				want := RunExpected{}
+				if len(tc.want) > 0 {
+					want.Stdout = nljoin(tc.want...)
+				}
+				AssertRunResult(t, cli.Run("list", "--changed"), want)
+				return
+			}
+			args := append([]string{"run", "--changed", "--dry-run", "--"}, tc.command...)
+			res := cli.Run(args...)
+			AssertRunResult(t, res, RunExpected{IgnoreStdout: true, IgnoreStderr: true})
+			ran := regexp.MustCompile(`(?m)^terramate: \(dry-run\) Entering stack in /app$`).MatchString(res.Stdout + res.Stderr)
+			if ran != (len(tc.want) > 0) {
+				t.Fatalf("want stack /app run: %t, got stdout:\n%s\nstderr:\n%s", len(tc.want) > 0, res.Stdout, res.Stderr)
+			}
+		})
+	}
+}
