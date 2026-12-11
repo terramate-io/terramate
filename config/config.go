@@ -649,7 +649,7 @@ func (tree *Tree) loadTerragruntModuleInEnv() {
 		}
 		features, err = root.tgEnv.Features(st)
 		if err != nil {
-			return errors.E(err, "evaluating the feature flags of Terragrunt in stack %s", tree.Dir())
+			return errors.E(ErrTerragruntEnv, err, "evaluating the feature flags of Terragrunt in stack %s", tree.Dir())
 		}
 		return nil
 	}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -129,13 +130,7 @@ func (s *Spec) Exec(ctx context.Context, cli commands.CLI) error {
 	// command line, so the modules are loaded with them too. With --eval,
 	// the command is evaluated in each stack, so are the feature flags.
 	if s.EvalCmd {
-		s.engine.SetTerragruntFeatures(func(st *config.Stack) ([]string, error) {
-			cmd, err := s.evalRunArgs(st, s.Target, s.Command)
-			if err != nil {
-				return nil, errors.E(err, "evaluating the command")
-			}
-			return tg.FeatureFlags(cmd), nil
-		})
+		s.setEvaluatedTerragruntFeatures()
 	} else if features := tg.FeatureFlags(s.Command); len(features) > 0 {
 		s.engine.SetTerragruntFeatures(func(*config.Stack) ([]string, error) {
 			return features, nil
@@ -367,6 +362,52 @@ func SelectPlanFile(terraformPlan, tofuPlan string) (planfile, provisioner strin
 		provisioner = cloudsync.ProvisionerTerraform
 	}
 	return
+}
+
+// setEvaluatedTerragruntFeatures makes the Terragrunt modules load with the
+// feature flags of the command, evaluated in each stack. The modules of all
+// stacks can be loaded, not only of the stacks that run the command, so only
+// the arguments that can set feature flags are evaluated, and nothing if the
+// command cannot set any.
+func (s *Spec) setEvaluatedTerragruntFeatures() {
+	args := tg.FeatureArgs(s.Command, knownEvalArg)
+	if args == nil {
+		return
+	}
+	known := true
+	for _, arg := range args {
+		if _, whole := knownEvalArg(arg); !whole {
+			known = false
+			break
+		}
+	}
+	if known {
+		if features := tg.FeatureFlags(args); len(features) > 0 {
+			s.engine.SetTerragruntFeatures(func(*config.Stack) ([]string, error) {
+				return features, nil
+			})
+		}
+		return
+	}
+	s.engine.SetTerragruntFeatures(func(st *config.Stack) ([]string, error) {
+		evaluated, err := s.evalRunArgs(st, s.Target, args)
+		if err != nil {
+			return nil, errors.E(err, "evaluating the command")
+		}
+		return tg.FeatureFlags(evaluated), nil
+	})
+}
+
+// knownEvalArg returns the start of the value of a command argument that
+// --eval evaluates as an HCL string, before the first character that can
+// start an interpolation, a directive or an escape sequence, and tells if
+// that is the whole value.
+func knownEvalArg(arg string) (prefix string, whole bool) {
+	i := strings.IndexAny(arg, `$%\"`)
+	if i < 0 {
+		return arg, true
+	}
+	return arg[:i], false
 }
 
 func (s *Spec) evalRunArgs(st *config.Stack, target string, cmd []string) ([]string, error) {
