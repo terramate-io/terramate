@@ -68,6 +68,8 @@ func runScanTestcase(t *testing.T, scan scanFunc, tc testcase) {
 			// TestExtractorTakesFeatureFlagsFromTheEnvironment checks the
 			// environment variables that a module looks up.
 			cmpopts.IgnoreFields(tg.Module{}, "Env", "RunsCommands"),
+			// TestExtractorWarnsAboutNullConfigPaths checks the warnings.
+			cmpopts.IgnoreFields(tg.Module{}, "Warnings"),
 			cmpopts.IgnoreFields(tg.UndeterminedRead{}, "Range"),
 			cmpopts.EquateComparable(project.Path{}), cmpopts.IgnoreUnexported(tg.Module{})); diff != "" {
 			t.Errorf("Diff (want [+], got [-]): %s", diff)

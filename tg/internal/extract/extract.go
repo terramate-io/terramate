@@ -75,6 +75,20 @@ type Facts struct {
 	// The environment variables that a command reads are not known, so
 	// the facts can differ in any other environment.
 	RunsCommands bool
+
+	// Warnings are about constructs that Terramate accepts and some
+	// Terragrunt versions reject.
+	Warnings []Warning
+}
+
+// Warning is about a construct of a configuration that Terramate accepts
+// and some Terragrunt versions reject.
+type Warning struct {
+	// Range is where the construct is in the configuration.
+	Range hcl.Range
+
+	// Message tells what is wrong and how to fix it.
+	Message string
 }
 
 // ErrUndetermined is the kind of error of a value that a fact needs and
@@ -155,7 +169,7 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	if !isModule {
 		return &Facts{}, nil
 	}
-	if err := child.checkNullConfigPaths(); err != nil {
+	if err := merged.checkNullConfigPaths(); err != nil {
 		return nil, err
 	}
 	facts := &Facts{IsModule: true, Source: source}
@@ -173,7 +187,10 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	basedir := filepath.Dir(cfgfile)
 	for _, name := range merged.dependencyNames {
 		dep := merged.dependency[name]
-		dir, enabled, err := dep.resolve(name, basedir)
+		dir, enabled, warn, err := dep.resolve(name, basedir)
+		if warn != nil {
+			facts.Warnings = append(facts.Warnings, *warn)
+		}
 		if err != nil {
 			if unresolved(&facts.UnresolvedDependencies, err) {
 				continue

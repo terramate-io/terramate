@@ -1563,6 +1563,118 @@ dependency "b" {
 			},
 		},
 		{
+			// Terragrunt before 1.2.4 loads the unit without the
+			// dependency. Since 1.2.4 it rejects the unit.
+			name: "dependency block whose config_path is null",
+			layout: []string{
+				`f:a/terragrunt.hcl:` + prjSource + `
+locals {
+  use = false
+}
+
+dependency "b" {
+  config_path  = local.use ? "../b" : null
+  mock_outputs = { x = 1 }
+}
+`,
+				`f:b/terragrunt.hcl:` + prjSource,
+			},
+			want: want{
+				modules: tg.Modules{module("/a"), module("/b")},
+			},
+		},
+		{
+			name:       "dependency block whose config_path is null when dependencies are not tracked",
+			ignoreDeps: true,
+			layout: []string{
+				`f:a/terragrunt.hcl:` + prjSource + `
+dependency "b" {
+  config_path = null
+}
+`,
+				`f:b/terragrunt.hcl:` + prjSource,
+			},
+			want: want{
+				modules: tg.Modules{module("/a"), module("/b")},
+			},
+		},
+		{
+			// The outputs are not known, as the ones of a dependency
+			// that is disabled.
+			name: "dependency block whose config_path is null and whose outputs are read",
+			layout: []string{
+				`f:a/terragrunt.hcl:` + prjSource + `
+dependency "b" {
+  config_path = null
+}
+
+inputs = {
+  x = dependency.b.outputs.x
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{module("/a")},
+			},
+		},
+		{
+			// Terragrunt fails to deep merge a config_path that is null
+			// into the block of the include, and since 1.2.4 rejects a
+			// block that sets it to null without disabling itself.
+			name: "dependency block whose config_path is null in a deep merge",
+			layout: []string{
+				`f:root.hcl:dependency "b" {
+  config_path = "../b"
+  enabled     = false
+}
+`,
+				`f:a/terragrunt.hcl:` + prjSource + `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "b" {
+  config_path = null
+}
+`,
+			},
+			want: want{err: errors.E(tg.ErrParsing)},
+		},
+		{
+			name: "dependency block of an include whose config_path is null and that a deep merge sets",
+			layout: []string{
+				`f:root.hcl:dependency "b" {
+  config_path = null
+}
+`,
+				`f:a/terragrunt.hcl:` + prjSource + `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "b" {
+  config_path = "../b"
+}
+`,
+				`f:b/terragrunt.hcl:` + prjSource,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:             project.NewPath("/a"),
+						Source:           "https://some.etc/prj",
+						ConfigFile:       project.NewPath("/a/terragrunt.hcl"),
+						After:            paths("/b"),
+						DependencyBlocks: paths("/b"),
+						DependsOn:        paths("/b", "/root.hcl"),
+					},
+					module("/b"),
+				},
+			},
+		},
+		{
 			name: "source that is null",
 			layout: []string{
 				`f:a/terragrunt.hcl:terraform {
@@ -3165,6 +3277,73 @@ include "root" {
 			const want = "Terramate change detection cannot track files outside the project. Ignoring"
 			assert.IsTrue(t, strings.Contains(warnings.String(), want),
 				"want a warning containing %q, got %q", want, warnings.String())
+		})
+	}
+}
+
+// This test swaps printer.Stderr, so it must not run in parallel.
+func TestExtractorWarnsAboutNullConfigPaths(t *testing.T) {
+	type testcase struct {
+		name   string
+		config string
+		// want is the warning, if one is expected.
+		want string
+	}
+
+	for _, tc := range []testcase{
+		{
+			name: "config_path that is null",
+			config: prjSource + `
+dependency "b" {
+  config_path = null
+}
+`,
+			want: `/a/terragrunt.hcl:6: dependency "b" sets config_path to null; Terramate takes it as disabled, ` +
+				`but Terragrunt 1.2.4 and later reject this. Set enabled = false to keep it working with every version.`,
+		},
+		{
+			name: "config_path that is null in a block that disables itself",
+			config: prjSource + `
+dependency "b" {
+  config_path = null
+  enabled     = false
+}
+`,
+		},
+		{
+			name: "config_path that is not known",
+			config: prjSource + `
+dependency "b" {
+  config_path = "../${get_aws_account_id()}"
+}
+`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := sandbox.NoGit(t, false)
+			s.BuildTree([]string{`f:a/terragrunt.hcl:` + tc.config})
+
+			var warnings bytes.Buffer
+			origStderr := printer.Stderr
+			printer.Stderr = printer.NewPrinter(&warnings)
+			defer func() { printer.Stderr = origStderr }()
+
+			// The warning is printed once, however often the module is
+			// loaded.
+			var mod *tg.Module
+			for range 2 {
+				var err error
+				mod, _, err = tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/a"), "terragrunt.hcl", false)
+				assert.NoError(t, err)
+			}
+			if tc.want == "" {
+				assert.EqualInts(t, 0, len(mod.Warnings), "warnings: %v", mod.Warnings)
+				assert.EqualStrings(t, "", warnings.String())
+				return
+			}
+			assert.EqualInts(t, 1, len(mod.Warnings), "warnings: %v", mod.Warnings)
+			assert.EqualInts(t, 1, strings.Count(warnings.String(), tc.want),
+				"want the warning %q once, got %q", tc.want, warnings.String())
 		})
 	}
 }

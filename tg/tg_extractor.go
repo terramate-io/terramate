@@ -4,11 +4,13 @@
 package tg
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/terramate-io/hcl/v2"
 	"github.com/terramate-io/terramate"
@@ -33,6 +35,36 @@ type UndeterminedRead struct {
 
 	// Reason tells why the path is not known.
 	Reason string `json:"reason"`
+}
+
+// Warning is about a place in the configuration of a module that Terramate
+// accepts and some Terragrunt versions reject.
+type Warning struct {
+	// Range is the place in the configuration.
+	Range hcl.Range
+
+	// Message tells what is wrong and how to fix it.
+	Message string
+}
+
+// warned are the warnings that are printed, so that each is printed once,
+// however often its module is loaded.
+var warned sync.Map // string -> struct{}
+
+// printWarnings prints the warnings of the module that are not printed yet.
+// A file in the project is shown as a path of the project.
+func printWarnings(rootdir string, warnings []Warning) {
+	for _, w := range warnings {
+		file := w.Range.Filename
+		if inProject(rootdir, file) {
+			file = project.PrjAbsPath(rootdir, file).String()
+		}
+		msg := fmt.Sprintf("%s:%d: %s", file, w.Range.Start.Line, w.Message)
+		key := fmt.Sprintf("%s:%d: %s", w.Range.Filename, w.Range.Start.Line, w.Message)
+		if _, loaded := warned.LoadOrStore(key, struct{}{}); !loaded {
+			printer.Stderr.Warn(msg)
+		}
+	}
 }
 
 // UnresolvedDependency is a place in the configuration of a module where a
@@ -213,6 +245,10 @@ func loadModuleWithEnv(
 	}
 	mod.Env = facts.Env
 	mod.RunsCommands = facts.RunsCommands
+	for _, w := range facts.Warnings {
+		mod.Warnings = append(mod.Warnings, Warning{Range: w.Range, Message: w.Message})
+	}
+	printWarnings(rootdir, mod.Warnings)
 	return mod, true, nil
 }
 

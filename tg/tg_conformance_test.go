@@ -65,6 +65,12 @@ type conformanceFixture struct {
 	// fails tells that Terragrunt fails to render each unit of the fixture,
 	// so the extractor must fail to load it.
 	fails bool
+
+	// failsIn are the versions that fail to render each unit of the
+	// fixture, while the other versions render them. The extractor must
+	// load the units, as the versions that render them do, so that a
+	// project that works with one version works with Terramate.
+	failsIn []string
 }
 
 // TestExtractorConformsToTerragrunt compares the facts of the extractor with
@@ -883,6 +889,35 @@ dependency "db" {
 			fails: true,
 		},
 		{
+			// Before 1.2.4, Terragrunt loads a unit whose dependency block
+			// sets config_path to null without the dependency, if no deep
+			// merge merges the block. Since 1.2.4 it rejects such a block,
+			// unless the block disables itself.
+			name:    "dependency whose config_path is null",
+			failsIn: []string{"1.2.4"},
+			layout: []string{
+				`f:app/terragrunt.hcl:` + prjSource + `
+locals {
+  use = false
+}
+
+dependency "db" {
+  config_path  = local.use ? "../db" : null
+  mock_outputs = { x = 1 }
+}
+`,
+				`f:null.hcl:dependency "db" {
+  config_path = null
+}
+`,
+				`f:included/terragrunt.hcl:` + prjSource + `
+include "null" {
+  path = find_in_parent_folders("null.hcl")
+}
+`,
+			},
+		},
+		{
 			name: "configuration read with a disabled dependency whose config_path is null",
 			layout: []string{
 				`f:cfg/app.hcl:dependency "db" {
@@ -1060,7 +1095,11 @@ func compareWithTerragrunt(t *testing.T, terragrunt, ver, rootdir string, fixtur
 	t.Helper()
 
 	if fixture.fails {
-		compareFailures(t, terragrunt, rootdir)
+		compareFailures(t, terragrunt, rootdir, true)
+		return
+	}
+	if slices.Contains(fixture.failsIn, ver) {
+		compareFailures(t, terragrunt, rootdir, false)
 		return
 	}
 
@@ -1121,23 +1160,32 @@ func compareWithTerragrunt(t *testing.T, terragrunt, ver, rootdir string, fixtur
 	}
 }
 
-// compareFailures checks that the extractor fails to load each unit of the
-// project at rootdir, as Terragrunt fails to render it.
-func compareFailures(t *testing.T, terragrunt, rootdir string) {
+// compareFailures checks that Terragrunt fails to render each unit of the
+// project at rootdir. If extractorFails is set, the extractor must fail to
+// load each unit too. Otherwise it must load each unit, as other Terragrunt
+// versions render it.
+func compareFailures(t *testing.T, terragrunt, rootdir string, extractorFails bool) {
 	t.Helper()
 	dirs := configDirs(t, rootdir)
 	assert.IsTrue(t, len(dirs) > 0, "the fixture has no unit")
 	for _, dir := range dirs {
 		absdir := project.AbsPath(rootdir, dir.String())
-		_, _, err := execTerragrunt(t, terragrunt, absdir, "render", "--json")
-		assert.Error(t, err, "%s: Terragrunt renders the unit, the fixture expects it to fail", dir)
+		stdout, _, err := execTerragrunt(t, terragrunt, absdir, "render", "--json")
+		// A Terragrunt that panics in a goroutine can exit with 0, and
+		// then prints nothing.
+		assert.IsTrue(t, err != nil || len(bytes.TrimSpace(stdout)) == 0,
+			"%s: Terragrunt renders the unit, the fixture expects it to fail", dir)
 
 		fname := "terragrunt.hcl"
 		if _, err := os.Stat(filepath.Join(absdir, fname)); err != nil {
 			fname = "terragrunt.hcl.json"
 		}
 		_, _, err = tg.LoadModuleWithExtractor(rootdir, dir, fname, false)
-		assert.Error(t, err, "%s: Terragrunt fails to render the unit, the extractor loads it", dir)
+		if extractorFails {
+			assert.Error(t, err, "%s: Terragrunt fails to render the unit, the extractor loads it", dir)
+		} else {
+			assert.NoError(t, err, "%s: other Terragrunt versions render the unit, the extractor fails", dir)
+		}
 	}
 }
 
@@ -1201,8 +1249,8 @@ func renderUnit(t *testing.T, terragrunt, rootdir string, dir project.Path) terr
 			} `json:"extra_arguments"`
 		} `json:"terraform"`
 		Dependency map[string]struct {
-			ConfigPath string `json:"config_path"`
-			Enabled    *bool  `json:"enabled"`
+			ConfigPath *string `json:"config_path"`
+			Enabled    *bool   `json:"enabled"`
 		} `json:"dependency"`
 		Dependencies *struct {
 			Paths []string `json:"paths"`
@@ -1244,10 +1292,12 @@ func renderUnit(t *testing.T, terragrunt, rootdir string, dir project.Path) terr
 	}
 
 	for _, dep := range rendered.Dependency {
-		if dep.Enabled != nil && !*dep.Enabled {
+		// A dependency whose config_path is null is no dependency, as
+		// Terragrunt before 1.2.4 renders it. Since 1.2.4 it rejects it.
+		if (dep.Enabled != nil && !*dep.Enabled) || dep.ConfigPath == nil {
 			continue
 		}
-		unit.dependencyBlocks = append(unit.dependencyBlocks, prjPath(dep.ConfigPath))
+		unit.dependencyBlocks = append(unit.dependencyBlocks, prjPath(*dep.ConfigPath))
 	}
 	unit.after = slices.Clone(unit.dependencyBlocks)
 	if rendered.Dependencies != nil {
