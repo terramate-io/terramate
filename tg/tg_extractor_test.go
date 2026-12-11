@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/madlambda/spells/assert"
 	"github.com/terramate-io/terramate/errors"
@@ -30,6 +31,12 @@ const spyCommand = "tg-test-spy"
 // command that appends a line to the file named by its second argument and
 // prints its last argument, so that the lines count its runs.
 const countSpyCommand = "tg-test-count-spy"
+
+// rewriteSpyCommand is the first argument that makes the test binary act as
+// a command that appends a comment to the file named by its second argument,
+// so that the file changes each time it runs, and prints the path of the
+// file.
+const rewriteSpyCommand = "tg-test-rewrite-spy"
 
 // envSpyCommand is the first argument that makes the test binary act as a
 // command that prints the environment variable named by its second argument.
@@ -61,6 +68,21 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		fmt.Println(os.Args[3])
+		os.Exit(0)
+	}
+	if len(os.Args) == 3 && os.Args[1] == rewriteSpyCommand {
+		f, err := os.OpenFile(os.Args[2], os.O_APPEND|os.O_WRONLY, 0o600)
+		if err == nil {
+			_, err = fmt.Fprintln(f, "# rewritten")
+			if closeErr := f.Close(); err == nil {
+				err = closeErr
+			}
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(os.Args[2])
 		os.Exit(0)
 	}
 	if len(os.Args) == 3 && os.Args[1] == envSpyCommand {
@@ -6407,4 +6429,109 @@ locals {
 	runs, err := os.ReadFile(counter)
 	assert.NoError(t, err)
 	assert.EqualInts(t, 1, strings.Count(string(runs), "ran"), "the runs of the command")
+}
+
+// A configuration that reads itself through a command that rewrites it is
+// a cycle: Terragrunt 1.2.4 fails on it, so that try catches it, and
+// Terragrunt 0.91.3 and 1.0.0 do not stop. Each sweep of the configuration
+// runs the command, which leaves another version of the file to sweep, so
+// the sweep reads a file version that changes again at most once more, and
+// the further reads are not determined.
+func TestExtractorStopsSweepingAConfigurationThatACommandKeepsChanging(t *testing.T) {
+	t.Parallel()
+
+	exe, err := os.Executable()
+	assert.NoError(t, err)
+	s := sandbox.NoGit(t, true)
+	cfg := filepath.Join(s.RootDir(), "app", "cfg.hcl")
+	s.BuildTree([]string{
+		`f:app/terragrunt.hcl:locals {
+  cfg = try(read_terragrunt_config("cfg.hcl"), "none")
+}
+
+terraform {
+  source = "https://some.etc/${try(local.cfg.locals.name, local.cfg)}"
+}
+`,
+		`f:app/cfg.hcl:locals {
+  c = read_terragrunt_config(run_cmd("--terragrunt-no-cache", ` +
+			fmt.Sprintf("%q, %q, %q", filepath.ToSlash(exe), rewriteSpyCommand, filepath.ToSlash(cfg)) + `))
+}
+`,
+	})
+
+	type result struct {
+		mod      *tg.Module
+		isModule bool
+		err      error
+	}
+	done := make(chan result, 1)
+	go func() {
+		mod, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
+		done <- result{mod, isModule, err}
+	}()
+	var res result
+	finished := false
+	select {
+	case res = <-done:
+		finished = true
+	case <-time.After(time.Minute):
+	}
+	assert.IsTrue(t, finished, "loading the module does not finish")
+	assert.NoError(t, res.err)
+	assert.IsTrue(t, res.isModule)
+	assert.EqualStrings(t, "https://some.etc/none", res.mod.Source)
+	assert.IsTrue(t, slices.Contains(res.mod.DependsOn, project.NewPath("/app/cfg.hcl")),
+		"the module does not depend on /app/cfg.hcl, only on %v", res.mod.DependsOn)
+	assert.EqualInts(t, 1, len(res.mod.UndeterminedReads), "undetermined reads: %+v", res.mod.UndeterminedReads)
+
+	content, err := os.ReadFile(cfg)
+	assert.NoError(t, err)
+	// The command runs a few times, not once for each version that it
+	// writes.
+	runs := strings.Count(string(content), "# rewritten")
+	assert.IsTrue(t, runs <= 5, "the command ran %d times", runs)
+}
+
+// Terragrunt 0.91.3 and earlier evaluate the variable feature of an included
+// file with the feature flags of the unit over its own, later versions with
+// its own. The module depends on the var files of both.
+func TestExtractorTracksTheFeatureFlagsOfTheUnitInAnIncludedFile(t *testing.T) {
+	t.Parallel()
+
+	s := sandbox.NoGit(t, true)
+	s.BuildTree([]string{
+		`f:x-a.tfvars:`,
+		`f:x-b.tfvars:`,
+		`f:root.hcl:feature "x" {
+  default = "a"
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../x-${feature.x.value}.tfvars"]
+  }
+}
+`,
+		`f:app/terragrunt.hcl:include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+feature "x" {
+  default = "b"
+}
+`,
+	})
+	mod, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
+	assert.NoError(t, err)
+	assert.IsTrue(t, isModule)
+	assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
+	for _, file := range []string{"/x-a.tfvars", "/x-b.tfvars"} {
+		assert.IsTrue(t, slices.Contains(mod.DependsOn, project.NewPath(file)),
+			"the module does not depend on %s, only on %v", file, mod.DependsOn)
+	}
+	assert.EqualInts(t, 0, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
 }
