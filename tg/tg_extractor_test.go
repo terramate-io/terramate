@@ -2358,6 +2358,96 @@ inputs = {
 			},
 		},
 		{
+			name: "for expression that reads files in the collection of a nested for expression with a collection that is not known",
+			layout: []string{
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = [for dir in ["a"] : [for content in [for name in dependency.db.outputs.names : file("${dir}/${name}")] : content]]
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "for expression that reads files in the collection of a for expression with a collection that is not known",
+			layout: []string{
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = [for content in [for name in dependency.db.outputs.names : file(name)] : content]
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "for expression that reads files in the condition of a nested for expression with a collection that is not known",
+			layout: []string{
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = [for dir in ["a"] : [for f in ["x"] : f if try([for name in dependency.db.outputs.names : file("${dir}/${name}")], true) != null]]
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "template that reads files in the collection of a nested loop with a collection that is not known",
+			layout: []string{
+				`f:docs.tftpl:%{ for d in ["a"] }%{ for c in [for n in names : file("${d}/${n}")] }${c}%{ endfor }%{ endfor }`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", { names = dependency.db.outputs.names })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/docs.tftpl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
 			name: "module reading a file whose path is an expanded list",
 			layout: []string{
 				`f:doc.txt:doc`,
@@ -3090,17 +3180,6 @@ include "root" {
 			wantReason: "an include block cannot refer to the variable feature",
 		},
 		{
-			name: "source that depends on a feature flag without default",
-			config: `feature "module" {}
-
-terraform {
-  source = "https://some.etc/${feature.module.value}"
-}
-`,
-			wantPos:    ":4,12",
-			wantReason: "cannot determine terraform.source: the feature flag module has no default",
-		},
-		{
 			name: "source that depends on a feature flag whose default refers to a feature flag",
 			config: `feature "region" {
   default = "eu"
@@ -3611,6 +3690,153 @@ terraform {
 			for _, want := range []string{tc.wantUndetermined, missing} {
 				assert.IsTrue(t, strings.Contains(joined, want), "want %q in the undetermined reads: %s", want, joined)
 			}
+		})
+	}
+}
+
+// Terragrunt fails on a feature flag without a default of a configuration or
+// of a file that it includes and merges, whether or not a value refers to
+// it, also in try, and also if the environment sets the flag.
+func TestExtractorFailsOnAFeatureFlagWithoutDefault(t *testing.T) {
+	t.Parallel()
+
+	const noDefault = "the feature flag x has no default"
+
+	type testcase struct {
+		name   string
+		layout []string
+		env    tg.Env
+		// wantSource is the source of /app, if it loads.
+		wantSource string
+		// wantErr is part of the error, if /app fails to load.
+		wantErr string
+	}
+
+	for _, tc := range []testcase{
+		{
+			name: "source that refers to the flag",
+			layout: []string{
+				`f:app/terragrunt.hcl:feature "x" {}
+
+terraform {
+  source = "https://some.etc/${feature.x.value}"
+}
+`,
+			},
+			wantErr: noDefault,
+		},
+		{
+			name: "source that refers to the flag in try",
+			layout: []string{
+				`f:app/terragrunt.hcl:feature "x" {}
+
+terraform {
+  source = "https://some.etc/${try(feature.x.value, "prj")}"
+}
+`,
+			},
+			wantErr: noDefault,
+		},
+		{
+			name: "flag that the environment sets",
+			env:  tg.Env{Vars: map[string]string{"TG_FEATURE": "x=prj"}},
+			layout: []string{
+				`f:app/terragrunt.hcl:feature "x" {}
+
+terraform {
+  source = "https://some.etc/${feature.x.value}"
+}
+`,
+			},
+			wantErr: noDefault,
+		},
+		{
+			name: "flag that no value refers to",
+			layout: []string{
+				`f:app/terragrunt.hcl:feature "x" {}
+` + prjSource,
+			},
+			wantErr: noDefault,
+		},
+		{
+			name: "flag of an included file",
+			layout: []string{
+				`f:root.hcl:feature "x" {}`,
+				`f:app/terragrunt.hcl:include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+` + prjSource,
+			},
+			wantErr: noDefault,
+		},
+		{
+			name: "flag of a configuration read",
+			layout: []string{
+				`f:cfg.hcl:feature "x" {}
+
+locals {
+  name = "prj"
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  cfg = read_terragrunt_config("../cfg.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.cfg.locals.name}"
+}
+`,
+			},
+			wantErr: noDefault,
+		},
+		{
+			// try catches the failure of read_terragrunt_config.
+			name: "flag of a configuration read in try",
+			layout: []string{
+				`f:cfg.hcl:feature "x" {}
+
+locals {
+  name = "cfg"
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  cfg = try(read_terragrunt_config("../cfg.hcl"), { locals = { name = "prj" } })
+}
+
+terraform {
+  source = "https://some.etc/${local.cfg.locals.name}"
+}
+`,
+			},
+			wantSource: "https://some.etc/prj",
+		},
+		{
+			// Terragrunt 1.2.4 loads it.
+			name: "flag of an included file that is not merged",
+			layout: []string{
+				`f:root.hcl:feature "x" {}`,
+				`f:app/terragrunt.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "no_merge"
+}
+` + prjSource,
+			},
+			wantSource: "https://some.etc/prj",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.New(t)
+			s.BuildTree(tc.layout)
+
+			mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, tc.env)
+			if tc.wantErr != "" {
+				assert.Error(t, err, "loaded a module with the source %q", moduleSource(mod))
+				assert.IsTrue(t, strings.Contains(err.Error(), tc.wantErr), "want %q in the error: %v", tc.wantErr, err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.EqualStrings(t, tc.wantSource, mod.Source)
 		})
 	}
 }
@@ -5030,6 +5256,61 @@ inputs = {
 }
 `,
 			wantRan: []bool{true},
+		},
+		{
+			// The other command does not affect the path, so it does not
+			// run.
+			name:  "command next to a read in a for expression whose path needs another command",
+			files: []string{`f:mod/prj.txt:prj`},
+			config: prjSource + `
+locals {
+  docs = [for name in [""] : {
+    doc    = file("${name}${%[1]s}.txt")
+    unused = %[2]s
+  }]
+}
+`,
+			wantRan:       []bool{true, false},
+			wantDependsOn: []string{"/mod/prj.txt"},
+		},
+		{
+			name:  "local with a command next to a read in a for expression whose path needs another command",
+			files: []string{`f:mod/prj.txt:prj`},
+			config: prjSource + `
+locals {
+  other = %[2]s
+  docs = [for name in [""] : {
+    doc    = file("${name}${%[1]s}.txt")
+    unused = local.other
+  }]
+}
+`,
+			wantRan:       []bool{true, false},
+			wantDependsOn: []string{"/mod/prj.txt"},
+		},
+		{
+			name:  "command next to a read in a template loop whose path needs another command",
+			files: []string{`f:mod/prj.txt:prj`},
+			config: prjSource + `
+locals {
+  docs = "%%{ for name in [""] }${file("${name}${%[1]s}.txt")}${%[2]s}%%{ endfor }"
+}
+`,
+			wantRan:       []bool{true, false},
+			wantDependsOn: []string{"/mod/prj.txt"},
+		},
+		{
+			// The value of an element is only evaluated if its key is
+			// known.
+			name:  "command that the key of a for expression that reads files depends on",
+			files: []string{`f:mod/prj.txt:prj`},
+			config: prjSource + `
+locals {
+  docs = { for name in ["prj"] : "${name}-${%[1]s}" => file("${name}.txt") if %[2]s != "" }
+}
+`,
+			wantRan:       []bool{true, true},
+			wantDependsOn: []string{"/mod/prj.txt"},
 		},
 		{
 			name:  "command in a variable of a template that the template does not use",

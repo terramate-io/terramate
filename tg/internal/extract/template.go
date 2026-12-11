@@ -165,17 +165,17 @@ func (s *scope) renderTemplate(
 // condition and its key are known. The loops are evaluated again in ctx, as
 // HCL evaluates them, for the elements that their collections have.
 func skipsLoopReads(expr hclsyntax.Expression, ctx *hcl.EvalContext) bool {
-	for _, loop := range outerLoops(expr) {
-		if loopSkips(loop, ctx) {
-			return true
-		}
-	}
-	return false
+	return innerLoopsSkip(expr, ctx)
 }
 
 // loopSkips tells if the loop, or a loop in it, skips an element whose
-// evaluation calls a function that reads files.
+// evaluation calls a function that reads files. A loop in the collection,
+// a condition or a key of the loop counts, at any depth.
 func loopSkips(loop *hclsyntax.ForExpr, ctx *hcl.EvalContext) bool {
+	// The collection is evaluated whatever the loop does with it.
+	if innerLoopsSkip(loop.CollExpr, ctx) {
+		return true
+	}
 	if !loopReads(loop) {
 		return false
 	}
@@ -199,6 +199,9 @@ func loopSkips(loop *hclsyntax.ForExpr, ctx *hcl.EvalContext) bool {
 			elem.Variables[loop.KeyVar] = key
 		}
 		if loop.CondExpr != nil {
+			if innerLoopsSkip(loop.CondExpr, elem) {
+				return true
+			}
 			cond, diags := loop.CondExpr.Value(elem)
 			if diags.HasErrors() {
 				return false
@@ -222,14 +225,23 @@ func loopSkips(loop *hclsyntax.ForExpr, ctx *hcl.EvalContext) bool {
 			}
 		}
 		for _, body := range []hclsyntax.Expression{loop.KeyExpr, loop.ValExpr} {
-			if body == nil {
-				continue
+			if innerLoopsSkip(body, elem) {
+				return true
 			}
-			for _, inner := range outerLoops(body) {
-				if loopSkips(inner, elem) {
-					return true
-				}
-			}
+		}
+	}
+	return false
+}
+
+// innerLoopsSkip tells if a loop in expr skips an element whose evaluation
+// calls a function that reads files, as loopSkips does.
+func innerLoopsSkip(expr hclsyntax.Expression, ctx *hcl.EvalContext) bool {
+	if expr == nil {
+		return false
+	}
+	for _, loop := range outerLoops(expr) {
+		if loopSkips(loop, ctx) {
+			return true
 		}
 	}
 	return false

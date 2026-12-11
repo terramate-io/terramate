@@ -311,6 +311,9 @@ func (x *Extractor) load(cfgfile string, env Env, opts loadOptions) (*Facts, *ru
 	if err := child.loadAutoinclude(); err != nil {
 		return nil, r, err
 	}
+	if err := child.checkFeatureDefaults(); err != nil {
+		return nil, r, err
+	}
 
 	merged := child.mergedConfig()
 	// A source that cannot be determined is set, as far as Terramate
@@ -960,7 +963,7 @@ func (s *scope) sweep() {
 			// The call cannot be evaluated on its own.
 			if _, ok := sweptRoots[rc.root]; !ok {
 				sweptRoots[rc.root] = struct{}{}
-				s.sweepRoot(rc.root)
+				s.sweepScoped(rc.root)
 			}
 		case rc.call.ExpandFinal:
 			s.sweepExpandedCall(rc.call)
@@ -1056,6 +1059,30 @@ func (s *scope) sweepExpandedCall(call *hclsyntax.FunctionCallExpr) {
 func (s *scope) sweepRoot(root hclsyntax.Expression) {
 	s.run.sweepRead(root.Range(), func() (bool, []string) {
 		return s.evalRoot(root)
+	})
+}
+
+// sweepScoped evaluates the expression root, which holds calls to reading
+// functions that cannot be evaluated on their own, as sweepRoot does. If
+// the paths need the output of commands, only the slice of root that the
+// calls depend on is evaluated again with the commands run, so that the
+// commands in the other parts of root do not run.
+func (s *scope) sweepScoped(root hclsyntax.Expression) {
+	var slice hclsyntax.Expression
+	s.run.sweepRead(root.Range(), func() (bool, []string) {
+		if !s.run.sweepCommands {
+			return s.evalRoot(root)
+		}
+		if slice == nil {
+			var calls []*hclsyntax.FunctionCallExpr
+			for _, rc := range s.file.reads {
+				if rc.scoped && rc.root == root {
+					calls = append(calls, rc.call)
+				}
+			}
+			slice = readSlice(root, calls)
+		}
+		return s.evalRoot(slice)
 	})
 }
 

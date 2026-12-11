@@ -1622,6 +1622,121 @@ terraform {
 			fails: true,
 		},
 		{
+			// Terragrunt fails on a feature flag without a default, whether
+			// or not a value refers to it, also in try.
+			name: "feature flag without a default",
+			layout: []string{
+				`f:root.hcl:feature "x" {}
+`,
+				`f:refers/terragrunt.hcl:feature "x" {}
+
+terraform {
+  source = "https://some.etc/${feature.x.value}"
+}
+`,
+				`f:try/terragrunt.hcl:feature "x" {}
+
+terraform {
+  source = "https://some.etc/${try(feature.x.value, "prj")}"
+}
+`,
+				`f:unused/terragrunt.hcl:feature "x" {}
+
+terraform {
+  source = "https://some.etc/prj"
+}
+`,
+				`f:include/terragrunt.hcl:include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+terraform {
+  source = "https://some.etc/prj"
+}
+`,
+			},
+			fails: true,
+		},
+		{
+			// Terragrunt fails also if the environment sets the flag.
+			name: "feature flag without a default that the environment sets",
+			env:  tg.Env{Vars: map[string]string{"TG_FEATURE": "x=prj"}},
+			layout: []string{
+				`f:refers/terragrunt.hcl:feature "x" {}
+
+terraform {
+  source = "https://some.etc/${feature.x.value}"
+}
+`,
+				`f:unused/terragrunt.hcl:feature "x" {}
+
+terraform {
+  source = "https://some.etc/prj"
+}
+`,
+			},
+			fails: true,
+		},
+		{
+			name: "configuration read with a feature flag without a default",
+			layout: []string{
+				`f:cfg.hcl:feature "x" {}
+
+locals {
+  name = "prj"
+}
+`,
+				`f:refers/terragrunt.hcl:locals {
+  cfg = read_terragrunt_config("../cfg.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.cfg.locals.name}"
+}
+`,
+			},
+			fails: true,
+		},
+		{
+			// try catches the failure of read_terragrunt_config.
+			name: "configuration read in try with a feature flag without a default",
+			layout: []string{
+				`f:cfg.hcl:feature "x" {}
+
+locals {
+  name = "cfg"
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  cfg = try(read_terragrunt_config("../cfg.hcl"), { locals = { name = "prj" } })
+}
+
+terraform {
+  source = "https://some.etc/${local.cfg.locals.name}"
+}
+`,
+			},
+		},
+		{
+			// Before 1.2.4, Terragrunt also fails on the feature flags of an
+			// included file that is not merged.
+			name: "included file that is not merged with a feature flag without a default",
+			layout: []string{
+				`f:root.hcl:feature "x" {}
+`,
+				`f:app/terragrunt.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "no_merge"
+}
+
+terraform {
+  source = "https://some.etc/prj"
+}
+`,
+			},
+			failsIn: []string{"0.82.0", "0.88.0", "0.91.3", "1.0.0"},
+		},
+		{
 			// The variable include of an include without label that is not
 			// exposed is null, and a labeled include that is not exposed has
 			// no values. The extractor must not take a reference to them as

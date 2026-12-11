@@ -71,6 +71,10 @@ func (r *run) readConfig(path string) *readConfig {
 		read.err = err
 		return read
 	}
+	if err := s.checkFeatureDefaults(); err != nil {
+		read.err = err
+		return read
+	}
 	read.scope = s
 	return read
 }
@@ -515,6 +519,27 @@ func (s *scope) featureValue() (cty.Value, []string) {
 	val := cty.ObjectVal(features)
 	s.featureVal, s.featureReasons = &val, unique(reasons)
 	return val, s.featureReasons
+}
+
+// checkFeatureDefaults fails if a feature flag of the configuration, or of a
+// file that it includes and merges, has no default. Terragrunt fails on it,
+// whether or not a value refers to the flag, also in try, and also if the
+// environment sets the flag.
+func (s *scope) checkFeatureDefaults() error {
+	scopes := []*scope{s}
+	for _, inc := range s.includes {
+		if inc.strategy != strategyNoMerge {
+			scopes = append(scopes, inc.scope)
+		}
+	}
+	for _, sc := range scopes {
+		for _, block := range sc.file.features {
+			if len(block.Labels) > 0 && attr(block, "default") == nil {
+				return errors.E(block.DefRange(), "the feature flag %s has no default", block.Labels[0])
+			}
+		}
+	}
+	return nil
 }
 
 // featureDefaults returns the default values of the feature flags of the
