@@ -167,8 +167,7 @@ func (s *scope) functions(tofu map[string]function.Function) map[string]function
 	funcs["get_terraform_commands_that_need_locking"] = stringListFunc(commandsThatNeedLocking)
 	funcs["get_terraform_commands_that_need_input"] = stringListFunc(commandsThatNeedInput)
 	funcs["get_terraform_commands_that_need_parallelism"] = stringListFunc(commandsThatNeedParallelism)
-	funcs["get_default_retryable_errors"] = s.unknownFunc(cty.List(cty.String),
-		"the default retryable errors depend on the version of Terragrunt")
+	funcs[funcGetDefaultRetryableErrors] = s.defaultRetryableErrorsFunc()
 	funcs["deep_merge"] = deepMergeFunc()
 	funcs["constraint_check"] = constraintCheckFunc()
 	funcs["base64gzip_compat"] = tofu["base64gzip"]
@@ -472,8 +471,9 @@ func (s *scope) getEnvFunc() function.Function {
 const reasonNoCommand = "Terramate does not run commands that no fact needs"
 
 // runCmdFunc returns the function run_cmd. The output of the command is not
-// printed. In the sweep, no command is run: the output is the one of the
-// same command that the facts ran with cache, or else it is not known.
+// printed. In the sweep, a command is only run for a read whose path needs
+// its output: otherwise the output is the one of the same command that the
+// facts ran with cache, or else it is not known.
 func (s *scope) runCmdFunc() function.Function {
 	return function.New(&function.Spec{
 		VarParam: knownParam,
@@ -497,7 +497,8 @@ func (s *scope) runCmdFunc() function.Function {
 }
 
 // runCmd runs the command of run_cmd and returns its output. It tells if the
-// output is known, which it is not for a command that the sweep would run.
+// output is known, which it is not for a command that the sweep does not
+// run.
 func (s *scope) runCmd(params []string) (string, bool, error) {
 	var noCache, globalCache bool
 	for len(params) > 0 {
@@ -516,7 +517,7 @@ func (s *scope) runCmd(params []string) (string, bool, error) {
 			}
 			dir := filepath.Dir(s.cfgPath)
 			key := cmdKey(dir, params, globalCache)
-			if s.run.sweeping {
+			if s.run.sweeping && !s.run.sweepCommands {
 				// A command without cache may give another output each
 				// time, so the output of the facts is not reused.
 				res, ok := s.run.cmdResults[key]

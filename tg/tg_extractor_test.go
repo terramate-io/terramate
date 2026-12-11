@@ -859,6 +859,53 @@ dependency "b" {
 			},
 		},
 		{
+			// Terragrunt before 0.99.0 returns 14 errors, 0.99.0 to
+			// 1.0.0 returns 15, and later versions return 30.
+			name: "read whose path depends on the default retryable errors",
+			layout: []string{
+				`f:data/14.txt:14`,
+				`f:data/15.txt:15`,
+				`f:data/30.txt:30`,
+				`f:terragrunt.hcl:` + prjSource + `
+locals {
+  data = file("data/${length(get_default_retryable_errors())}.txt")
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/data/14.txt", "/data/15.txt", "/data/30.txt"),
+					},
+				},
+			},
+		},
+		{
+			name: "source that depends on the default retryable errors",
+			layout: []string{
+				`f:terragrunt.hcl:terraform {
+  source = "https://some.etc/prj${length(get_default_retryable_errors())}"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj30",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "Terragrunt versions disagree on this configuration: " +
+								"get_default_retryable_errors returns other errors in other versions"},
+						},
+					},
+				},
+			},
+		},
+		{
 			name: "attributes and blocks of other versions of Terragrunt",
 			layout: []string{
 				`f:terragrunt.hcl:` + prjSource + `
@@ -2217,6 +2264,100 @@ inputs = {
 			},
 		},
 		{
+			// The loops run over known collections with known conditions,
+			// so they read every file, as in Terragrunt.
+			name: "nested for expressions that read known files and use values that are not known",
+			layout: []string{
+				`f:a/x.txt:x`,
+				`f:b/y.txt:y`,
+				`f:terragrunt.hcl:` + prjSource + `
+locals {
+  account = get_aws_account_id()
+  docs = [for dir in ["a", "b"] : {
+    files   = [for f in fileset(dir, "*.txt") : file("${dir}/${f}") if f != ""]
+    account = local.account
+  }]
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/a", "/a/x.txt", "/b", "/b/y.txt"),
+					},
+				},
+			},
+		},
+		{
+			name: "nested template loops that read known files and use values that are not known",
+			layout: []string{
+				`f:a/x.txt:x`,
+				`f:terragrunt.hcl:` + prjSource + `
+locals {
+  docs = "%{ for dir in ["a"] }%{ for f in ["x.txt"] }${file("${dir}/${f}")}%{ endfor }${get_aws_account_id()}%{ endfor }"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/a/x.txt"),
+					},
+				},
+			},
+		},
+		{
+			name: "template that reads known files in nested loops and uses values that are not known",
+			layout: []string{
+				`f:a/x.txt:x`,
+				`f:docs.tftpl:%{ for d in ["a"] }%{ for f in [for n in ["x.txt"] : n if n != ""] }${file("${d}/${f}")}%{ endfor }%{ endfor }-${name}`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", { name = dependency.b.outputs.name })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/a/x.txt", "/docs.tftpl"),
+					},
+				},
+			},
+		},
+		{
+			name: "nested for expression that reads files with a condition that is not known",
+			layout: []string{
+				`f:a/x.txt:x`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = [for dir in ["a"] : [for f in ["x.txt"] : file("${dir}/${f}") if dependency.b.outputs.enabled]]
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
 			name: "module reading a file whose path is an expanded list",
 			layout: []string{
 				`f:doc.txt:doc`,
@@ -2561,6 +2702,34 @@ inputs = {
 			},
 		},
 		{
+			// The module of each version is tracked: the local source of
+			// the older versions is read as a whole.
+			name: "autoinclude file that sets another local source",
+			layout: []string{
+				`f:modules/a/main.tf:# a`,
+				`f:modules/b/main.tf:# b`,
+				`f:app/terragrunt.hcl:terraform {
+  source = "../modules//a"
+}
+`,
+				`f:app/terragrunt.autoinclude.hcl:terraform {
+  source = "../modules/b"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:              project.NewPath("/app"),
+						Source:            "../modules/b",
+						ConfigFile:        project.NewPath("/app/terragrunt.hcl"),
+						DependsOn:         paths("/app/terragrunt.autoinclude.hcl", "/modules/a"),
+						UndeterminedReads: []tg.UndeterminedRead{{Reason: reasonAutoincludeDisagree}},
+					},
+				},
+			},
+		},
+		{
 			// Older versions take the source of the unit, or no source, so
 			// the source is not determined.
 			name: "autoinclude file that sets the source of a unit",
@@ -2639,8 +2808,8 @@ locals {
 		{
 			// Versions before 1.1.0 take the local source and the
 			// dependency that the autoinclude file overrides. The sources
-			// differ, so the source is not determined, and the dependency
-			// is a change trigger.
+			// differ, so the source is not determined, and the local
+			// source and the dependency are change triggers.
 			name: "autoinclude file that overrides a local source and a dependency",
 			layout: []string{
 				`f:modules/app/main.tf:# app`,
@@ -2670,7 +2839,7 @@ dependency "x" {
 						Path:                  project.NewPath("/app"),
 						Source:                "https://some.etc/remote",
 						ConfigFile:            project.NewPath("/app/terragrunt.hcl"),
-						DependsOn:             paths("/a", "/app/terragrunt.autoinclude.hcl", "/b"),
+						DependsOn:             paths("/a", "/app/terragrunt.autoinclude.hcl", "/b", "/modules/app"),
 						After:                 paths("/b"),
 						DependencyBlocks:      paths("/b"),
 						OtherDependencyBlocks: paths("/a"),
@@ -3620,6 +3789,67 @@ dependency "vpc" {
 // from it. A source or a dependency built from it is an error, not a value
 // that Terramate does not know. try catches the failure, and the include as
 // a whole is null.
+func TestExtractorLoadsAnIncludeWhoseExposeIsNotKnown(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		expose string
+		// wantErr tells that the load fails, as Terragrunt fails on the
+		// value.
+		wantErr bool
+	}{
+		{
+			name:   "expose that a call of AWS gives",
+			expose: `get_aws_account_id() != ""`,
+		},
+		{
+			name:   "expose that a function not known to Terramate gives",
+			expose: `function_of_the_future()`,
+		},
+		{
+			name:    "expose that fails",
+			expose:  `tobool("maybe")`,
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.New(t)
+			s.BuildTree([]string{
+				`f:root.hcl:locals {
+  name = "doc"
+}
+`,
+				`f:app/terragrunt.hcl:include "root" {
+  path   = find_in_parent_folders("root.hcl")
+  expose = ` + tc.expose + `
+}
+` + prjSource + `
+locals {
+  doc = file("${include.root.locals.name}.txt")
+}
+`,
+			})
+			mod, isModule, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false)
+			if tc.wantErr {
+				assert.Error(t, err, "the load must fail on the expose")
+				return
+			}
+			assert.NoError(t, err)
+			assert.IsTrue(t, isModule, "the configuration is a module")
+			assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
+			assert.IsTrue(t, slices.Contains(mod.DependsOn, project.NewPath("/root.hcl")),
+				"the module does not depend on /root.hcl, only on %v", mod.DependsOn)
+			// Whether the include is exposed is not known, so the values
+			// of the include are not known.
+			assert.EqualInts(t, 1, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
+			assert.IsTrue(t, strings.Contains(mod.UndeterminedReads[0].Reason, "cannot determine include.expose"),
+				"the reason %q does not tell about include.expose", mod.UndeterminedReads[0].Reason)
+		})
+	}
+}
+
 func TestExtractorFailsOnAnIncludeThatIsNotExposed(t *testing.T) {
 	t.Parallel()
 
@@ -4584,8 +4814,6 @@ func TestExtractorRunsCommandsOnlyWhenNeeded(t *testing.T) {
 		wantReason string
 	}
 
-	const reasonNoCommand = "Terramate does not run commands that no fact needs"
-
 	const includeRoot = `include "root" {
   path   = find_in_parent_folders("root.hcl")
   expose = true
@@ -4619,16 +4847,125 @@ inputs = {
 			wantRan: []bool{false, false},
 		},
 		{
-			// The read is not determined instead.
+			// Terragrunt runs the command, so the path is known.
 			name: "command that the path of a read file depends on",
 			config: prjSource + `
 inputs = {
   doc = try(file("${%[1]s}.txt"), "")
 }
 `,
-			wantRan:          []bool{false},
-			wantUndetermined: 1,
-			wantReason:       reasonNoCommand,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/mod/prj.txt"},
+		},
+		{
+			name:  "command of a local that the path of a read file depends on",
+			files: []string{`f:data/prj.txt:prj`},
+			config: prjSource + `
+locals {
+  name = %[1]s
+  data = file("../data/${local.name}.txt")
+}
+`,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/data/prj.txt"},
+		},
+		{
+			name: "commands of locals that the paths of the other reading functions depend on",
+			files: []string{
+				`f:cfg/prj.hcl:locals {}`,
+				`f:vars/prj.tfvars:x = 1`,
+				`f:prj.hcl:locals {}`,
+			},
+			config: prjSource + `
+locals {
+  name   = %[1]s
+  global = %[2]s
+  cfg    = read_terragrunt_config("../cfg/${local.name}.hcl")
+  vars   = read_tfvars_file("../vars/${local.name}.tfvars")
+  root   = find_in_parent_folders("${local.global}.hcl")
+}
+`,
+			wantRan:       []bool{true, true},
+			wantDependsOn: []string{"/cfg/prj.hcl", "/vars/prj.tfvars", "/prj.hcl"},
+		},
+		{
+			name:  "command that the collection of a for expression that reads files depends on",
+			files: []string{`f:data/prj.txt:prj`},
+			config: prjSource + `
+locals {
+  files = [for name in split(",", %[1]s) : file("../data/${name}.txt")]
+}
+`,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/data/prj.txt"},
+		},
+		{
+			name:  "command that the collection of a template loop that reads files depends on",
+			files: []string{`f:data/prj.txt:prj`},
+			config: prjSource + `
+locals {
+  files = "%%{ for name in [%[1]s] }${file("../data/${name}.txt")}%%{ endfor }"
+}
+`,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/data/prj.txt"},
+		},
+		{
+			name:  "command that the condition of a for expression that reads files depends on",
+			files: []string{`f:data/prj.txt:prj`},
+			config: prjSource + `
+locals {
+  files = [for name in ["prj"] : file("../data/${name}.txt") if %[1]s == "prj"]
+}
+`,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/data/prj.txt"},
+		},
+		{
+			name:  "command of an include that the path of a read file of the include depends on",
+			files: []string{`f:data/prj.txt:prj`},
+			root: `locals {
+  name = %[1]s
+  data = file("${get_parent_terragrunt_dir()}/data/${local.name}.txt")
+}
+`,
+			config: prjSource + `
+include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+`,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/root.hcl", "/data/prj.txt"},
+		},
+		{
+			name:  "command of a configuration that is read that the path of a read file of it depends on",
+			files: []string{`f:data/prj.txt:prj`},
+			root: `locals {
+  name = %[1]s
+  data = file("${get_terragrunt_dir()}/data/${local.name}.txt")
+}
+`,
+			config: prjSource + `
+locals {
+  root = read_terragrunt_config(find_in_parent_folders("root.hcl"))
+}
+`,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/root.hcl", "/data/prj.txt"},
+		},
+		{
+			// The read is determined, so the other command does not run.
+			name:  "command of a local that the path of a read file depends on and another command",
+			files: []string{`f:data/prj.txt:prj`},
+			config: prjSource + `
+locals {
+  name  = %[1]s
+  other = %[2]s
+  data  = file("../data/${local.name}.txt")
+}
+`,
+			wantRan:       []bool{true, false},
+			wantDependsOn: []string{"/data/prj.txt"},
 		},
 		{
 			// The output of the command is known once a fact needs it.
@@ -4684,16 +5021,15 @@ inputs = {
 			wantDependsOn: []string{"/mod/a.txt"},
 		},
 		{
-			// try stops at an argument that is not known, so the read is not
-			// determined.
+			// try stops at an argument that is not known, so the command
+			// runs to determine the read, which try then does not call.
 			name: "command in an argument of try before a read in a for expression",
 			config: prjSource + `
 inputs = {
   docs = [for name in ["a"] : try(%[1]s, file("${name}.txt"))]
 }
 `,
-			wantRan:          []bool{false},
-			wantUndetermined: 1,
+			wantRan: []bool{true},
 		},
 		{
 			name:  "command in a variable of a template that the template does not use",
@@ -4714,10 +5050,8 @@ inputs = {
   doc = templatefile("name.tftpl", { name = %[1]s })
 }
 `,
-			wantRan:          []bool{false},
-			wantDependsOn:    []string{"/mod/name.tftpl"},
-			wantUndetermined: 1,
-			wantReason:       reasonNoCommand,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/mod/name.tftpl", "/mod/prj.txt"},
 		},
 		{
 			// The variable of the for expression hides local, so the local
@@ -4741,10 +5075,8 @@ inputs = {
   doc = templatefile("try.tftpl", { name = %[1]s })
 }
 `,
-			wantRan:          []bool{false},
-			wantDependsOn:    []string{"/mod/try.tftpl"},
-			wantUndetermined: 1,
-			wantReason:       reasonNoCommand,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/mod/try.tftpl"},
 		},
 		{
 			name: "command in a for expression whose variable hides a configuration variable",
@@ -4951,7 +5283,7 @@ inputs = {
 			wantDependsOn: []string{"/root.hcl", "/fallback.txt"},
 		},
 		{
-			// The files that the included file reads are not known.
+			// The included file is read, so the command runs.
 			name: "command in the include of a configuration that is read and that no fact depends on",
 			files: []string{
 				`f:other/unit.hcl:include {
@@ -4968,10 +5300,8 @@ inputs = {
   other = read_terragrunt_config("../other/unit.hcl")
 }
 `,
-			wantRan:          []bool{false},
-			wantDependsOn:    []string{"/other/unit.hcl"},
-			wantUndetermined: 1,
-			wantReason:       reasonNoCommand,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/other/unit.hcl", "/other/prj.hcl", "/other/data.txt"},
 		},
 		{
 			// A configuration that is read is evaluated as a whole.
@@ -5007,9 +5337,8 @@ inputs = {
   doc = file("${%[4]s}.txt")
 }
 `,
-			wantRan:          []bool{false, false, true},
-			wantUndetermined: 1,
-			wantReason:       reasonNoCommand,
+			wantRan:       []bool{false, false, true},
+			wantDependsOn: []string{"/mod/prj.txt"},
 		},
 		{
 			name: "command with cache that the path of a read file depends on and that a fact ran with and without cache",

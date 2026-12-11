@@ -4,8 +4,10 @@
 package extract
 
 import (
+	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/terramate-io/hcl/v2"
 )
@@ -121,6 +123,11 @@ func combineFacts(cfgfile string, split versionSplit, facts *Facts, err error, o
 	}
 	if older.Source != facts.Source || (older.UndeterminedSource == nil) != (facts.UndeterminedSource == nil) {
 		addUndetermined(disagree)
+		// The module of the older versions is in their local source, which
+		// is read as a whole, so that a change of it changes the module.
+		if dir, ok := localSourceDir(cfgfile, older.Source); ok && older.UndeterminedSource == nil {
+			combined.Reads = unionPaths(combined.Reads, []string{dir})
+		}
 	}
 
 	// The dependencies that only the older versions have are change
@@ -164,6 +171,17 @@ func combineFacts(cfgfile string, split versionSplit, facts *Facts, err error, o
 	}
 	sortUndetermined(combined.Undetermined)
 	return combined, nil
+}
+
+// localSourceDir returns the directory of the module of the configuration
+// cfgfile, if its source is local: a path relative to the directory of the
+// configuration, as OpenTofu takes it, or an absolute path that TG_SOURCE or
+// TG_SOURCE_MAP redirect it to.
+func localSourceDir(cfgfile, source string) (string, bool) {
+	if !strings.HasPrefix(source, "./") && !strings.HasPrefix(source, "../") && !filepath.IsAbs(source) {
+		return "", false
+	}
+	return resolvePath(filepath.Dir(cfgfile), source), true
 }
 
 // unionPaths returns the sorted union of the sorted lists.
