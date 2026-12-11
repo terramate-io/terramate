@@ -26,6 +26,7 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
 
 - Add support for a range of Terragrunt versions. Terramate is verified against Terragrunt v0.82.0, v0.88.0, v0.91.3, v1.0.0 and v1.2.4.
   - Constructs of newer versions are read, e.g. `dependency.<name>.inputs`, autoinclude files, or an `include` block without a label.
+  - Where versions differ, e.g. an autoinclude file that only v1.1.0 and later read, the dependency filters of `list` and `run` select and exclude the dependencies of every version. The run order only follows the dependencies that all versions share.
 - Add change detection for more files that Terragrunt modules read:
   - Var files of `extra_arguments`, files read with any file function or `sops_decrypt_file()`, and files marked with `mark_as_read()`.
   - The directories that `fileset()` and `mark_glob_as_read()` select files in.
