@@ -27,6 +27,12 @@ const (
 	funcMarkGlobAsRead       = "mark_glob_as_read"
 )
 
+// The OpenTofu functions that catch the errors of their arguments.
+const (
+	funcTry = "try"
+	funcCan = "can"
+)
+
 // funcFileset is the OpenTofu function that reads the files that a pattern
 // selects below a path.
 const funcFileset = "fileset"

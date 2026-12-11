@@ -56,6 +56,27 @@ type readCall struct {
 	// nested is set when a scoped call is in a for expression that is
 	// itself in a for expression.
 	nested bool
+
+	// tries are the calls of try and can that the call is in, the
+	// outermost first.
+	tries []tryArg
+}
+
+// tryArg is a call of try or can, and the argument of it that holds a call
+// to a reading function.
+type tryArg struct {
+	call *hclsyntax.FunctionCallExpr
+	arg  int
+}
+
+// isTry tells if the call is one of try or can, which catch the errors of
+// their arguments.
+func isTry(call *hclsyntax.FunctionCallExpr) bool {
+	switch strings.TrimPrefix(call.Name, corePrefix) {
+	case funcTry, funcCan:
+		return true
+	}
+	return false
 }
 
 // fileEntry is the cached result of parsing a file.
@@ -162,6 +183,9 @@ type readCollector struct {
 
 	// fors are the for expressions around the node that is visited.
 	fors []*hclsyntax.ForExpr
+
+	// tries are the calls of try and can around the node that is visited.
+	tries []*hclsyntax.FunctionCallExpr
 }
 
 // Enter implements hclsyntax.Walker.
@@ -171,10 +195,19 @@ func (c *readCollector) Enter(node hclsyntax.Node) hcl.Diagnostics {
 		c.fors = append(c.fors, node)
 	case *hclsyntax.FunctionCallExpr:
 		c.file.calls[node.Name] = struct{}{}
+		if isTry(node) {
+			c.tries = append(c.tries, node)
+			break
+		}
 		if !isTrackedFunc(node.Name) {
 			break
 		}
-		read := readCall{call: node, root: c.attr, scoped: usesScopedVariable(node, c.fors)}
+		read := readCall{
+			call:   node,
+			root:   c.attr,
+			scoped: usesScopedVariable(node, c.fors),
+			tries:  tryArgs(node, c.tries),
+		}
 		if read.scoped && len(c.fors) > 0 {
 			// The variable is most likely the one of a for expression.
 			read.root = c.fors[0]
@@ -187,16 +220,37 @@ func (c *readCollector) Enter(node hclsyntax.Node) hcl.Diagnostics {
 
 // Exit implements hclsyntax.Walker.
 func (c *readCollector) Exit(node hclsyntax.Node) hcl.Diagnostics {
-	if _, ok := node.(*hclsyntax.ForExpr); ok {
+	switch node := node.(type) {
+	case *hclsyntax.ForExpr:
 		c.fors = c.fors[:len(c.fors)-1]
+	case *hclsyntax.FunctionCallExpr:
+		if isTry(node) {
+			c.tries = c.tries[:len(c.tries)-1]
+		}
 	}
 	return nil
+}
+
+// tryArgs returns the arguments of the calls of try and can that hold the
+// call.
+func tryArgs(call *hclsyntax.FunctionCallExpr, tries []*hclsyntax.FunctionCallExpr) []tryArg {
+	var args []tryArg
+	for _, try := range tries {
+		for i, arg := range try.Args {
+			if arg.Range().ContainsOffset(call.NameRange.Start.Byte) {
+				args = append(args, tryArg{call: try, arg: i})
+				break
+			}
+		}
+	}
+	return args
 }
 
 // usesScopedVariable tells if the path of the call depends on a variable that
 // is not one of the variables of a configuration. A variable of one of the
 // for expressions around the call is scoped, even if it has the name of a
-// variable of the configuration.
+// variable of the configuration. The collection of a for expression is not in
+// the scope of its variables.
 func usesScopedVariable(call *hclsyntax.FunctionCallExpr, fors []*hclsyntax.ForExpr) bool {
 	for i := 0; i < len(call.Args) && i < pathArgs(call.Name); i++ {
 		for _, traversal := range call.Args[i].Variables() {
@@ -205,6 +259,9 @@ func usesScopedVariable(call *hclsyntax.FunctionCallExpr, fors []*hclsyntax.ForE
 				return true
 			}
 			for _, expr := range fors {
+				if expr.CollExpr.Range().ContainsOffset(call.NameRange.Start.Byte) {
+					continue
+				}
 				if root == expr.KeyVar || root == expr.ValVar {
 					return true
 				}

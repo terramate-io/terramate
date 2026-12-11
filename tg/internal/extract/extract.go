@@ -467,6 +467,10 @@ func (s *scope) sweep() {
 
 	sweptRoots := map[hclsyntax.Expression]struct{}{}
 	for _, rc := range s.file.reads {
+		if !rc.scoped && s.notEvaluated(rc.tries) {
+			// Terragrunt does not call the function.
+			continue
+		}
 		switch {
 		case rc.scoped:
 			// The call cannot be evaluated on its own.
@@ -477,7 +481,7 @@ func (s *scope) sweep() {
 		case rc.call.ExpandFinal:
 			s.sweepExpandedCall(rc.call)
 		case isReadingFunc(rc.call.Name):
-			s.sweepCall(rc.call)
+			s.sweepCall(rc)
 		default:
 			// A function that locates a file records the file that it
 			// finds, so it is called.
@@ -488,18 +492,55 @@ func (s *scope) sweep() {
 
 // sweepCall records the path that the call of a reading function is given.
 // The function is not called.
-func (s *scope) sweepCall(call *hclsyntax.FunctionCallExpr) {
+func (s *scope) sweepCall(rc readCall) {
+	call := rc.call
 	numPathArgs := min(pathArgs(call.Name), len(call.Args))
 	args := make([]cty.Value, numPathArgs)
 	var reasons []string
 	for i := range args {
-		val, rs, _ := s.eval(call.Args[i])
+		val, rs, diags := s.eval(call.Args[i])
+		if diags.HasErrors() && failedInTrackedFunction(diags) && caught(rc.tries) {
+			// The path is no file, as find_in_parent_folders found none.
+			// Terragrunt does not call the function then, and try or can
+			// catch the error.
+			return
+		}
 		args[i] = val
 		reasons = append(reasons, rs...)
 	}
 	if !s.record(call.Name, args) {
 		s.run.addUndetermined(call.Range(), reasons)
 	}
+}
+
+// notEvaluated tells if Terragrunt does not evaluate the argument of a call
+// of try that holds a call: an argument before it succeeds with a value that
+// is known. If Terramate cannot tell, the argument may be evaluated.
+func (s *scope) notEvaluated(tries []tryArg) bool {
+	for _, t := range tries {
+		if strings.TrimPrefix(t.call.Name, corePrefix) != funcTry {
+			continue
+		}
+		for _, arg := range t.call.Args[:t.arg] {
+			val, _, diags := s.eval(arg)
+			if !diags.HasErrors() && val.IsWhollyKnown() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// caught tells if a call of try or can catches the error of a call that is
+// in the given arguments of them. try does not catch the error of its last
+// argument.
+func caught(tries []tryArg) bool {
+	for _, t := range tries {
+		if strings.TrimPrefix(t.call.Name, corePrefix) == funcCan || t.arg < len(t.call.Args)-1 {
+			return true
+		}
+	}
+	return false
 }
 
 // sweepExpandedCall records the path of a call whose last argument is

@@ -382,6 +382,46 @@ inputs = {
 			},
 		},
 		{
+			// Terraform takes a source for a local module only if it starts
+			// with "./" or "../".
+			name: "absolute local source below the module",
+			layout: []string{
+				`f:abc/modules/app/main.tf:# empty file`,
+				`f:abc/terragrunt.hcl:terraform {
+  source = "${get_terragrunt_dir()}/modules/app"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "./modules/app",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+					},
+				},
+			},
+		},
+		{
+			name: "absolute local source that is the module",
+			layout: []string{
+				`f:abc/main.tf:# empty file`,
+				`f:abc/terragrunt.hcl:terraform {
+  source = get_terragrunt_dir()
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "./",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+					},
+				},
+			},
+		},
+		{
 			name: "module depends on the files read through a for variable named like a configuration variable",
 			layout: []string{
 				`f:abc/a.txt:a`,
@@ -435,7 +475,7 @@ terraform {
 						Path:       project.NewPath("/abc"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
-						DependsOn:  paths("/common.hcl", "/data.txt", "/fallback.txt"),
+						DependsOn:  paths("/common.hcl", "/data.txt"),
 					},
 				},
 			},
@@ -1590,6 +1630,111 @@ inputs = {
 				modules: tg.Modules{module("/")},
 			},
 		},
+		{
+			// Terragrunt reads no file if find_in_parent_folders fails, and
+			// try catches the error.
+			name: "configuration that is not found in a parent folder in try is no trigger",
+			layout: []string{
+				`f:abc/terragrunt.hcl:` + prjSource + `
+locals {
+  env      = try(read_terragrunt_config(find_in_parent_folders("env.hcl")), null)
+  is_set   = can(read_terragrunt_config(find_in_parent_folders("env.hcl")))
+  vars     = try(read_tfvars_file(find_in_parent_folders("env.tfvars")), "{}")
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{module("/abc")},
+			},
+		},
+		{
+			// Terragrunt evaluates the arguments of try in order, and stops
+			// at the first one that does not fail.
+			name: "try does not read its fallback if the first argument succeeds",
+			layout: []string{
+				`f:application.hcl:locals {
+  name = "parent"
+}
+`,
+				`f:abc/application.hcl:locals {
+  name = "app"
+}
+`,
+				`f:abc/terragrunt.hcl:` + prjSource + `
+locals {
+  app = try(read_terragrunt_config("application.hcl"), read_terragrunt_config(find_in_parent_folders("application.hcl")))
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+						DependsOn:  paths("/abc/application.hcl"),
+					},
+				},
+			},
+		},
+		{
+			name: "try reads its fallback if the first argument fails",
+			layout: []string{
+				`f:application.hcl:locals {
+  name = "parent"
+}
+`,
+				`f:abc/terragrunt.hcl:` + prjSource + `
+locals {
+  app = try(read_terragrunt_config("application.hcl"), read_terragrunt_config(find_in_parent_folders("application.hcl")))
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+						// The file that the first argument looks for is a
+						// trigger too: once it exists, it is read instead.
+						DependsOn: paths("/abc/application.hcl", "/application.hcl"),
+					},
+				},
+			},
+		},
+		{
+			// Terramate cannot tell if the first argument fails, so the
+			// fallback may be read.
+			name: "try reads its fallback if the first argument is not known",
+			layout: []string{
+				`f:common.hcl:locals {
+  name = "common"
+}
+`,
+				`f:abc/terragrunt.hcl:` + prjSource + `
+dependency "b" {
+  config_path = "../b"
+}
+
+locals {
+  name = try(dependency.b.outputs.name, read_terragrunt_config(find_in_parent_folders("common.hcl")).locals.name)
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:             project.NewPath("/abc"),
+						Source:           "https://some.etc/prj",
+						ConfigFile:       project.NewPath("/abc/terragrunt.hcl"),
+						After:            paths("/b"),
+						DependencyBlocks: paths("/b"),
+						DependsOn:        paths("/b", "/common.hcl"),
+					},
+				},
+			},
+		},
 
 		// Values that are marked as sensitive.
 		{
@@ -1891,6 +2036,22 @@ inputs = {
 }
 `,
 			wantRan: []bool{true},
+		},
+		{
+			// The collection of a for expression is evaluated outside of the
+			// scope of its variables, even if they are named like variables of
+			// the configuration.
+			name: "command in the body of a for expression whose collection lists files",
+			config: prjSource + `
+locals {
+  dir = get_terragrunt_dir()
+}
+
+inputs = {
+  docs = [for local in fileset(local.dir, "*.hcl") : %[1]s]
+}
+`,
+			wantRan: []bool{false},
 		},
 		{
 			name: "command with the options of Terragrunt",

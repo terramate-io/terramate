@@ -29,6 +29,21 @@ const (
 // file is parsed once per command.
 var extractor = extract.New()
 
+// localSource returns the relative path rel as the source of a local module.
+// The source of a local module starts with "./" or "../", also on Windows, so
+// a path at or below the directory of the module gets the prefix "./".
+func localSource(rel string) string {
+	rel = filepath.ToSlash(rel)
+	switch {
+	case rel == "." || rel == "..":
+		return rel + "/"
+	case strings.HasPrefix(rel, "../"):
+		return rel
+	default:
+		return "./" + rel
+	}
+}
+
 // LoadModule loads the Terragrunt module of the configuration file fname in
 // the directory dir of the project at rootdir. It tells if the configuration
 // is a module, which it is when it has a source.
@@ -69,9 +84,7 @@ func LoadModule(rootdir string, dir project.Path, fname string, trackDependencie
 		if err != nil {
 			return nil, true, errors.E(err, "normalizing local path %q", mod.Source)
 		}
-		// The source of a local module starts with "./" or "../", also on
-		// Windows.
-		mod.Source = filepath.ToSlash(rel)
+		mod.Source = localSource(rel)
 	}
 
 	dependsOn := map[project.Path]struct{}{}
