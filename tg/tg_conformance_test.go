@@ -627,6 +627,29 @@ terraform {
 			},
 		},
 		{
+			// The versions return different errors, so each reads another
+			// var file.
+			name: "var files whose paths depend on the default retryable errors",
+			layout: []string{
+				`f:vars/14.tfvars:x = 14`,
+				`f:vars/15.tfvars:x = 15`,
+				`f:vars/30.tfvars:x = 30`,
+				`f:app/terragrunt.hcl:terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["../vars/${length(get_default_retryable_errors())}.tfvars"]
+  }
+}
+
+locals {
+  vars = read_tfvars_file("../vars/${length(get_default_retryable_errors())}.tfvars")
+}
+`,
+			},
+		},
+		{
 			// Terragrunt runs the commands, also where no fact needs them.
 			name: "reads whose paths need the output of commands",
 			layout: []string{

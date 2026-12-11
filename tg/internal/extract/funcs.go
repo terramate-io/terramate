@@ -167,8 +167,7 @@ func (s *scope) functions(tofu map[string]function.Function) map[string]function
 	funcs["get_terraform_commands_that_need_locking"] = stringListFunc(commandsThatNeedLocking)
 	funcs["get_terraform_commands_that_need_input"] = stringListFunc(commandsThatNeedInput)
 	funcs["get_terraform_commands_that_need_parallelism"] = stringListFunc(commandsThatNeedParallelism)
-	funcs["get_default_retryable_errors"] = s.unknownFunc(cty.List(cty.String),
-		"the default retryable errors depend on the version of Terragrunt")
+	funcs[funcGetDefaultRetryableErrors] = s.defaultRetryableErrorsFunc()
 	funcs["deep_merge"] = deepMergeFunc()
 	funcs["constraint_check"] = constraintCheckFunc()
 	funcs["base64gzip_compat"] = tofu["base64gzip"]

@@ -193,6 +193,10 @@ func (x *Extractor) Load(cfgfile string) (*Facts, error) {
 // configuration evaluates feature flags and the environment sets some, the
 // configuration is evaluated as Terragrunt 0.82.0 does too.
 //
+// get_default_retryable_errors returns other errors in Terragrunt before
+// 0.99.0, in 0.99.0 to 1.0.0, and in later versions. If the configuration
+// calls it, it is evaluated with the errors of each.
+//
 // The facts are then what either version needs: see combineFacts.
 func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	cfgfile = filepath.Clean(cfgfile)
@@ -210,11 +214,38 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	}
 	if envFeaturesIgnored {
 		// Terragrunt 0.82.0 ignores the autoinclude files too.
-		merged, mergedRun, mergedErr := x.load(cfgfile, env, loadOptions{mergeEnvFeatures: true, ignoreAutoinclude: true})
+		merged, mergedRun, mergedErr := x.load(cfgfile, env, loadOptions{
+			mergeEnvFeatures:  true,
+			ignoreAutoinclude: true,
+			retryableErrors:   retryableErrors082,
+		})
 		runs = append(runs, mergedRun)
 		facts, err = combineFacts(cfgfile, featureSplit, facts, err, merged, mergedErr)
 	}
+	if usesRetryableErrors(runs) {
+		// The versions that return other errors ignore the autoinclude
+		// files too.
+		for _, older := range retryableErrorsSplits {
+			olderFacts, olderRun, olderErr := x.load(cfgfile, env, loadOptions{
+				ignoreAutoinclude: true,
+				retryableErrors:   older.errors,
+			})
+			runs = append(runs, olderRun)
+			facts, err = combineFacts(cfgfile, older.split, facts, err, olderFacts, olderErr)
+		}
+	}
 	return withLookups(facts, runs), err
+}
+
+// usesRetryableErrors tells if one of the runs called
+// get_default_retryable_errors.
+func usesRetryableErrors(runs []*run) bool {
+	for _, r := range runs {
+		if r != nil && r.usesRetryableErrors {
+			return true
+		}
+	}
+	return false
 }
 
 // withLookups returns the facts of a module with the environment variables
@@ -246,6 +277,10 @@ type loadOptions struct {
 	// ignoreAutoinclude ignores the autoinclude files, as Terragrunt
 	// before 1.1.0 does.
 	ignoreAutoinclude bool
+
+	// retryableErrors are the errors that get_default_retryable_errors
+	// returns. If nil, they are the ones of the latest versions.
+	retryableErrors []string
 }
 
 // load reads the configuration file at cfgfile, as opts tell. The run is
@@ -259,6 +294,7 @@ func (x *Extractor) load(cfgfile string, env Env, opts loadOptions) (*Facts, *ru
 	r := &run{
 		mergeEnvFeatures:  opts.mergeEnvFeatures,
 		ignoreAutoinclude: opts.ignoreAutoinclude,
+		retryableErrors:   opts.retryableErrors,
 		x:                 x,
 		original:          cfgfile,
 		reads:             map[string]struct{}{},
@@ -447,6 +483,13 @@ type run struct {
 	// autoincluded is set if an autoinclude file is merged into a
 	// configuration of the run.
 	autoincluded bool
+
+	// retryableErrors are the errors that get_default_retryable_errors
+	// returns, as loadOptions has them.
+	retryableErrors []string
+
+	// usesRetryableErrors is set if get_default_retryable_errors is called.
+	usesRetryableErrors bool
 }
 
 // cmdResult is the result of a command that run_cmd ran.

@@ -924,6 +924,53 @@ dependency "b" {
 			},
 		},
 		{
+			// Terragrunt before 0.99.0 returns 14 errors, 0.99.0 to
+			// 1.0.0 returns 15, and later versions return 30.
+			name: "read whose path depends on the default retryable errors",
+			layout: []string{
+				`f:data/14.txt:14`,
+				`f:data/15.txt:15`,
+				`f:data/30.txt:30`,
+				`f:terragrunt.hcl:` + prjSource + `
+locals {
+  data = file("data/${length(get_default_retryable_errors())}.txt")
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/data/14.txt", "/data/15.txt", "/data/30.txt"),
+					},
+				},
+			},
+		},
+		{
+			name: "source that depends on the default retryable errors",
+			layout: []string{
+				`f:terragrunt.hcl:terraform {
+  source = "https://some.etc/prj${length(get_default_retryable_errors())}"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj30",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "Terragrunt versions disagree on this configuration: " +
+								"get_default_retryable_errors returns other errors in other versions"},
+						},
+					},
+				},
+			},
+		},
+		{
 			name: "attributes and blocks of other versions of Terragrunt",
 			layout: []string{
 				`f:terragrunt.hcl:` + prjSource + `
