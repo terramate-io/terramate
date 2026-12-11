@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/terramate-io/terramate/errors"
@@ -62,7 +63,21 @@ func WarnConfigEnv() {
 // WarnConfigFlags warns if the command line of Terragrunt names another
 // configuration file than terragrunt.hcl.
 func WarnConfigFlags(command []string) {
+	warnConfigFlags(command, false)
+}
+
+// WarnLiteralConfigFlags does what WarnConfigFlags does for a command that
+// is not evaluated yet, as the one of run --eval. It skips the values that
+// are interpolated, which are only known once the command is evaluated.
+func WarnLiteralConfigFlags(command []string) {
+	warnConfigFlags(command, true)
+}
+
+func warnConfigFlags(command []string, literalOnly bool) {
 	for _, file := range ConfigFlags(command) {
+		if literalOnly && strings.Contains(file, "${") {
+			continue
+		}
 		if file != defaultConfigFile {
 			WarnOtherConfigFile("The option --config " + file + " of the command")
 		}

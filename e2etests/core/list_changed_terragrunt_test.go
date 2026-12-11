@@ -1354,6 +1354,71 @@ func TestTerragruntOtherConfigFileWarningOfAnEvaluatedCommand(t *testing.T) {
 	}
 }
 
+// With --eval, a --config value that is not interpolated is warned about
+// before the command is evaluated, so also when no stack is selected, and
+// only once. An interpolated value is only known in a stack that runs the
+// command.
+func TestTerragruntOtherConfigFileWarningOfAnEvaluatedCommandWithoutStacks(t *testing.T) {
+	t.Parallel()
+
+	const warning = `Warning: Terramate only reads Terragrunt configurations named terragrunt\.hcl or terragrunt\.hcl\.json`
+
+	for _, tc := range []struct {
+		name string
+		// change is the file that the branch changes.
+		change string
+		args   []string
+		// wantWarnings is how many times the warning is printed.
+		wantWarnings int
+	}{
+		{
+			name:         "configuration file that is not interpolated and no stack",
+			change:       "other.txt",
+			args:         []string{"terragrunt", "--config", "main.hcl", "plan"},
+			wantWarnings: 1,
+		},
+		{
+			name:         "configuration file that is not interpolated and a stack",
+			change:       "a/changed.txt",
+			args:         []string{"terragrunt", "--config=main.hcl", "plan"},
+			wantWarnings: 1,
+		},
+		{
+			name:         "configuration file that is interpolated and no stack",
+			change:       "other.txt",
+			args:         []string{"terragrunt", "--config", "${global.config}", "plan"},
+			wantWarnings: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := sandbox.New(t)
+			s.BuildTree([]string{
+				`s:a`,
+				`f:a/globals.tm.hcl:` + Globals(Str("config", "main.hcl")).String(),
+				`f:a/main.hcl:` + Block("terraform", Str("source", "github.com/some/repo")).String(),
+			})
+			s.Git().CommitAll("create the stacks")
+			s.Git().Push("main")
+			s.Git().CheckoutNew("change")
+			s.RootEntry().CreateFile(tc.change, "changed")
+			s.Git().CommitAll("change a file")
+
+			cli := NewCLI(t, s.RootDir(), RemoveEnv(os.Environ(), "TG_CONFIG", "TERRAGRUNT_CONFIG")...)
+			args := append([]string{"run", "--changed", "--dry-run", "--eval", "--"}, tc.args...)
+			res := cli.Run(args...)
+			AssertRunResult(t, res, RunExpected{IgnoreStdout: true, IgnoreStderr: true})
+			got := len(regexp.MustCompile(warning).FindAllStringIndex(res.Stderr, -1))
+			assert.EqualInts(t, tc.wantWarnings, got, "warnings in stderr:\n%s", res.Stderr)
+			if tc.wantWarnings > 0 {
+				assert.IsTrue(t, strings.Contains(res.Stderr, `The option --config main.hcl of the command sets`),
+					"stderr:\n%s", res.Stderr)
+			}
+		})
+	}
+}
+
 func TestRunEvalSelectsStacksWhoseFeatureFlagsFailToEvaluateElsewhere(t *testing.T) {
 	t.Parallel()
 

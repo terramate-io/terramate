@@ -139,10 +139,16 @@ func (s *Spec) Exec(ctx context.Context, cli commands.CLI) error {
 
 	// Change detection and the dependency flags read the Terragrunt
 	// modules, but only the files of the default names. With --eval, the
-	// command is checked as it is evaluated in each stack that runs it.
+	// command is checked as it is evaluated in each stack that runs it,
+	// and a value that is not interpolated is checked here too, so that
+	// it is warned about if no stack runs the command.
 	warnConfigFlags := s.GitFilter.IsChanged || s.HasDependencyFilters()
-	if warnConfigFlags && !s.EvalCmd {
-		tg.WarnConfigFlags(s.Command)
+	if warnConfigFlags {
+		if s.EvalCmd {
+			tg.WarnLiteralConfigFlags(s.Command)
+		} else {
+			tg.WarnConfigFlags(s.Command)
+		}
 	}
 
 	err := CheckOutdatedGeneratedCode(ctx, s.engine, s.Safeguards, s.workingDir)
