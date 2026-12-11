@@ -4430,6 +4430,62 @@ terraform {
 	}
 }
 
+// TG_SOURCE replaces the source of the module as a whole when Terragrunt
+// runs the unit on its own. With run --all, Terragrunt appends the
+// subdirectory of the source of the configuration to it, which is inside of
+// it. Either way, the module is in TG_SOURCE, also when Terramate cannot
+// determine the source of the configuration. The source map needs that
+// source, so the source stays unknown with it. The variables are looked up
+// in any case, so that a change of them in the environment of Terragrunt
+// loads the module again.
+func TestExtractorRedirectsASourceThatIsNotKnown(t *testing.T) {
+	t.Parallel()
+
+	const repo = "git::https://example.invalid/org/mods.git"
+	s := sandbox.NoGit(t, true)
+	s.BuildTree([]string{
+		`f:mods/app/main.tf:# app`,
+		`f:app/terragrunt.hcl:terraform {
+  source = "` + repo + `//app?ref=${get_aws_account_id()}"
+}
+`,
+	})
+
+	const reason = "Terramate does not call AWS for get_aws_account_id"
+	for _, tc := range []struct {
+		name       string
+		vars       map[string]string
+		wantSource string
+	}{
+		{name: "no redirection"},
+		{name: "source", vars: map[string]string{"TG_SOURCE": "../mods"}, wantSource: "../mods"},
+		{name: "deprecated source", vars: map[string]string{"TERRAGRUNT_SOURCE": "../mods"}, wantSource: "../mods"},
+		{name: "source map", vars: map[string]string{"TG_SOURCE_MAP": repo + "=../mods"}},
+		{
+			name: "source and source map that is not a list of pairs",
+			vars: map[string]string{"TG_SOURCE": "../mods", "TG_SOURCE_MAP": repo},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"),
+				"terragrunt.hcl", false, tg.Env{Vars: tc.vars})
+			assert.NoError(t, err)
+			assert.IsTrue(t, isModule)
+			assert.EqualStrings(t, tc.wantSource, mod.Source)
+			if tc.wantSource == "" {
+				assert.IsTrue(t, strings.Contains(mod.SourceUnknown, reason),
+					"want the source to be unknown because %q, got %q", reason, mod.SourceUnknown)
+			} else {
+				assert.EqualStrings(t, "", mod.SourceUnknown)
+			}
+			for _, name := range []string{"TERRAGRUNT_SOURCE", "TERRAGRUNT_SOURCE_MAP", "TG_SOURCE", "TG_SOURCE_MAP"} {
+				assert.IsTrue(t, slices.Contains(mod.Env, name), "%s is not in the environment of the module: %v", name, mod.Env)
+			}
+		})
+	}
+}
+
 func TestExtractorRunsCommandsInTheEnvironmentOfTerragrunt(t *testing.T) {
 	t.Parallel()
 

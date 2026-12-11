@@ -73,6 +73,18 @@ func (r *run) redirectSource(source, basedir string, cfg *config) string {
 	return source
 }
 
+// sourceFlag returns the source that TG_SOURCE or TERRAGRUNT_SOURCE set,
+// for a module whose source cannot be determined. It replaces that source
+// as a whole, or holds it with run --all, so the module is in it. It tells
+// if one is set and Terragrunt takes it: a source map that Terragrunt fails
+// on leaves the source unknown, as redirectSource does. The variables of
+// the source map are looked up too, as for redirectSource.
+func (r *run) sourceFlag() (string, bool) {
+	redirected := r.firstEnv(envSource, envSourceDeprecated)
+	_, err := r.sourceMap()
+	return redirected, err == nil && redirected != ""
+}
+
 // firstEnv returns the value of the first of the environment variables that
 // is not empty. All of them are looked up.
 func (r *run) firstEnv(names ...string) string {

@@ -310,6 +310,10 @@ func (x *Extractor) load(cfgfile string, env Env, opts loadOptions) (*Facts, *ru
 	basedir := filepath.Dir(cfgfile)
 	if undeterminedSource == nil {
 		facts.Source = r.redirectSource(source, basedir, merged)
+	} else if redirected, ok := r.sourceFlag(); ok {
+		// The module is in the source of the flag, whatever the source of
+		// the configuration is.
+		facts.Source, facts.UndeterminedSource = redirectedPath(basedir, redirected), nil
 	}
 	for _, name := range merged.dependencyNames {
 		dep := merged.dependency[name]
