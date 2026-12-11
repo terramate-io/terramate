@@ -467,6 +467,9 @@ terraform {
 		// warns tells if the module is reported as an incomplete root
 		// module.
 		warns bool
+
+		// warning is a warning that the command prints.
+		warning string
 	}{
 		{
 			name:   "file that run.env selects",
@@ -584,6 +587,27 @@ terraform {
 			want:   []string{"other"},
 		},
 		{
+			name:   "file that another module includes, that fails differently in the env of its stack",
+			config: includedConfig,
+			// The configuration of app reads app/broken.hcl in its
+			// environment, which does not exist either.
+			files: append([]string{
+				`f:app/env.tm:terramate {
+  config {
+    run {
+      env {
+        TM_TEST_TG_DATA = "broken"
+      }
+    }
+  }
+}
+`,
+			}, includedFiles...),
+			change:  "data/prod.txt",
+			want:    []string{"app", "other"},
+			warning: `(?s)cannot load the Terragrunt module of a stack in its environment.*stack /app`,
+		},
+		{
 			name:   "file that a command selects with a variable of run.env",
 			config: commandConfig,
 			change: "data/prod.txt",
@@ -674,7 +698,10 @@ inputs = {
 					want.Stdout = nljoin(tc.want...)
 				}
 				if tc.warns {
-					want.StderrRegex = incompleteWarning
+					want.StderrRegexes = append(want.StderrRegexes, incompleteWarning)
+				}
+				if tc.warning != "" {
+					want.StderrRegexes = append(want.StderrRegexes, tc.warning)
 				}
 				AssertRunResult(t, cli.Run("list", "--changed"), want)
 				return

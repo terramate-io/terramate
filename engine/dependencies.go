@@ -105,6 +105,13 @@ func (e *Engine) NewDependencyGraph(stacks config.List[*config.SortableStack], t
 
 		if cfg.IsTerragruntModule() {
 			mod, err := cfg.TerragruntModule()
+			if errors.IsKind(err, config.ErrTerragruntEnv) {
+				// The dependency blocks of the stack are not known in the
+				// environment that Terragrunt runs in: it may depend on
+				// any stack. Only a filter that needs them fails.
+				graph.unresolved[stackPath] = err.Error()
+				continue
+			}
 			if err != nil {
 				return nil, errors.E(err, "failed to get terragrunt module for stack %s", stackPath)
 			}

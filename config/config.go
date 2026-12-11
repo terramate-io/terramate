@@ -36,6 +36,13 @@ import (
 const (
 	// ErrSchema indicates that the configuration has an invalid schema.
 	ErrSchema errors.Kind = "config has an invalid schema"
+
+	// ErrTerragruntEnv indicates that the Terragrunt module of a stack is
+	// not known in the environment that Terramate runs Terragrunt with in
+	// the stack. It is not known if the configuration of the stack is a
+	// module there, or what it reads. The configuration can still load in
+	// the environment of Terramate.
+	ErrTerragruntEnv errors.Kind = "cannot load the Terragrunt module of a stack in its environment"
 )
 
 // Root is the root configuration tree.
@@ -553,6 +560,7 @@ func (tree *Tree) setsRunEnv(names map[string]struct{}) bool {
 // resolveTerragruntModule sets the module that TerragruntModule returns.
 func (tree *Tree) resolveTerragruntModule() {
 	partOfModule := false
+	var ferr error
 	if mod := tree.terragruntModule; mod != nil {
 		tree.tgModule = mod
 	} else {
@@ -563,7 +571,8 @@ func (tree *Tree) resolveTerragruntModule() {
 		tgFile := filepath.Join(tree.HostDir(), tree.TgRootFile)
 		root := tree.Root()
 		root.tgmu.Lock()
-		ferr, failed := root.tgTransientErrs[tgFile]
+		var failed bool
+		ferr, failed = root.tgTransientErrs[tgFile]
 		_, included := root.tgProcessedFiles[tgFile]
 		if failed && included {
 			delete(root.tgTransientErrs, tgFile)
@@ -578,7 +587,18 @@ func (tree *Tree) resolveTerragruntModule() {
 	tree.loadTerragruntModuleInEnv()
 
 	if partOfModule && tree.tgModule == nil {
-		// It is still only a part of the module that includes it.
+		// It is not a module in the environment of its stack either, or
+		// it fails there as it fails in the environment of Terramate: it
+		// is still only a part of the module that includes it. If it fails
+		// in another way, it is not known if it is a module there.
+		if err := tree.tgModuleErr; err != nil && err.Error() != ferr.Error() {
+			if !errors.IsKind(err, ErrTerragruntEnv) {
+				err = errors.E(ErrTerragruntEnv, err,
+					"stack %s: the configuration fails in its environment, unlike in the environment of Terramate", tree.Dir())
+			}
+			tree.tgModuleErr = err
+			return
+		}
 		tree.tgModuleErr = nil
 		return
 	}
