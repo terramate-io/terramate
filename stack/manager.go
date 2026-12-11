@@ -591,11 +591,11 @@ func (m *Manager) tfModuleChanged(
 	return res.changed, res.reason(mod.Source), nil
 }
 
-// checkTFModule implements tfModuleChanged. The visited set holds the
-// absolute paths of the modules entered in the current traversal and guards
-// against cycles. It returns complete=false if the guard skipped a module in
-// this subtree: the result then depends on where the traversal started and
-// is not cached.
+// checkTFModule implements tfModuleChanged. The visited set holds the real
+// paths, with symlinks resolved, of the modules entered in the current
+// traversal and guards against cycles. It returns complete=false if the
+// guard skipped a module in this subtree: the result then depends on where
+// the traversal started and is not cached.
 func (m *Manager) checkTFModule(
 	mod tf.Module, basedir string, gitBaseRef string, visited map[string]bool, cache moduleChangeCache,
 ) (res moduleChange, complete bool, err error) {
@@ -615,16 +615,11 @@ func (m *Manager) checkTFModule(
 		return moduleChange{}, true, nil
 	}
 
+	// The cache key is the absolute path as written, not the symlink
+	// resolved one: changed files and nested sources are matched against it,
+	// so a module reached through a symlink can differ from its target.
 	if cached, ok := cache[modAbsPath]; ok {
 		return cached, true, nil
-	}
-
-	// The key is the absolute path because the same relative source can
-	// refer to different modules depending on the caller.
-	if visited[modAbsPath] {
-		// A module visited before in this traversal is either unchanged or
-		// still being checked (a cycle). Either way it adds nothing here.
-		return moduleChange{}, false, nil
 	}
 
 	modPath := project.PrjAbsPath(m.root.HostDir(), modAbsPath)
@@ -649,7 +644,20 @@ func (m *Manager) checkTFModule(
 		}
 	}
 
-	visited[modAbsPath] = true
+	// The cycle guard is keyed by the real path. The same relative source
+	// can refer to different modules depending on the caller, and a symlink
+	// to a parent directory yields a new absolute path on every call.
+	realPath, err := filepath.EvalSymlinks(modAbsPath)
+	if err != nil {
+		return moduleChange{}, false, errors.E(err, "resolving symlinks of module path %q", modAbsPath)
+	}
+	if visited[realPath] {
+		// A module visited before in this traversal is either unchanged or
+		// still being checked (a cycle). Either way it adds nothing here.
+		return moduleChange{}, false, nil
+	}
+
+	visited[realPath] = true
 	complete = true
 
 	err = m.filesApply(modPath, func(fname string) error {

@@ -5,7 +5,9 @@ package stack_test
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -1885,4 +1887,77 @@ func TestListChangedParsesEachModuleOnce(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestListChangedLocalModuleSymlinkCycle(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink tests not supported on Windows")
+	}
+	t.Parallel()
+
+	// modules/a/self is a symlink to modules/a, so the call to "./self"
+	// reaches modules/a again through the path modules/a/self, then
+	// modules/a/self/self, and so on.
+	repodir := test.NewRepo(t)
+	g := test.NewGitWrapper(t, repodir, []string{})
+
+	test.WriteFile(t, repodir, "modules/.tmskip", "")
+	test.WriteFile(t, repodir, "modules/a/main.tf", moduleCall("./self"))
+	assert.NoError(t, os.Symlink(".", filepath.Join(repodir, "modules/a/self")))
+	test.WriteFile(t, repodir, "stack/stack.tm.hcl", "stack {}")
+	test.WriteFile(t, repodir, "stack/main.tf", moduleCall("../modules/a"))
+	test.WriteFile(t, repodir, "docs/README.md", "# docs")
+	assert.NoError(t, g.Add(repodir), "add base files")
+	assert.NoError(t, g.Commit("base files"), "commit base files")
+	assert.NoError(t, g.Push("origin", "main"), "push origin main")
+
+	assert.NoError(t, g.Checkout("change", true), "create change branch")
+	test.WriteFile(t, repodir, "docs/README.md", "# docs changed")
+	assert.NoError(t, g.Add(repodir), "add changed files")
+	assert.NoError(t, g.Commit("changes"), "commit changes")
+
+	m := newManager(t, repodir)
+	report, err := m.ListChanged(stack.ChangeConfig{BaseRef: defaultBranch})
+	assert.NoError(t, err)
+	assertChangedStacks(t, nil, report.Stacks)
+}
+
+func TestListChangedLocalModuleSymlinkAndTarget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink tests not supported on Windows")
+	}
+	t.Parallel()
+
+	// modules/link is a symlink to modules/real. Git reports changes at the
+	// real path only, so the module called through the link is unchanged
+	// while the same module called by its real path is changed. Neither
+	// result may be reused for the other.
+	repodir := test.NewRepo(t)
+	g := test.NewGitWrapper(t, repodir, []string{})
+
+	test.WriteFile(t, repodir, "modules/.tmskip", "")
+	test.WriteFile(t, repodir, "modules/real/main.tf", "# real")
+	assert.NoError(t, os.Symlink("real", filepath.Join(repodir, "modules/link")))
+	test.WriteFile(t, repodir, "a/stack.tm.hcl", "stack {}")
+	test.WriteFile(t, repodir, "a/main.tf", moduleCall("../modules/link"))
+	test.WriteFile(t, repodir, "b/stack.tm.hcl", "stack {}")
+	test.WriteFile(t, repodir, "b/main.tf", moduleCall("../modules/real"))
+	assert.NoError(t, g.Add(repodir), "add base files")
+	assert.NoError(t, g.Commit("base files"), "commit base files")
+	assert.NoError(t, g.Push("origin", "main"), "push origin main")
+
+	assert.NoError(t, g.Checkout("change", true), "create change branch")
+	test.WriteFile(t, repodir, "modules/real/main.tf", "# real changed")
+	assert.NoError(t, g.Add(repodir), "add changed files")
+	assert.NoError(t, g.Commit("changes"), "commit changes")
+
+	m := newManager(t, repodir)
+	report, err := m.ListChanged(stack.ChangeConfig{BaseRef: defaultBranch})
+	assert.NoError(t, err)
+	assertChangedStacks(t, []changedStackWant{
+		{
+			dir:    "/b",
+			reason: `stack changed because "../modules/real" changed because module "../modules/real" has unmerged changes`,
+		},
+	}, report.Stacks)
 }
