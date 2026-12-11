@@ -321,6 +321,81 @@ inputs = {
 			},
 		},
 		{
+			// OpenTofu renders a template with its own functions, so the
+			// files that a template reads are recorded separately.
+			name: "module depends on the files that its templates read",
+			layout: []string{
+				`f:abc/outer.tftpl:${templatefile("inner.tftpl", {})}-${file("outer.txt")}`,
+				`f:abc/inner.tftpl:${file("inner.txt")}`,
+				`f:abc/inner.txt:inner`,
+				`f:abc/outer.txt:outer`,
+				`f:abc/str.tftpl:${file("strread.txt")}`,
+				`f:abc/strread.txt:str`,
+				`f:abc/loop.tftpl:${file("${n}.txt")}`,
+				`f:abc/a.txt:a`,
+				`f:abc/b.txt:b`,
+				`f:abc/acct.tftpl:${file("fixed.txt")}-${id}`,
+				`f:abc/fixed.txt:fixed`,
+				`f:abc/terragrunt.hcl:` + prjSource + `
+locals {
+  str = templatestring(file("str.tftpl"), {})
+}
+
+inputs = {
+  outer = templatefile("outer.tftpl", {})
+  loop  = [for n in ["a", "b"] : templatefile("loop.tftpl", { n = n })]
+  acct  = templatefile("acct.tftpl", jsondecode(get_aws_account_id()))
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+						DependsOn: paths(
+							"/abc/a.txt",
+							"/abc/acct.tftpl",
+							"/abc/b.txt",
+							"/abc/fixed.txt",
+							"/abc/inner.tftpl",
+							"/abc/inner.txt",
+							"/abc/loop.tftpl",
+							"/abc/outer.tftpl",
+							"/abc/outer.txt",
+							"/abc/str.tftpl",
+							"/abc/strread.txt",
+						),
+					},
+				},
+			},
+		},
+		{
+			name: "module whose template reads a file whose path is not known",
+			layout: []string{
+				`f:abc/acct.tftpl:${file("${id}.txt")}`,
+				`f:abc/terragrunt.hcl:` + prjSource + `
+inputs = {
+  acct = templatefile("acct.tftpl", { id = get_aws_account_id() })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+						DependsOn:  paths("/abc/acct.tftpl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "Terramate does not call AWS for get_aws_account_id"},
+						},
+					},
+				},
+			},
+		},
+		{
 			// fileset joins the path and the pattern, so the pattern can
 			// select files below the path, or outside of it.
 			name: "module depends on the directory that the path and the pattern of fileset select",

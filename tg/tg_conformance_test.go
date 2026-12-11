@@ -559,6 +559,32 @@ terraform {
 			},
 		},
 		{
+			name: "template that reads a file",
+			layout: []string{
+				`f:units/app/tpl.tftpl:${name}-${trimspace(file("data.txt"))}`,
+				`f:units/app/data.txt:data`,
+				`f:units/app/terragrunt.hcl:terraform {
+  source = "https://some.etc/${templatefile("tpl.tftpl", { name = "prj" })}"
+}
+`,
+			},
+		},
+		{
+			// Before 1.2.4, a template cannot call templatefile.
+			name:  "templates that read files",
+			since: "1.2.4",
+			layout: []string{
+				`f:units/app/outer.tftpl:${trimspace(templatefile("inner.tftpl", { name = name }))}-${trimspace(file("outer.txt"))}`,
+				`f:units/app/inner.tftpl:${name}-${trimspace(file("inner.txt"))}`,
+				`f:units/app/inner.txt:inner`,
+				`f:units/app/outer.txt:outer`,
+				`f:units/app/terragrunt.hcl:terraform {
+  source = "https://some.etc/${templatefile("outer.tftpl", { name = "prj" })}"
+}
+`,
+			},
+		},
+		{
 			name: "values of functions",
 			layout: []string{
 				`f:env/app/terragrunt.hcl:feature "tier" {

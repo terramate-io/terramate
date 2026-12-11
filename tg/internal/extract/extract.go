@@ -505,6 +505,10 @@ func (s *scope) sweep() {
 			}
 		case rc.call.ExpandFinal:
 			s.sweepExpandedCall(rc.call)
+		case rendersTemplate(rc.call.Name):
+			// The template is rendered, so that the files that it reads
+			// are recorded too.
+			s.sweepRoot(rc.call, false)
 		case isReadingFunc(rc.call.Name):
 			s.sweepCall(rc)
 		default:

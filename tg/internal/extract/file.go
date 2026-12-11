@@ -199,7 +199,7 @@ func (c *readCollector) Enter(node hclsyntax.Node) hcl.Diagnostics {
 			c.tries = append(c.tries, node)
 			break
 		}
-		if !isTrackedFunc(node.Name) {
+		if !isTrackedFunc(node.Name) && !rendersTemplate(node.Name) {
 			break
 		}
 		read := readCall{
@@ -252,7 +252,12 @@ func tryArgs(call *hclsyntax.FunctionCallExpr, tries []*hclsyntax.FunctionCallEx
 // variable of the configuration. The collection of a for expression is not in
 // the scope of its variables.
 func usesScopedVariable(call *hclsyntax.FunctionCallExpr, fors []*hclsyntax.ForExpr) bool {
-	for i := 0; i < len(call.Args) && i < pathArgs(call.Name); i++ {
+	numArgs := pathArgs(call.Name)
+	if rendersTemplate(call.Name) {
+		// The variables of the template can give the paths that it reads.
+		numArgs = len(call.Args)
+	}
+	for i := 0; i < len(call.Args) && i < numArgs; i++ {
 		for _, traversal := range call.Args[i].Variables() {
 			root := traversal.RootName()
 			if _, ok := knownRoots[root]; !ok {
