@@ -389,11 +389,35 @@ terraform {
   source = "github.com/some/repo"
 }
 `
+	const runEnv = `TM_TEST_TG_DATA = "prod"`
+
+	// includeConfig includes the file of the directory include that the
+	// variable TM_TEST_TG_INCLUDE names, or the file named by def.
+	includeConfig := func(def string, rest string) string {
+		return `
+include "env" {
+  path = "${get_terragrunt_dir()}/../include/${get_env("TM_TEST_TG_INCLUDE", "` + def + `")}.hcl"
+}
+` + rest
+	}
+	const source = `
+terraform {
+  source = "github.com/some/repo"
+}
+`
+	const incompleteWarning = `Terragrunt file .* is an incomplete root module`
+
 	for _, tc := range []struct {
 		name    string
+		config  string
+		runEnv  string
 		change  string
 		command []string
 		want    []string
+
+		// warns tells if the module is reported as an incomplete root
+		// module.
+		warns bool
 	}{
 		{
 			name:   "file that run.env selects",
@@ -420,23 +444,98 @@ terraform {
 			change:  "settings/dev.txt",
 			command: []string{"terragrunt", "plan", "--feature", "env=qa"},
 		},
+		{
+			name: "file that a variable selects, whose name run.env selects",
+			config: `
+locals {
+  data = file("../data/${get_env(get_env("TM_TEST_TG_SELECTOR", "TM_TEST_TG_DEFAULT"), "dev")}.txt")
+}
+` + source,
+			runEnv: `TM_TEST_TG_SELECTOR = "TM_TEST_TG_DATA"
+        TM_TEST_TG_DATA = "prod"`,
+			change: "data/prod.txt",
+			want:   []string{"app"},
+		},
+		{
+			name: "module whose source only run.env sets",
+			config: `
+locals {
+  data = file("../data/prod.txt")
+}
+
+terraform {
+  source = get_env("TM_TEST_TG_SOURCE")
+}
+`,
+			runEnv: `TM_TEST_TG_SOURCE = "github.com/some/repo"`,
+			change: "data/prod.txt",
+			want:   []string{"app"},
+		},
+		{
+			name:   "module that only run.env makes a module",
+			config: includeConfig("none", ""),
+			runEnv: `TM_TEST_TG_INCLUDE = "module"`,
+			change: "include/module.hcl",
+			want:   []string{"app"},
+		},
+		{
+			name:   "module that run.env makes no module",
+			config: includeConfig("module", ""),
+			runEnv: `TM_TEST_TG_INCLUDE = "none"`,
+			change: "include/module.hcl",
+			warns:  true,
+		},
+		{
+			name:    "file that feature flags of the command select in an include that run.env selects",
+			config:  includeConfig("none", source),
+			runEnv:  `TM_TEST_TG_INCLUDE = "features"`,
+			change:  "settings/qa.txt",
+			command: []string{"terragrunt", "plan", "--feature=env=qa"},
+			want:    []string{"app"},
+		},
+		{
+			name:    "file that the default of a feature flag selects in an include that run.env selects, set by the command",
+			config:  includeConfig("none", source),
+			runEnv:  `TM_TEST_TG_INCLUDE = "features"`,
+			change:  "settings/dev.txt",
+			command: []string{"terragrunt", "plan", "--feature=env=qa"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			config := tc.config
+			if config == "" {
+				config = tgConfig
+			}
+			env := tc.runEnv
+			if env == "" {
+				env = runEnv
+			}
 			s := sandbox.New(t)
 			s.BuildTree([]string{
 				"s:app",
-				"f:app/terragrunt.hcl:" + tgConfig,
+				"f:app/terragrunt.hcl:" + config,
 				"f:data/dev.txt:dev",
 				"f:data/prod.txt:prod",
 				"f:settings/dev.txt:dev",
 				"f:settings/qa.txt:qa",
+				"f:include/none.hcl:locals {}\n",
+				"f:include/module.hcl:" + source,
+				`f:include/features.hcl:
+feature "env" {
+  default = "dev"
+}
+
+inputs = {
+  settings = file("../settings/${feature.env.value}.txt")
+}
+`,
 				`f:terramate.tm:terramate {
   config {
     run {
       env {
-        TM_TEST_TG_DATA = "prod"
+        ` + env + `
       }
     }
   }
@@ -446,7 +545,12 @@ terraform {
 			s.Git().CommitAll("init")
 			s.Git().Push("main")
 			s.Git().CheckoutNew("change")
-			s.RootEntry().CreateFile(tc.change, "changed")
+			// A changed configuration stays valid.
+			content := "changed"
+			if strings.HasSuffix(tc.change, ".hcl") {
+				content = source + "\n# changed\n"
+			}
+			s.RootEntry().CreateFile(tc.change, content)
 			s.Git().CommitAll("change")
 
 			cli := NewCLI(t, s.RootDir())
@@ -454,6 +558,9 @@ terraform {
 				want := RunExpected{}
 				if len(tc.want) > 0 {
 					want.Stdout = nljoin(tc.want...)
+				}
+				if tc.warns {
+					want.StderrRegex = incompleteWarning
 				}
 				AssertRunResult(t, cli.Run("list", "--changed"), want)
 				return

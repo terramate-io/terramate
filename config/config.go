@@ -128,11 +128,15 @@ type Tree struct {
 	// used for caching the loaded stack.
 	muStacks sync.Mutex
 
-	// The Terragrunt module in the environment that Terramate runs
-	// Terragrunt with, if it differs from terragruntModule.
-	tgEnvOnce   sync.Once
-	tgEnvModule *tg.Module
-	tgEnvErr    error
+	// tgWarned tells if the configuration was reported as an incomplete
+	// root module when it was loaded.
+	tgWarned bool
+
+	// The Terragrunt module that TerragruntModule returns: the one in the
+	// environment that Terramate runs Terragrunt with.
+	tgModuleOnce sync.Once
+	tgModule     *tg.Module
+	tgModuleErr  error
 }
 
 // DirElem represents a node which is represented by a directory.
@@ -228,8 +232,12 @@ func (root *Root) tgWorker() {
 			for file := range tgMod.FilesProcessed {
 				root.tgProcessedFiles[file] = struct{}{}
 			}
-		} else {
-			printer.Stderr.Warnf("Terragrunt file %q is an incomplete root module. If this is only meant to be included by actual root modules, consider renaming it and adjust the configuration accordingly (e.g. \"terragrunt-root.hcl\").", tgFile)
+		} else if !tree.IsStack() || !tree.setsRunEnv(nil) {
+			// The configuration of a stack can be a module in the
+			// environment of its terramate.config.run.env: the warning
+			// then waits until TerragruntModule loads it there.
+			warnIncompleteRootModule(tgFile)
+			tree.tgWarned = true
 		}
 		root.tgmu.Unlock()
 		close(tree.terragruntModuleLoadFinished)
@@ -514,78 +522,140 @@ func (tree *Tree) Stacks() List[*Tree] {
 	return stacks
 }
 
-// loadTerragruntModuleInEnv loads the Terragrunt module of the stack again,
-// in the environment that Terramate runs Terragrunt with, if the module looks
-// up an environment variable that differs there. The environment of a stack
-// is only evaluated if its terramate.config.run.env sets a variable that the
-// module looks up, or if the module uses feature flags that the command line
-// sets.
-func (tree *Tree) loadTerragruntModuleInEnv() {
-	mod := tree.terragruntModule
-	root := tree.Root()
-	if len(mod.Env) == 0 || !tree.IsStack() {
-		return
-	}
+// warnIncompleteRootModule warns that the Terragrunt configuration file
+// tgFile is not a module.
+func warnIncompleteRootModule(tgFile string) {
+	printer.Stderr.Warnf("Terragrunt file %q is an incomplete root module. If this is only meant to be included by actual root modules, consider renaming it and adjust the configuration accordingly (e.g. \"terragrunt-root.hcl\").", tgFile)
+}
 
-	lookups := map[string]struct{}{}
-	for _, name := range mod.Env {
-		lookups[name] = struct{}{}
-	}
-	_, usesFeatures := lookups[tgFeatureEnv]
-	features := usesFeatures && len(root.tgEnv.Features) > 0
-
-	setsLookup := false
-	for node := tree; node != nil && !setsLookup && root.tgEnv.Vars != nil; node = node.Parent {
+// setsRunEnv tells if terramate.config.run.env sets an environment variable
+// for the node, as an attribute of the node or of a parent. With names, only
+// the variables in names count.
+func (tree *Tree) setsRunEnv(names map[string]struct{}) bool {
+	for node := tree; node != nil; node = node.Parent {
 		if !node.Node.HasRunEnv() {
 			continue
 		}
 		for name := range node.Node.Terramate.Config.Run.Env.Attributes {
-			if _, ok := lookups[name]; ok {
-				setsLookup = true
-				break
+			if names == nil {
+				return true
+			}
+			if _, ok := names[name]; ok {
+				return true
 			}
 		}
 	}
-	if !features && !setsLookup {
-		return
+	return false
+}
+
+// resolveTerragruntModule sets the module that TerragruntModule returns.
+func (tree *Tree) resolveTerragruntModule() {
+	if mod := tree.terragruntModule; mod != nil {
+		tree.tgModule = mod
+	} else {
+		// The configuration failed to load, or it is not a module. An
+		// error is ignored if another module includes the file: it is a
+		// part of that module and not a module of its own.
+		tgFile := filepath.Join(tree.HostDir(), tree.TgRootFile)
+		root := tree.Root()
+		root.tgmu.Lock()
+		ferr, failed := root.tgTransientErrs[tgFile]
+		_, included := root.tgProcessedFiles[tgFile]
+		if failed && included {
+			delete(root.tgTransientErrs, tgFile)
+		}
+		root.tgmu.Unlock()
+		if failed && included {
+			return
+		}
+		tree.tgModuleErr = ferr
 	}
 
-	env := tg.Env{Vars: map[string]string{}}
-	differs := features
-	if features {
-		env.Features = root.tgEnv.Features
+	tree.loadTerragruntModuleInEnv()
+
+	if tree.tgModule == nil && tree.tgModuleErr == nil && !tree.tgWarned {
+		warnIncompleteRootModule(filepath.Join(tree.HostDir(), tree.TgRootFile))
 	}
-	if setsLookup {
+}
+
+// loadTerragruntModuleInEnv loads the Terragrunt configuration of the stack
+// again, in the environment that Terramate runs Terragrunt with, if it can
+// differ there:
+//
+//   - The module looks up an environment variable that the
+//     terramate.config.run.env of the stack sets to another value, or it
+//     looks up the feature flags and the command line sets them.
+//   - The configuration failed to load or is not a module, and run.env sets
+//     a variable for the stack or the command line sets feature flags. What
+//     the configuration looks up is not known then.
+//
+// The configuration is then loaded with all the variables of run.env and with
+// the feature flags of the command line, as the values that it looks up can
+// make it look up others. The environment of a stack is not evaluated if
+// run.env sets no variable that the module looks up and the module does not
+// use the feature flags of the command line.
+func (tree *Tree) loadTerragruntModuleInEnv() {
+	if !tree.IsStack() {
+		return
+	}
+	root := tree.Root()
+	features := root.tgEnv.Features
+	setsVars := root.tgEnv.Vars != nil && tree.setsRunEnv(nil)
+	mod := tree.terragruntModule
+
+	var lookups map[string]struct{}
+	differs := false
+	if mod == nil {
+		if !setsVars && len(features) == 0 {
+			return
+		}
+		differs = true
+	} else {
+		if len(mod.Env) == 0 {
+			return
+		}
+		lookups = make(map[string]struct{}, len(mod.Env))
+		for _, name := range mod.Env {
+			lookups[name] = struct{}{}
+		}
+		_, usesFeatures := lookups[tgFeatureEnv]
+		differs = usesFeatures && len(features) > 0
+		if !differs && (!setsVars || !tree.setsRunEnv(lookups)) {
+			return
+		}
+	}
+
+	env := tg.Env{Features: features}
+	if setsVars {
 		st, err := tree.Stack()
 		if err != nil {
-			tree.tgEnvErr = err
+			tree.tgModule, tree.tgModuleErr = nil, err
 			return
 		}
 		vars, err := root.tgEnv.Vars(st)
 		if err != nil {
-			tree.tgEnvErr = errors.E(err, "loading the environment of Terragrunt in stack %s", tree.Dir())
+			tree.tgModule = nil
+			tree.tgModuleErr = errors.E(err, "loading the environment of Terragrunt in stack %s", tree.Dir())
 			return
 		}
-		for name, val := range vars {
-			if _, ok := lookups[name]; !ok {
+		env.Vars = vars
+		for name := range lookups {
+			val, ok := vars[name]
+			if !ok {
 				continue
 			}
-			env.Vars[name] = val
 			if current, ok := os.LookupEnv(name); !ok || current != val {
 				differs = true
 			}
 		}
 	}
 	if !differs {
+		// The module looks up the same values in both environments.
 		return
 	}
 
 	envMod, _, err := tg.LoadModuleWithEnv(root.HostDir(), tree.Dir(), tree.TgRootFile, false, env)
-	if err != nil {
-		tree.tgEnvErr = err
-		return
-	}
-	tree.tgEnvModule = envMod
+	tree.tgModule, tree.tgModuleErr = envMod, err
 }
 
 // IsTerragruntModule tells if the node is a Terragrunt module.
@@ -593,41 +663,16 @@ func (tree *Tree) IsTerragruntModule() bool {
 	return tree.TgRootFile != ""
 }
 
-// TerragruntModule returns the Terragrunt module for this node.
+// TerragruntModule returns the Terragrunt module for this node, in the
+// environment that Terramate runs Terragrunt with in the stack of the node.
+// It returns nil and no error if the configuration is not a module.
 func (tree *Tree) TerragruntModule() (*tg.Module, error) {
 	if !tree.IsTerragruntModule() {
 		return nil, errors.E(errors.ErrInternal, "node is not a Terragrunt module")
 	}
 	<-tree.terragruntModuleLoadFinished
-	if tree.terragruntModule != nil {
-		tree.tgEnvOnce.Do(tree.loadTerragruntModuleInEnv)
-		if tree.tgEnvErr != nil {
-			return nil, tree.tgEnvErr
-		}
-		if tree.tgEnvModule != nil {
-			return tree.tgEnvModule, nil
-		}
-		return tree.terragruntModule, nil
-	}
-
-	// if mod is nil, then we have an error (possibly transient) and
-	// if this "terragrunt.hcl" file was processed by another Terragrunt module
-	// then we return "mod" as nil to indicate it is not a root module.
-	tgFile := filepath.Join(tree.HostDir(), tree.TgRootFile)
-	root := tree.Root()
-	root.tgmu.Lock()
-	defer root.tgmu.Unlock()
-
-	if ferr, ok := root.tgTransientErrs[tgFile]; ok {
-		if _, ok := root.tgProcessedFiles[tgFile]; !ok {
-			return nil, ferr
-		}
-
-		delete(root.tgTransientErrs, tgFile)
-	}
-
-	// not a root module.
-	return nil, nil
+	tree.tgModuleOnce.Do(tree.resolveTerragruntModule)
+	return tree.tgModule, tree.tgModuleErr
 }
 
 func (tree *Tree) visit(cond func(*Tree) bool) List[*Tree] {
