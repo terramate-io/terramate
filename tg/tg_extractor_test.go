@@ -2426,6 +2426,96 @@ inputs = {
 			},
 		},
 		{
+			name: "for expression that reads files in the collection of a nested for expression with a collection that is not known",
+			layout: []string{
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = [for dir in ["a"] : [for content in [for name in dependency.db.outputs.names : file("${dir}/${name}")] : content]]
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "for expression that reads files in the collection of a for expression with a collection that is not known",
+			layout: []string{
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = [for content in [for name in dependency.db.outputs.names : file(name)] : content]
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "for expression that reads files in the condition of a nested for expression with a collection that is not known",
+			layout: []string{
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = [for dir in ["a"] : [for f in ["x"] : f if try([for name in dependency.db.outputs.names : file("${dir}/${name}")], true) != null]]
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "template that reads files in the collection of a nested loop with a collection that is not known",
+			layout: []string{
+				`f:docs.tftpl:%{ for d in ["a"] }%{ for c in [for n in names : file("${d}/${n}")] }${c}%{ endfor }%{ endfor }`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", { names = dependency.db.outputs.names })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/docs.tftpl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
 			name: "module reading a file whose path is an expanded list",
 			layout: []string{
 				`f:doc.txt:doc`,
