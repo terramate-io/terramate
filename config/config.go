@@ -77,6 +77,10 @@ type Root struct {
 
 	// tgEnv is the environment that Terramate runs Terragrunt with.
 	tgEnv TerragruntEnv
+
+	// goos is the operating system that the names of environment variables
+	// are compared as.
+	goos string
 }
 
 // TerragruntEnv is the environment that Terramate runs Terragrunt with in a
@@ -210,6 +214,7 @@ func NewRoot(tree *Tree, hclOpts ...hcl.Option) *Root {
 		hclOpts:      hclOpts,
 		maxTgWorkers: runtime.NumCPU(),
 		tgTaskChan:   make(chan *Tree, runtime.NumCPU()*3),
+		goos:         runtime.GOOS,
 	}
 	tree.root = r
 	r.tree = tree
@@ -537,10 +542,31 @@ func warnIncompleteRootModule(tgFile string) {
 	printer.Stderr.Warnf("Terragrunt file %q is an incomplete root module. If this is only meant to be included by actual root modules, consider renaming it and adjust the configuration accordingly (e.g. \"terragrunt-root.hcl\").", tgFile)
 }
 
+// envNameKey returns the key that the name of an environment variable is
+// compared by on the operating system goos. Names are case-insensitive on
+// Windows.
+func envNameKey(goos, name string) string {
+	if goos == "windows" {
+		return strings.ToUpper(name)
+	}
+	return name
+}
+
+// envNameKeys returns the keys of the names of environment variables, as
+// envNameKey gives them.
+func envNameKeys(goos string, names []string) map[string]struct{} {
+	keys := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		keys[envNameKey(goos, name)] = struct{}{}
+	}
+	return keys
+}
+
 // setsRunEnv tells if terramate.config.run.env sets an environment variable
 // for the node, as an attribute of the node or of a parent. With names, only
-// the variables in names count.
+// the variables whose keys, as envNameKey gives them, are in names count.
 func (tree *Tree) setsRunEnv(names map[string]struct{}) bool {
+	goos := tree.Root().goos
 	for node := tree; node != nil; node = node.Parent {
 		if !node.Node.HasRunEnv() {
 			continue
@@ -549,9 +575,25 @@ func (tree *Tree) setsRunEnv(names map[string]struct{}) bool {
 			if names == nil {
 				return true
 			}
-			if _, ok := names[name]; ok {
+			if _, ok := names[envNameKey(goos, name)]; ok {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// runEnvDiffers tells if a variable of vars has another value than in the
+// environment of Terramate, that lookupEnv returns. Only the variables whose
+// keys, as envNameKey gives them, are in lookups count, or all of them with
+// all.
+func runEnvDiffers(goos string, vars map[string]string, lookups map[string]struct{}, all bool, lookupEnv func(string) (string, bool)) bool {
+	for name, val := range vars {
+		if _, lookedUp := lookups[envNameKey(goos, name)]; !lookedUp && !all {
+			continue
+		}
+		if current, ok := lookupEnv(name); !ok || current != val {
+			return true
 		}
 	}
 	return false
@@ -669,11 +711,8 @@ func (tree *Tree) loadTerragruntModuleInEnv() {
 		if len(mod.Env) == 0 && !mod.RunsCommands {
 			return
 		}
-		lookups = make(map[string]struct{}, len(mod.Env))
-		for _, name := range mod.Env {
-			lookups[name] = struct{}{}
-		}
-		if _, usesFeatures := lookups[tgFeatureEnv]; usesFeatures {
+		lookups = envNameKeys(root.goos, mod.Env)
+		if _, usesFeatures := lookups[envNameKey(root.goos, tgFeatureEnv)]; usesFeatures {
 			if err := loadFeatures(); err != nil {
 				fail(err)
 				return
@@ -701,14 +740,8 @@ func (tree *Tree) loadTerragruntModuleInEnv() {
 			return
 		}
 		env.Vars = vars
-		for name, val := range vars {
-			_, lookedUp := lookups[name]
-			if !lookedUp && !(mod != nil && mod.RunsCommands) {
-				continue
-			}
-			if current, ok := os.LookupEnv(name); !ok || current != val {
-				differs = true
-			}
+		if runEnvDiffers(root.goos, vars, lookups, mod != nil && mod.RunsCommands, os.LookupEnv) {
+			differs = true
 		}
 	}
 	if !differs {
