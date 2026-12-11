@@ -145,6 +145,9 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	if !isModule {
 		return &Facts{}, nil
 	}
+	if err := child.checkNullConfigPaths(); err != nil {
+		return nil, err
+	}
 	facts := &Facts{IsModule: true, Source: source}
 
 	// A dependency that cannot be determined only leaves the dependencies

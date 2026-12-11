@@ -834,6 +834,117 @@ terraform {
 			fails: true,
 		},
 		{
+			name: "configuration read whose deep merge sets a dependency config_path to null",
+			layout: []string{
+				`f:root.hcl:dependency "db" {
+  config_path = "../db"
+}
+`,
+				`f:cfg/app.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "db" {
+  config_path = null
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  app = read_terragrunt_config("../cfg/app.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.app.dependency.db.config_path}"
+}
+`,
+			},
+			fails: true,
+		},
+		{
+			// The block that sets config_path to null must disable itself.
+			name: "dependency that sets config_path to null in a deep merge with an include that disables it",
+			layout: []string{
+				`f:root.hcl:dependency "db" {
+  config_path = "../db"
+  enabled     = false
+}
+`,
+				`f:app/terragrunt.hcl:` + prjSource + `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "db" {
+  config_path = null
+}
+`,
+			},
+			fails: true,
+		},
+		{
+			name: "configuration read with a disabled dependency whose config_path is null",
+			layout: []string{
+				`f:cfg/app.hcl:dependency "db" {
+  config_path = null
+  enabled     = false
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  app = read_terragrunt_config("../cfg/app.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.app.dependency.db.enabled}"
+}
+`,
+			},
+		},
+		{
+			// Before 1.2.4, Terragrunt fails to deep merge a config_path
+			// that is null. Since then, the block that sets it to null
+			// can disable itself, and the deep merge keeps the path of
+			// the include.
+			name:  "disabled dependency that sets config_path to null in a deep merge",
+			since: "1.2.4",
+			layout: []string{
+				`f:root.hcl:dependency "db" {
+  config_path = "../db"
+}
+`,
+				`f:cfg/app.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "db" {
+  config_path = null
+  enabled     = false
+}
+`,
+				`f:app/terragrunt.hcl:` + prjSource + `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "db" {
+  config_path = null
+  enabled     = false
+}
+`,
+				`f:reader/terragrunt.hcl:locals {
+  app = read_terragrunt_config("../cfg/app.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.app.dependency.db.config_path}"
+}
+`,
+				`f:db/terragrunt.hcl:` + prjSource,
+			},
+		},
+		{
 			// Terragrunt stops at the first argument of try that does not
 			// fail. own has the file that the first argument reads, fallback
 			// has not.

@@ -99,6 +99,11 @@ func (read *readConfig) value() (cty.Value, []string, error) {
 		return cty.DynamicVal, []string{read.path + " reads itself"}, nil
 	}
 	read.evaluating = true
+	if err := read.scope.checkNullConfigPaths(); err != nil {
+		read.evaluating = false
+		read.err = err
+		return cty.DynamicVal, nil, err
+	}
 	read.val, read.reasons = read.scope.readValue()
 	read.evaluating = false
 	read.evaluated = true
