@@ -173,18 +173,40 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	if r == nil {
 		return facts, err
 	}
+	runs := []*run{r}
 	envFeaturesIgnored := r.envFeaturesIgnored
 	if r.autoincluded {
 		older, olderRun, olderErr := x.load(cfgfile, env, loadOptions{ignoreAutoinclude: true})
+		runs = append(runs, olderRun)
 		envFeaturesIgnored = envFeaturesIgnored || (olderRun != nil && olderRun.envFeaturesIgnored)
 		facts, err = combineFacts(cfgfile, autoincludeSplit, facts, err, older, olderErr)
 	}
-	if !envFeaturesIgnored {
-		return facts, err
+	if envFeaturesIgnored {
+		// Terragrunt 0.82.0 ignores the autoinclude files too.
+		merged, mergedRun, mergedErr := x.load(cfgfile, env, loadOptions{mergeEnvFeatures: true, ignoreAutoinclude: true})
+		runs = append(runs, mergedRun)
+		facts, err = combineFacts(cfgfile, featureSplit, facts, err, merged, mergedErr)
 	}
-	// Terragrunt 0.82.0 ignores the autoinclude files too.
-	merged, _, mergedErr := x.load(cfgfile, env, loadOptions{mergeEnvFeatures: true, ignoreAutoinclude: true})
-	return combineFacts(cfgfile, featureSplit, facts, err, merged, mergedErr)
+	return withLookups(facts, runs), err
+}
+
+// withLookups returns the facts of a module with the environment variables
+// that any of the runs looked up, and with the commands that any of them
+// ran. A version that fails on the configuration, or for which it is no
+// module, can load it in another environment, with other facts.
+func withLookups(facts *Facts, runs []*run) *Facts {
+	if facts == nil || !facts.IsModule || len(runs) < 2 {
+		return facts
+	}
+	combined := *facts
+	for _, r := range runs {
+		if r == nil {
+			continue
+		}
+		combined.Env = unionPaths(combined.Env, sortedKeys(r.envLookups))
+		combined.RunsCommands = combined.RunsCommands || r.runsCommands
+	}
+	return &combined
 }
 
 // loadOptions tell how a configuration is loaded, as which Terragrunt

@@ -3644,6 +3644,92 @@ terraform {
 	assert.EqualStrings(t, "/qa.txt", strings.Join(mod.DependsOn.Strings(), ","))
 }
 
+// The Terragrunt versions that fail on a configuration look up environment
+// variables and run commands too. In another environment they can load it,
+// with other facts, so the module keeps what they look up and run.
+func TestExtractorKeepsTheLookupsOfVersionsThatFail(t *testing.T) {
+	t.Parallel()
+
+	exe, err := os.Executable()
+	assert.NoError(t, err)
+
+	for _, tc := range []struct {
+		name         string
+		layout       []string
+		env          tg.Env
+		wantSource   string
+		wantEnv      string
+		wantCommands bool
+	}{
+		{
+			name: "autoinclude file that fails on a file named by a variable",
+			layout: []string{
+				`f:app/terragrunt.hcl:` + prjSource,
+				`f:app/terragrunt.autoinclude.hcl:terraform {
+  source = file(get_env("TM_TEST_TG_MODULE_FILE", "missing.txt"))
+}
+`,
+			},
+			wantSource: "https://some.etc/prj",
+			wantEnv:    "TM_TEST_TG_MODULE_FILE",
+		},
+		{
+			name: "autoinclude file that fails on a file named by a command",
+			layout: []string{
+				`f:app/terragrunt.hcl:` + prjSource,
+				fmt.Sprintf(`f:app/terragrunt.autoinclude.hcl:terraform {
+  source = file(run_cmd("--terragrunt-quiet", %q, %q, "TM_TEST_TG_CMD_FILE"))
+}
+`, filepath.ToSlash(exe), envSpyCommand),
+			},
+			env:          tg.Env{Vars: map[string]string{"TM_TEST_TG_CMD_FILE": "missing.txt"}},
+			wantSource:   "https://some.etc/prj",
+			wantCommands: true,
+		},
+		{
+			// Terragrunt 0.82.0 merges the feature flags of the environment
+			// into the ones of the command line, so it looks up another
+			// variable.
+			name: "feature flags of the environment that fail on a file named by a variable",
+			layout: []string{
+				`f:app/dev.txt:https://some.etc/dev`,
+				`f:app/terragrunt.hcl:feature "env" {
+  default = "dev"
+}
+
+terraform {
+  source = file(get_env("TM_TEST_TG_FILE_${upper(feature.env.value)}", "${feature.env.value}.txt"))
+}
+`,
+			},
+			env: tg.Env{
+				Vars:     map[string]string{"TG_FEATURE": "env=bad"},
+				Features: []string{"other=1"},
+			},
+			wantSource: "https://some.etc/dev",
+			wantEnv:    "TM_TEST_TG_FILE_BAD",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree(tc.layout)
+
+			mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"),
+				"terragrunt.hcl", false, tc.env)
+			assert.NoError(t, err)
+			assert.IsTrue(t, isModule)
+			assert.EqualStrings(t, tc.wantSource, mod.Source)
+			if tc.wantEnv != "" {
+				assert.IsTrue(t, slices.Contains(mod.Env, tc.wantEnv),
+					"%s is not in the environment of the module: %v", tc.wantEnv, mod.Env)
+			}
+			assert.IsTrue(t, mod.RunsCommands == tc.wantCommands,
+				"the module runs commands: %t, want %t", mod.RunsCommands, tc.wantCommands)
+		})
+	}
+}
+
 // get_terragrunt_source_cli_flag returns the value of the --source flag,
 // which TG_SOURCE and the deprecated TERRAGRUNT_SOURCE set, in all verified
 // versions. An empty variable is not set, and TG_SOURCE wins.
