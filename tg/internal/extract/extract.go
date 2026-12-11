@@ -152,41 +152,66 @@ func (x *Extractor) Load(cfgfile string) (*Facts, error) {
 // LoadWithEnv reads the configuration file at the absolute path cfgfile, in
 // the environment that env changes.
 //
+// Terragrunt 1.1.0 and later merge autoinclude files, which older versions
+// ignore. If the configuration has one, it is evaluated both ways.
+//
 // If the command line sets feature flags, Terragrunt 0.88.0 and later ignore
 // the ones of the environment, and Terragrunt 0.82.0 merges them. If the
 // configuration evaluates feature flags and the environment sets some, the
-// configuration is evaluated both ways, and the facts are what either
-// version needs: see combineFacts.
+// configuration is evaluated as Terragrunt 0.82.0 does too.
+//
+// The facts are then what either version needs: see combineFacts.
 func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	cfgfile = filepath.Clean(cfgfile)
-	facts, r, err := x.load(cfgfile, env, false)
-	if r == nil || !r.envFeaturesIgnored {
+	facts, r, err := x.load(cfgfile, env, loadOptions{})
+	if r == nil {
 		return facts, err
 	}
-	merged, _, mergedErr := x.load(cfgfile, env, true)
-	return combineFacts(cfgfile, facts, err, merged, mergedErr)
+	envFeaturesIgnored := r.envFeaturesIgnored
+	if r.autoincluded {
+		older, olderRun, olderErr := x.load(cfgfile, env, loadOptions{ignoreAutoinclude: true})
+		envFeaturesIgnored = envFeaturesIgnored || (olderRun != nil && olderRun.envFeaturesIgnored)
+		facts, err = combineFacts(cfgfile, autoincludeSplit, facts, err, older, olderErr)
+	}
+	if !envFeaturesIgnored {
+		return facts, err
+	}
+	// Terragrunt 0.82.0 ignores the autoinclude files too.
+	merged, _, mergedErr := x.load(cfgfile, env, loadOptions{mergeEnvFeatures: true, ignoreAutoinclude: true})
+	return combineFacts(cfgfile, featureSplit, facts, err, merged, mergedErr)
 }
 
-// load reads the configuration file at cfgfile. With mergeEnvFeatures, the
-// feature flags of the command line are merged into the ones of the
-// environment, as Terragrunt 0.82.0 does. The run is nil if the file cannot
-// be parsed.
-func (x *Extractor) load(cfgfile string, env Env, mergeEnvFeatures bool) (*Facts, *run, error) {
+// loadOptions tell how a configuration is loaded, as which Terragrunt
+// versions load it.
+type loadOptions struct {
+	// mergeEnvFeatures merges the feature flags of the command line into
+	// the ones of the environment, as Terragrunt 0.82.0 does.
+	mergeEnvFeatures bool
+
+	// ignoreAutoinclude ignores the autoinclude files, as Terragrunt
+	// before 1.1.0 does.
+	ignoreAutoinclude bool
+}
+
+// load reads the configuration file at cfgfile, as opts tell. The run is
+// nil if the file cannot be parsed.
+func (x *Extractor) load(cfgfile string, env Env, opts loadOptions) (*Facts, *run, error) {
 	f, err := x.parse(cfgfile)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	r := &run{
-		mergeEnvFeatures: mergeEnvFeatures,
-		x:                x,
-		original:         cfgfile,
-		reads:            map[string]struct{}{},
-		absent:           map[string]struct{}{},
-		readConfigs:      map[string]*readConfig{},
-		env:              env,
-		envLookups:       map[string]struct{}{},
-		cmdResults:       map[string]cmdResult{},
+		mergeEnvFeatures:  opts.mergeEnvFeatures,
+		ignoreAutoinclude: opts.ignoreAutoinclude,
+		x:                 x,
+		original:          cfgfile,
+		reads:             map[string]struct{}{},
+		absent:            map[string]struct{}{},
+		readConfigs:       map[string]*readConfig{},
+		env:               env,
+		envLookups:        map[string]struct{}{},
+		cmdResults:        map[string]cmdResult{},
 	}
 	child := r.newScope(f, cfgfile)
 	if err := child.loadIncludes(); err != nil {
@@ -336,6 +361,14 @@ type run struct {
 	// flags, the command line sets some, and the environment sets some
 	// too, which only Terragrunt 0.82.0 takes.
 	envFeaturesIgnored bool
+
+	// ignoreAutoinclude tells to ignore the autoinclude files, as
+	// Terragrunt before 1.1.0 does.
+	ignoreAutoinclude bool
+
+	// autoincluded is set if an autoinclude file is merged into a
+	// configuration of the run.
+	autoincluded bool
 }
 
 // cmdResult is the result of a command that run_cmd ran.

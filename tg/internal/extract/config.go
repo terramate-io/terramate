@@ -135,11 +135,11 @@ func (s *scope) readValue() (cty.Value, []string) {
 		}
 		included, includedReasons := inc.scope.bodyValues(inc.scope.file.body, true)
 		reasons = append(reasons, includedReasons...)
-		included, includedReasons = inc.scope.withAutoincludeValues(included)
+		included, includedReasons = inc.scope.withAutoincludeValues(included, nil)
 		reasons = append(reasons, includedReasons...)
 		vals = mergeValues(included, vals, inc.strategy == strategyDeep)
 	}
-	vals, autoReasons := s.withAutoincludeValues(vals)
+	vals, autoReasons := s.withAutoincludeValues(vals, nil)
 	reasons = append(reasons, autoReasons...)
 	return cty.ObjectVal(vals), unique(reasons)
 }
@@ -173,7 +173,7 @@ func mergeValue(base, override cty.Value, levels int, deep, nullElems bool) cty.
 			vals = map[string]cty.Value{}
 		}
 		for key, val := range override.AsValueMap() {
-			if existing, ok := vals[key]; ok && !(nullElems && isNull(val)) {
+			if existing, ok := vals[key]; ok && (!nullElems || !isNull(val)) {
 				val = mergeValue(existing, val, levels-1, deep, nullElems)
 			}
 			vals[key] = val

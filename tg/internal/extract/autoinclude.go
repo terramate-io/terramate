@@ -21,15 +21,17 @@ import (
 // the shallow merge strategy, so it overrides the configuration. Its locals
 // are its own. The files that its includes include are not merged into it.
 //
-// Older versions ignore the file. Merging it anyway only adds files that the
-// module reads and dependencies, which can only make Terramate report a
-// change that these versions do not see.
+// Older versions ignore the file. A configuration that has one is evaluated
+// both ways, so that a change that changes it in either version changes it.
 const autoincludeFileName = "terragrunt.autoinclude.hcl"
 
 // loadAutoinclude loads the autoinclude file of the directory of the file of
 // the scope. If there is none, it is recorded as absent: adding it changes
-// the configuration.
+// the configuration. A run that ignores the autoinclude files loads none.
 func (s *scope) loadAutoinclude() error {
+	if s.run.ignoreAutoinclude {
+		return nil
+	}
 	path := filepath.Join(filepath.Dir(s.file.path), autoincludeFileName)
 	if path == s.file.path {
 		// read_terragrunt_config reads the autoinclude file itself.
@@ -39,6 +41,8 @@ func (s *scope) loadAutoinclude() error {
 		s.run.absent[path] = struct{}{}
 		return nil
 	}
+	// Older versions ignore the file, also when it is not valid.
+	s.run.autoincluded = true
 	f, err := s.run.x.parse(path)
 	if err != nil {
 		return errors.E(err, "reading the autoinclude configuration %s", path)
@@ -61,8 +65,10 @@ func (cfg *config) mergeAutoinclude(s *scope) {
 }
 
 // withAutoincludeValues merges the values of the autoinclude of the scope
-// into vals, which are the values of the configuration of the scope.
-func (s *scope) withAutoincludeValues(vals map[string]cty.Value) (map[string]cty.Value, []string) {
+// into vals, which are the values of the configuration of the scope. If
+// parts is not nil, only the attributes and blocks that it refers to are
+// merged.
+func (s *scope) withAutoincludeValues(vals map[string]cty.Value, parts *configParts) (map[string]cty.Value, []string) {
 	if s.autoinclude == nil {
 		return vals, nil
 	}
@@ -70,7 +76,26 @@ func (s *scope) withAutoincludeValues(vals map[string]cty.Value) (map[string]cty
 	auto := val.AsValueMap()
 	// The locals of the autoinclude are its own.
 	delete(auto, "locals")
+	if parts != nil && !parts.all {
+		for name := range auto {
+			if _, ok := parts.names[name]; !ok {
+				delete(auto, name)
+			}
+		}
+	}
 	return mergeValues(vals, auto, false), reasons
+}
+
+// exposedValue returns the configuration of the file of the scope as an
+// include exposes it, with only the given parts. The autoinclude of the
+// file is merged into it, as Terragrunt 1.1.0 and later do.
+func (s *scope) exposedValue(parts *configParts) (cty.Value, []string) {
+	val, reasons := s.partialConfigValue(parts)
+	if s.autoinclude == nil || !val.IsKnown() {
+		return val, reasons
+	}
+	vals, autoReasons := s.withAutoincludeValues(val.AsValueMap(), parts)
+	return cty.ObjectVal(vals), unique(append(reasons, autoReasons...))
 }
 
 // mergeValues merges the values override of the attributes and blocks of a

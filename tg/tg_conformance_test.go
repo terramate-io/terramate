@@ -1109,6 +1109,52 @@ locals {
 			reads: []string{"/app/fallback.txt"},
 		},
 		{
+			// The feature flags of an autoinclude file are not the ones of
+			// the unit, and the relative path of an include of the
+			// autoinclude file of an included file is relative to the unit.
+			name:  "autoinclude files with feature flags and includes",
+			since: "1.2.4",
+			layout: []string{
+				`f:feat/terragrunt.hcl:terraform {
+  source = "https://some.etc/${try(feature.tier.value, "none")}"
+}
+`,
+				`f:feat/terragrunt.autoinclude.hcl:feature "tier" {
+  default = "auto"
+}
+`,
+				`f:inc/root.hcl:` + prjSource,
+				`f:inc/terragrunt.autoinclude.hcl:include "common" {
+  path = "common.hcl"
+}
+`,
+				`f:inc/common.hcl:terraform {
+  source = "https://some.etc/inc"
+}
+`,
+				`f:web/common.hcl:terraform {
+  source = "https://some.etc/web"
+}
+`,
+				`f:web/terragrunt.hcl:include "root" {
+  path = "../inc/root.hcl"
+}
+`,
+			},
+		},
+		{
+			// Terragrunt before 1.1.0 ignores the autoinclude file, so the
+			// extractor loads the unit, as these versions do.
+			name:    "autoinclude file that is not valid",
+			failsIn: []string{"1.2.4"},
+			layout: []string{
+				`f:app/terragrunt.hcl:` + prjSource,
+				`f:app/terragrunt.autoinclude.hcl:locals {
+  x =
+`,
+			},
+		},
+		{
 			// Since 1.1.0, Terragrunt merges the autoinclude file of the
 			// directory of a configuration into it: of a unit, of a file
 			// that a unit includes, and of a configuration that is read.
@@ -1169,10 +1215,23 @@ locals {
 locals {
   data = file("data.txt")
 }
+
+inputs = {
+  tier = "auto"
+}
 `,
 				`f:inc/data.txt:data`,
 				`f:web/terragrunt.hcl:include "root" {
   path = "../inc/root.hcl"
+}
+`,
+				`f:exposed/terragrunt.hcl:include {
+  path   = "../inc/root.hcl"
+  expose = true
+}
+
+terraform {
+  source = "https://some.etc/${include.inputs.tier}"
 }
 `,
 				`f:shared/common.hcl:inputs = {

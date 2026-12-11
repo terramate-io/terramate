@@ -10,29 +10,53 @@ import (
 	"github.com/terramate-io/hcl/v2"
 )
 
-// reasonVersionsDisagree is why the reads of a configuration cannot be
-// determined when Terragrunt versions take its feature flags differently.
-const reasonVersionsDisagree = "Terragrunt versions disagree on this configuration: " +
-	"Terragrunt 0.82.0 merges the feature flags of --feature into the ones of " +
-	"TG_FEATURE and TERRAGRUNT_FEATURE, later versions take only the ones of --feature"
+// versionSplit tells how Terragrunt versions split on a configuration:
+// the later versions evaluate it one way, the older versions another way.
+type versionSplit struct {
+	// reason tells why the versions disagree.
+	reason string
 
-// combineFacts combines the facts of a configuration as Terragrunt 0.88.0
-// and later take its feature flags, with the facts merged, as Terragrunt
-// 0.82.0 takes them. The result is on the safe side for change
-// detection: a change that changes the module in either version changes it.
-// A configuration that either version loads is loaded.
+	// later and older name the versions of each side.
+	later, older string
+}
+
+// featureSplit is the split of Terragrunt versions on the feature flags of
+// the environment and of the command line.
+var featureSplit = versionSplit{
+	reason: "Terragrunt versions disagree on this configuration: " +
+		"Terragrunt 0.82.0 merges the feature flags of --feature into the ones of " +
+		"TG_FEATURE and TERRAGRUNT_FEATURE, later versions take only the ones of --feature",
+	later: "Terragrunt 0.88.0 and later",
+	older: "Terragrunt 0.82.0",
+}
+
+// autoincludeSplit is the split of Terragrunt versions on the autoinclude
+// files.
+var autoincludeSplit = versionSplit{
+	reason: "Terragrunt versions disagree on this configuration: " +
+		"Terragrunt 1.1.0 and later merge the autoinclude file " + autoincludeFileName +
+		", older versions ignore it",
+	later: "Terragrunt 1.1.0 and later",
+	older: "Terragrunt before 1.1.0",
+}
+
+// combineFacts combines the facts of a configuration as the later versions
+// of the split take it, with the facts older as the older versions take it.
+// The result is on the safe side for change detection: a change that
+// changes the module in either version changes it. A configuration that
+// either version loads is loaded.
 //
 // The files that either reads, the files that either looks for, and the
-// dependencies of either are taken. The dependencies that only 0.82.0 has
-// do not order the module. What cannot be taken from both, like a different
-// source, is a read that cannot be determined, so that any change changes
-// the module. If one fails and the other does not, the facts of the other
-// are taken, with such a read. If both fail, the error of the later
-// versions is returned.
-func combineFacts(cfgfile string, facts *Facts, err error, merged *Facts, mergedErr error) (*Facts, error) {
+// dependencies of either are taken. The dependencies that only the older
+// versions have do not order the module. What cannot be taken from both,
+// like a different source, is a read that cannot be determined, so that any
+// change changes the module. If one fails and the other does not, the facts
+// of the other are taken, with such a read. If both fail, the error of the
+// later versions is returned.
+func combineFacts(cfgfile string, split versionSplit, facts *Facts, err error, older *Facts, olderErr error) (*Facts, error) {
 	disagree := Undetermined{
 		Range:  hcl.Range{Filename: cfgfile, Start: hcl.InitialPos, End: hcl.InitialPos},
-		Reason: reasonVersionsDisagree,
+		Reason: split.reason,
 	}
 	// disagreeing returns the facts of one version, with a read that
 	// tells what the other version does instead.
@@ -40,34 +64,34 @@ func combineFacts(cfgfile string, facts *Facts, err error, merged *Facts, merged
 		combined := *facts
 		combined.Undetermined = slices.Concat(facts.Undetermined, []Undetermined{{
 			Range:  disagree.Range,
-			Reason: reasonVersionsDisagree + "; " + other,
+			Reason: split.reason + "; " + other,
 		}})
 		return &combined
 	}
 	switch {
-	case err != nil && mergedErr != nil:
+	case err != nil && olderErr != nil:
 		return nil, err
 	case err != nil:
-		if !merged.IsModule {
-			// The configuration is no module for 0.82.0, which loads it,
-			// and later versions fail on it.
-			return merged, nil
+		if !older.IsModule {
+			// The configuration is no module for the older versions,
+			// which load it, and the later versions fail on it.
+			return older, nil
 		}
-		return disagreeing(merged, "Terragrunt 0.88.0 and later fail: "+err.Error()), nil
-	case mergedErr != nil:
+		return disagreeing(older, split.later+" fail: "+err.Error()), nil
+	case olderErr != nil:
 		if !facts.IsModule {
 			return facts, nil
 		}
-		return disagreeing(facts, "Terragrunt 0.82.0 fails: "+mergedErr.Error()), nil
+		return disagreeing(facts, split.older+" fails: "+olderErr.Error()), nil
 	}
 
 	switch {
-	case !facts.IsModule && !merged.IsModule:
+	case !facts.IsModule && !older.IsModule:
 		return facts, nil
 	case !facts.IsModule:
-		return disagreeing(merged, "for Terragrunt 0.88.0 and later, the configuration is no module"), nil
-	case !merged.IsModule:
-		return disagreeing(facts, "for Terragrunt 0.82.0, the configuration is no module"), nil
+		return disagreeing(older, "for "+split.later+", the configuration is no module"), nil
+	case !older.IsModule:
+		return disagreeing(facts, "for "+split.older+", the configuration is no module"), nil
 	}
 
 	combined := &Facts{
@@ -76,54 +100,56 @@ func combineFacts(cfgfile string, facts *Facts, err error, merged *Facts, merged
 		Dependencies:                facts.Dependencies,
 		DependenciesPaths:           facts.DependenciesPaths,
 		Includes:                    slices.Clone(facts.Includes),
-		Reads:                       unionPaths(facts.Reads, merged.Reads),
+		Reads:                       unionPaths(facts.Reads, older.Reads),
 		Undetermined:                slices.Clone(facts.Undetermined),
 		UnresolvedDependencies:      facts.UnresolvedDependencies,
 		UnresolvedDependenciesPaths: facts.UnresolvedDependenciesPaths,
-		Env:                         unionPaths(facts.Env, merged.Env),
-		RunsCommands:                facts.RunsCommands || merged.RunsCommands,
+		Env:                         unionPaths(facts.Env, older.Env),
+		RunsCommands:                facts.RunsCommands || older.RunsCommands,
 		Warnings:                    facts.Warnings,
+		OtherDependencies:           slices.Clone(facts.OtherDependencies),
 	}
 	addUndetermined := func(u Undetermined) {
 		if !slices.Contains(combined.Undetermined, u) {
 			combined.Undetermined = append(combined.Undetermined, u)
 		}
 	}
-	for _, u := range merged.Undetermined {
+	for _, u := range older.Undetermined {
 		addUndetermined(u)
 	}
-	if merged.Source != facts.Source {
+	if older.Source != facts.Source {
 		addUndetermined(disagree)
 	}
 
-	// The dependencies that only 0.82.0 has are change triggers. One that
-	// it cannot determine leaves the triggers incomplete, so any change
-	// changes the module. Its dependencies paths only order the module.
-	for _, dir := range merged.Dependencies {
+	// The dependencies that only the older versions have are change
+	// triggers. One that they cannot determine leaves the triggers
+	// incomplete, so any change changes the module. Their dependencies
+	// paths only order the module.
+	for _, dir := range slices.Concat(older.Dependencies, older.OtherDependencies) {
 		if !slices.Contains(facts.Dependencies, dir) && !slices.Contains(combined.OtherDependencies, dir) {
 			combined.OtherDependencies = append(combined.OtherDependencies, dir)
 		}
 	}
 	sort.Strings(combined.OtherDependencies)
-	for _, u := range merged.UnresolvedDependencies {
+	for _, u := range older.UnresolvedDependencies {
 		if !slices.Contains(facts.UnresolvedDependencies, u) {
 			addUndetermined(u)
 		}
 	}
-	// The includes do not depend on feature flags, as Terragrunt evaluates
-	// them first. They are combined all the same, in their order.
-	for _, inc := range merged.Includes {
+	// The included files of either are taken, in their order. Only the
+	// later versions merge autoinclude files.
+	for _, inc := range older.Includes {
 		if !slices.Contains(combined.Includes, inc) {
 			combined.Includes = append(combined.Includes, inc)
 		}
 	}
-	for _, w := range merged.Warnings {
+	for _, w := range older.Warnings {
 		if !slices.Contains(combined.Warnings, w) {
 			combined.Warnings = append(combined.Warnings, w)
 		}
 	}
 
-	absent := unionPaths(facts.Absent, merged.Absent)
+	absent := unionPaths(facts.Absent, older.Absent)
 	for _, path := range absent {
 		if _, found := slices.BinarySearch(combined.Reads, path); !found {
 			combined.Absent = append(combined.Absent, path)
