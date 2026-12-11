@@ -59,8 +59,10 @@ type (
 
 		// UnresolvedDependencies are the places where a dependency of the
 		// module cannot be determined, so After, and DependencyBlocks if
-		// one is a dependency block, are incomplete. Change detection does
-		// not need them; ordering the modules does.
+		// one is a dependency block, are incomplete. A dependency block
+		// that only some Terragrunt versions have leaves the dependency
+		// blocks of these versions incomplete instead. Change detection
+		// does not need them; ordering the modules does.
 		UnresolvedDependencies []UnresolvedDependency `json:"unresolved_dependencies,omitempty"`
 
 		// Env are the environment variables that the configuration of the

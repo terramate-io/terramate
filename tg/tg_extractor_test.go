@@ -5486,3 +5486,42 @@ dependency "db" {
 	assert.IsTrue(t, strings.HasPrefix(reason, reasonAutoincludeDisagree+"; Terragrunt before 1.1.0 fails: "),
 		"unexpected reason: %s", reason)
 }
+
+// Terragrunt 1.1.0 and later merge the autoinclude file, which moves the
+// dependency to a known directory. Older versions ignore it, and their
+// dependency block cannot be determined. The module tells that its
+// dependency blocks are incomplete for these versions. The block orders
+// nothing, and any change changes the module, so a load that tracks the
+// dependencies does not fail on it.
+func TestExtractorKeepsTheUnresolvedDependenciesOfOtherVersions(t *testing.T) {
+	t.Parallel()
+	s := sandbox.NoGit(t, true)
+	s.BuildTree([]string{
+		`f:new/terragrunt.hcl:` + prjSource,
+		`f:app/terragrunt.hcl:` + prjSource + `
+dependency "x" {
+  config_path = "../${get_aws_account_id()}"
+}
+`,
+		`f:app/terragrunt.autoinclude.hcl:dependency "x" {
+  config_path = "../new"
+}
+`,
+	})
+	for _, trackDependencies := range []bool{false, true} {
+		mod, isModule, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl",
+			trackDependencies)
+		assert.NoError(t, err, "trackDependencies %t", trackDependencies)
+		assert.IsTrue(t, isModule)
+		assert.EqualStrings(t, "[/new]", fmt.Sprint(mod.DependencyBlocks.Strings()))
+		assert.EqualStrings(t, "[/new]", fmt.Sprint(mod.After.Strings()))
+		assert.EqualInts(t, 1, len(mod.UnresolvedDependencies), "unresolved dependencies: %v", mod.UnresolvedDependencies)
+		dep := mod.UnresolvedDependencies[0]
+		assert.IsTrue(t, dep.DependencyBlock, "the unresolved dependency is a dependency block")
+		assert.EqualStrings(t, "cannot determine dependency.x.config_path: Terramate does not call AWS for get_aws_account_id",
+			dep.Reason)
+		assert.IsTrue(t, slices.ContainsFunc(mod.UndeterminedReads, func(read tg.UndeterminedRead) bool {
+			return read.Reason == dep.Reason
+		}), "any change changes the module: %v", mod.UndeterminedReads)
+	}
+}
