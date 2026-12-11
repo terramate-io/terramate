@@ -1463,6 +1463,56 @@ dependency "cache" {
 			},
 		},
 		{
+			// Terragrunt returns the command it runs: plan, apply, render,
+			// and so on. Terramate does not know which one.
+			name: "module passing a var file whose path depends on the command of Terragrunt",
+			layout: []string{
+				`f:terragrunt.hcl:terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands  = get_terraform_commands_that_need_vars()
+    arguments = ["-var-file=${get_terraform_command()}.tfvars"]
+  }
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the command that Terragrunt runs is only known when Terragrunt runs"},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "module reading a file whose path depends on the arguments of the command of Terragrunt",
+			layout: []string{
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  doc = file("${get_terraform_cli_args()[0]}.txt")
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the arguments of the command that Terragrunt runs are only known when Terragrunt runs"},
+						},
+					},
+				},
+			},
+		},
+		{
 			name: "module decrypting a file depends on it",
 			layout: []string{
 				`f:abc/terragrunt.hcl:` + prjSource + `
@@ -2692,6 +2742,16 @@ func TestExtractorReportsWhyAFactIsNotKnown(t *testing.T) {
 			wantReason: "cannot determine terraform.source: the outputs and inputs of a dependency are not known to Terramate",
 		},
 		{
+			// The command is not run with an empty argument either.
+			name: "source that depends on the command of Terragrunt",
+			config: `terraform {
+  source = "../modules/${run_cmd("echo", get_terraform_command())}"
+}
+`,
+			wantPos:    ":2,12",
+			wantReason: "cannot determine terraform.source: the command that Terragrunt runs is only known when Terragrunt runs",
+		},
+		{
 			// Terragrunt evaluates the include blocks before the feature
 			// flags.
 			name: "include path that depends on a feature flag",
@@ -3019,6 +3079,62 @@ terraform {
 		Features: []string{"env=qa"},
 	})
 	assert.EqualStrings(t, "/qa.txt", strings.Join(mod.DependsOn.Strings(), ","))
+}
+
+// get_terragrunt_source_cli_flag returns the value of the --source flag,
+// which TG_SOURCE and the deprecated TERRAGRUNT_SOURCE set, in all verified
+// versions. An empty variable is not set, and TG_SOURCE wins.
+func TestExtractorTakesTheSourceFlagFromTheEnvironment(t *testing.T) {
+	t.Parallel()
+
+	s := sandbox.NoGit(t, true)
+	s.BuildTree([]string{
+		`f:default/main.tf:# default`,
+		`f:mods/main.tf:# mods`,
+		`f:mirror/main.tf:# mirror`,
+		`f:app/terragrunt.hcl:` + prjSource + `
+locals {
+  flag = get_terragrunt_source_cli_flag()
+}
+
+inputs = {
+  doc = file("${local.flag == "" ? "../default" : local.flag}/main.tf")
+}
+`,
+	})
+
+	type testcase struct {
+		name string
+		vars map[string]string
+		want string
+	}
+	for _, tc := range []testcase{
+		{name: "no flag", want: "/default/main.tf"},
+		{name: "flag", vars: map[string]string{"TG_SOURCE": "../mods"}, want: "/mods/main.tf"},
+		{
+			name: "deprecated flag",
+			vars: map[string]string{"TERRAGRUNT_SOURCE": "../mirror"},
+			want: "/mirror/main.tf",
+		},
+		{
+			name: "both flags",
+			vars: map[string]string{"TG_SOURCE": "../mods", "TERRAGRUNT_SOURCE": "../mirror"},
+			want: "/mods/main.tf",
+		},
+		{
+			name: "empty flag",
+			vars: map[string]string{"TG_SOURCE": "", "TERRAGRUNT_SOURCE": "../mirror"},
+			want: "/mirror/main.tf",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false,
+				tg.Env{Vars: tc.vars})
+			assert.NoError(t, err)
+			assert.EqualStrings(t, tc.want, strings.Join(mod.DependsOn.Strings(), ","))
+		})
+	}
 }
 
 // Terragrunt 0.88.0 and later take only the feature flags of the command

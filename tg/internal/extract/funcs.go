@@ -177,14 +177,18 @@ func (s *scope) functions(tofu map[string]function.Function) map[string]function
 	funcs["get_env"] = s.getEnvFunc()
 	funcs["run_cmd"] = s.runCmdFunc()
 
-	// The command that Terragrunt runs. Terramate runs none.
-	funcs["get_terraform_command"] = stringFunc(func([]string) (string, error) {
-		return "", nil
-	})
+	// The command line of Terragrunt. Terragrunt returns the command that it
+	// runs, such as plan, apply or render, and never an empty one. Terramate
+	// does not know which one runs.
+	funcs["get_terraform_command"] = s.unknownFunc(cty.String,
+		"the command that Terragrunt runs is only known when Terragrunt runs")
+	funcs["get_terraform_cli_args"] = s.unknownFunc(cty.List(cty.String),
+		"the arguments of the command that Terragrunt runs are only known when Terragrunt runs")
+	// The --source flag, which the environment sets as it redirects the
+	// source of the module.
 	funcs["get_terragrunt_source_cli_flag"] = stringFunc(func([]string) (string, error) {
-		return "", nil
+		return s.run.firstEnv(envSource, envSourceDeprecated), nil
 	})
-	funcs["get_terraform_cli_args"] = stringListFunc(nil)
 	funcs["get_working_dir"] = s.unknownFunc(cty.String,
 		"the working directory of Terragrunt is only known when Terragrunt runs")
 
