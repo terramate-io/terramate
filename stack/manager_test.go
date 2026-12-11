@@ -328,10 +328,10 @@ func TestListChangedStackReason(t *testing.T) {
 	assert.EqualInts(t, 1, len(changed), "unexpected number of entries")
 	assert.EqualStrings(t, "/stack", changed[0].Stack.Dir.String(), "stack dir mismatch")
 
-	if !strings.Contains(changed[0].Reason, "modules/module1") ||
-		!strings.Contains(changed[0].Reason, "../module2") {
-		t.Fatalf("unexpected reason %q (modules: %+v)", changed[0].Reason, repo.modules)
-	}
+	assert.IsTrue(t,
+		strings.Contains(changed[0].Reason, "modules/module1") &&
+			strings.Contains(changed[0].Reason, "../module2"),
+		"unexpected reason %q (modules: %+v)", changed[0].Reason, repo.modules)
 }
 
 func assertStacks(
@@ -343,8 +343,9 @@ func assertStacks(
 	for i := 0; i < len(want); i++ {
 		assert.EqualStrings(t, want[i], got[i].Stack.Dir.String(), "path mismatch")
 
-		if wantReason && got[i].Reason == "" {
-			t.Errorf("stack [%s] has no reason", got[i].Stack.Dir)
+		if wantReason {
+			assert.IsTrue(t, got[i].Reason != "",
+				"stack [%s] has no reason", got[i].Stack.Dir)
 		}
 	}
 }
@@ -1384,9 +1385,8 @@ func TestTerragruntDependencyBlocksDoNotTriggerChangeDetection(t *testing.T) {
 
 	// Explicitly verify that /foo is NOT in the changed list
 	for _, entry := range changed {
-		if entry.Stack.Dir.String() == "/foo" {
-			t.Fatalf("/foo should not be marked as changed when only its dependency targets change")
-		}
+		assert.IsTrue(t, entry.Stack.Dir.String() != "/foo",
+			"/foo should not be marked as changed when only its dependency targets change")
 	}
 }
 
