@@ -123,6 +123,12 @@ func combineFacts(cfgfile string, split versionSplit, facts *Facts, err error, o
 		OtherDependencies:           slices.Clone(facts.OtherDependencies),
 		OtherUnresolvedDependencies: slices.Clone(facts.OtherUnresolvedDependencies),
 	}
+	if facts.UndeterminedSource != nil && older.UndeterminedSource == nil {
+		// The older versions determine the source and load the module, so
+		// it is loaded with their source. The disagreement below makes any
+		// change change the module.
+		combined.Source, combined.UndeterminedSource = older.Source, nil
+	}
 	addUndetermined := func(u Undetermined) {
 		if !slices.Contains(combined.Undetermined, u) {
 			combined.Undetermined = append(combined.Undetermined, u)
