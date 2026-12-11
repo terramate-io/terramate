@@ -173,7 +173,7 @@ func mergeValue(base, override cty.Value, levels int, deep, nullElems bool) cty.
 			vals = map[string]cty.Value{}
 		}
 		for key, val := range override.AsValueMap() {
-			if existing, ok := vals[key]; ok && !(nullElems && isNull(val)) {
+			if existing, ok := vals[key]; ok && (!nullElems || !isNull(val)) {
 				val = mergeValue(existing, val, levels-1, deep, nullElems)
 			}
 			vals[key] = val
