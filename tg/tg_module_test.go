@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"github.com/madlambda/spells/assert"
 
 	"github.com/terramate-io/terramate/errors"
 	"github.com/terramate-io/terramate/project"
@@ -72,7 +73,7 @@ func runScanTestcase(t *testing.T, scan scanFunc, tc testcase) {
 			cmpopts.IgnoreFields(tg.Module{}, "Warnings"),
 			cmpopts.IgnoreFields(tg.UndeterminedRead{}, "Range"),
 			cmpopts.EquateComparable(project.Path{}), cmpopts.IgnoreUnexported(tg.Module{})); diff != "" {
-			t.Errorf("Diff (want [+], got [-]): %s", diff)
+			assert.IsTrue(t, false, "Diff (want [+], got [-]): %s", diff)
 		}
 	})
 }

@@ -254,7 +254,8 @@ type config struct {
 	dependenciesPaths []attrRef
 
 	// deepMerged are the dependency blocks that set config_path and that
-	// a deep merge merges into a block of the same name.
+	// a deep merge merges into a block of the same name, unless a shallow
+	// merge replaced them since, as the autoinclude file does.
 	deepMerged []blockRef
 
 	extraArgNames []string
@@ -410,6 +411,11 @@ func (cfg *config) merge(override *config, deep bool) {
 			continue
 		}
 		if !deep {
+			// The block replaces the one that the deep merges made,
+			// so only the block that is left counts, as in 1.2.4.
+			cfg.deepMerged = slices.DeleteFunc(cfg.deepMerged, func(ref blockRef) bool {
+				return ref.block.Labels[0] == name
+			})
 			cfg.dependency[name] = dep
 			continue
 		}
