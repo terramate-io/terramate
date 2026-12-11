@@ -635,6 +635,13 @@ func (tree *Tree) resolveTerragruntModule() {
 
 	tree.loadTerragruntModuleInEnv()
 
+	if ferr != nil && !partOfModule && tree.tgModule == nil && errors.IsKind(tree.tgModuleErr, ErrTerragruntEnv) {
+		// The configuration fails in the environment of Terramate, and the
+		// environment of its stack cannot be evaluated. The load error is
+		// what explains the stack, as before Terramate read run.env.
+		tree.tgModuleErr = ferr
+	}
+
 	if ferr == nil && tree.tgModuleErr != nil && !errors.IsKind(tree.tgModuleErr, ErrTerragruntEnv) {
 		// The configuration loads in the environment of Terramate, but it
 		// fails in the environment of its stack: it is not known if it is
