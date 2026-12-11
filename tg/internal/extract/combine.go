@@ -97,6 +97,7 @@ func combineFacts(cfgfile string, split versionSplit, facts *Facts, err error, o
 	combined := &Facts{
 		IsModule:                    true,
 		Source:                      facts.Source,
+		UndeterminedSource:          facts.UndeterminedSource,
 		Dependencies:                facts.Dependencies,
 		DependenciesPaths:           facts.DependenciesPaths,
 		Includes:                    slices.Clone(facts.Includes),
@@ -117,7 +118,7 @@ func combineFacts(cfgfile string, split versionSplit, facts *Facts, err error, o
 	for _, u := range older.Undetermined {
 		addUndetermined(u)
 	}
-	if older.Source != facts.Source {
+	if older.Source != facts.Source || (older.UndeterminedSource == nil) != (facts.UndeterminedSource == nil) {
 		addUndetermined(disagree)
 	}
 

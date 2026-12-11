@@ -440,10 +440,12 @@ func (s *scope) featureValue() (cty.Value, []string) {
 	for _, name := range names {
 		values[name] = defaults[name]
 	}
+	// Terragrunt fails on feature flags of the environment that it cannot
+	// take.
 	set, err := s.run.featureFlags()
 	if err != nil {
 		val := cty.DynamicVal
-		s.featureVal, s.featureReasons = &val, []string{err.Error()}
+		s.featureVal, s.featureReasons, s.featureFailed = &val, []string{err.Error()}, true
 		return val, s.featureReasons
 	}
 	for _, flag := range set {
@@ -451,6 +453,7 @@ func (s *scope) featureValue() (cty.Value, []string) {
 		val, reason := flagValue(flag, def, declared)
 		if reason != "" {
 			reasons = append(reasons, reason)
+			s.featureFailed = true
 		}
 		values[flag.name] = val
 	}

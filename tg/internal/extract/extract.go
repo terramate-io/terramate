@@ -32,8 +32,14 @@ type Facts struct {
 
 	// Source is the terraform source of the module, as it is written in the
 	// configuration, unless TG_SOURCE or TG_SOURCE_MAP redirect it. A local
-	// source that they set is an absolute path.
+	// source that they set is an absolute path. It is empty if the source
+	// cannot be determined.
 	Source string
+
+	// UndeterminedSource tells where and why the source cannot be
+	// determined, if it cannot. The configuration is a module all the
+	// same, since it sets a source; the other facts are complete.
+	UndeterminedSource *Undetermined
 
 	// Dependencies are the directories of the enabled dependency blocks.
 	Dependencies []string
@@ -222,7 +228,16 @@ func (x *Extractor) load(cfgfile string, env Env, opts loadOptions) (*Facts, *ru
 	}
 
 	merged := child.mergedConfig()
-	source, isModule, err := merged.resolveSource()
+	// A source that cannot be determined is set, as far as Terramate
+	// knows, so the configuration is a module whose source is not known.
+	// A source on which Terragrunt fails is an error, as it is for
+	// Terragrunt.
+	var undeterminedSource *Undetermined
+	source, isModule, failed, err := merged.resolveSource()
+	if errors.IsKind(err, ErrUndetermined) && !failed {
+		u := undeterminedOf(err)
+		undeterminedSource, isModule, err = &u, true, nil
+	}
 	if err != nil {
 		return nil, r, err
 	}
@@ -232,7 +247,7 @@ func (x *Extractor) load(cfgfile string, env Env, opts loadOptions) (*Facts, *ru
 	if err := merged.checkNullConfigPaths(); err != nil {
 		return nil, r, err
 	}
-	facts := &Facts{IsModule: true, Source: source}
+	facts := &Facts{IsModule: true, UndeterminedSource: undeterminedSource}
 
 	// A dependency that cannot be determined only leaves the dependencies
 	// incomplete. The caller decides if it needs them.
@@ -245,7 +260,9 @@ func (x *Extractor) load(cfgfile string, env Env, opts loadOptions) (*Facts, *ru
 	}
 
 	basedir := filepath.Dir(cfgfile)
-	facts.Source = r.redirectSource(source, basedir, merged)
+	if undeterminedSource == nil {
+		facts.Source = r.redirectSource(source, basedir, merged)
+	}
 	for _, name := range merged.dependencyNames {
 		dep := merged.dependency[name]
 		dir, enabled, warn, err := dep.resolve(name, basedir)
@@ -341,7 +358,7 @@ type run struct {
 	sweeping bool
 
 	// cmdResults are the results of the commands that run_cmd ran for the
-	// facts, by their cache key.
+	// facts with cache, by their cache key.
 	cmdResults map[string]cmdResult
 
 	// env is the environment that Terragrunt runs with.
@@ -526,6 +543,7 @@ type scope struct {
 	// and of its attributes and blocks. They are evaluated once, when needed.
 	featureVal        *cty.Value
 	featureReasons    []string
+	featureFailed     bool
 	evaluatingFeature bool
 	configVal         *cty.Value
 	configReasons     []string
@@ -546,6 +564,8 @@ type local struct {
 	evaluating bool
 	val        cty.Value
 	reasons    []string
+	// failed tells that the evaluation failed, as it fails in Terragrunt.
+	failed bool
 }
 
 // reasonDependency is why the values of a dependency block are not known.
@@ -581,13 +601,23 @@ func (s *scope) notTemplates(expr hclsyntax.Expression) hcl.Diagnostics {
 // eval evaluates expr. If it cannot be evaluated, the value is unknown. The
 // reasons tell why the value is not wholly known.
 func (s *scope) eval(expr hclsyntax.Expression) (cty.Value, []string, hcl.Diagnostics) {
+	val, reasons, diags, _ := s.evalFailing(expr)
+	return val, reasons, diags
+}
+
+// evalFailing does what eval does, and tells if the evaluation failed, as
+// Terragrunt fails on it, and not only depends on values that Terramate
+// does not know: the expression, or a local or a feature flag of the
+// environment that it refers to, fails.
+func (s *scope) evalFailing(expr hclsyntax.Expression) (cty.Value, []string, hcl.Diagnostics, bool) {
 	if diags := s.notTemplates(expr); diags.HasErrors() {
-		return cty.DynamicVal, []string{diagReason(diags)}, diags
+		return cty.DynamicVal, []string{diagReason(diags)}, diags, true
 	}
 
 	var (
 		reasons   []string
 		allLocals bool
+		failed    bool
 	)
 	needLocals := map[string]struct{}{}
 	vars := map[string]cty.Value{}
@@ -607,6 +637,7 @@ func (s *scope) eval(expr hclsyntax.Expression) (cty.Value, []string, hcl.Diagno
 			val, rs := s.featureValue()
 			vars[root] = val
 			reasons = append(reasons, rs...)
+			failed = failed || s.featureFailed
 		case "dependency":
 			vars[root] = cty.DynamicVal
 			reasons = append(reasons, reasonDependency)
@@ -635,6 +666,7 @@ func (s *scope) eval(expr hclsyntax.Expression) (cty.Value, []string, hcl.Diagno
 		}
 		localVals[name] = l.val
 		reasons = append(reasons, l.reasons...)
+		failed = failed || l.failed
 	}
 	vars["local"] = cty.ObjectVal(localVals)
 
@@ -647,12 +679,12 @@ func (s *scope) eval(expr hclsyntax.Expression) (cty.Value, []string, hcl.Diagno
 	reasons = append(reasons, recorded...)
 	if diags.HasErrors() {
 		reasons = append(reasons, diagReason(diags))
-		return cty.DynamicVal, unique(reasons), diags
+		return cty.DynamicVal, unique(reasons), diags, true
 	}
 	if val.IsWhollyKnown() {
-		return val, nil, nil
+		return val, nil, nil, false
 	}
-	return val, unique(reasons), nil
+	return val, unique(reasons), nil, failed
 }
 
 // local evaluates the local with the given name, once. It returns nil if the
@@ -663,6 +695,7 @@ func (s *scope) local(name string) *local {
 			return &local{
 				val:     cty.DynamicVal,
 				reasons: []string{"local." + name + " refers to itself"},
+				failed:  true,
 			}
 		}
 		return l
@@ -673,7 +706,7 @@ func (s *scope) local(name string) *local {
 	}
 	l := &local{evaluating: true}
 	s.locals[name] = l
-	l.val, l.reasons, _ = s.eval(attr.Expr)
+	l.val, l.reasons, _, l.failed = s.evalFailing(attr.Expr)
 	l.evaluating = false
 	return l
 }
@@ -682,16 +715,23 @@ func (s *scope) local(name string) *local {
 // fails if the value is not known. The value has no marks, like the one of
 // sensitive.
 func (s *scope) needValue(attr *hclsyntax.Attribute, what string) (cty.Value, error) {
-	val, reasons, _ := s.eval(attr.Expr)
+	val, _, err := s.needValueFailing(attr, what)
+	return val, err
+}
+
+// needValueFailing does what needValue does, and tells if the evaluation
+// failed, as evalFailing does.
+func (s *scope) needValueFailing(attr *hclsyntax.Attribute, what string) (cty.Value, bool, error) {
+	val, reasons, _, failed := s.evalFailing(attr.Expr)
 	if !val.IsWhollyKnown() {
 		reason := strings.Join(reasons, "; ")
 		if reason == "" {
 			reason = "the value is not known"
 		}
-		return cty.NilVal, errors.E(ErrUndetermined, attr.Expr.Range(), "cannot determine %s: %s", what, reason)
+		return cty.NilVal, failed, errors.E(ErrUndetermined, attr.Expr.Range(), "cannot determine %s: %s", what, reason)
 	}
 	val, _ = val.UnmarkDeep()
-	return val, nil
+	return val, false, nil
 }
 
 func (s *scope) needString(attr *hclsyntax.Attribute, what string) (string, error) {
@@ -709,17 +749,24 @@ func (s *scope) needString(attr *hclsyntax.Attribute, what string) (string, erro
 // null, which is the same as not setting it. It tells if the attribute is
 // set.
 func (s *scope) needOptionalString(attr *hclsyntax.Attribute, what string) (string, bool, error) {
-	val, err := s.needValue(attr, what)
+	str, isSet, _, err := s.needOptionalStringFailing(attr, what)
+	return str, isSet, err
+}
+
+// needOptionalStringFailing does what needOptionalString does, and tells if
+// the evaluation failed, as evalFailing does.
+func (s *scope) needOptionalStringFailing(attr *hclsyntax.Attribute, what string) (string, bool, bool, error) {
+	val, failed, err := s.needValueFailing(attr, what)
 	if err != nil {
-		return "", false, err
+		return "", false, failed, err
 	}
 	if val.IsNull() {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	if val.Type() != cty.String {
-		return "", false, errors.E(attr.Expr.Range(), "%s must be a string", what)
+		return "", false, false, errors.E(attr.Expr.Range(), "%s must be a string", what)
 	}
-	return val.AsString(), true, nil
+	return val.AsString(), true, false, nil
 }
 
 func (s *scope) needStrings(attr *hclsyntax.Attribute, what string) ([]string, error) {
