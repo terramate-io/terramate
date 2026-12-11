@@ -1162,12 +1162,11 @@ inputs = {
 }
 
 // Terramate does not read Terragrunt stack files yet. A stack with a
-// terragrunt.stack.hcl counts as changed if any file changed, because a unit,
-// a module or a file that the stack file uses can be anywhere.
+// terragrunt.stack.hcl changes by the rules of any stack, as before
+// Terramate read Terragrunt configurations itself: a change of a unit, a
+// module or a file that the stack file uses elsewhere does not change it.
 func TestListChangedTerragruntStackFiles(t *testing.T) {
 	t.Parallel()
-
-	const stackFileWarning = `Warning: Terramate does not read Terragrunt stack files yet\. Marking the stack as changed`
 
 	stackFile := Block("unit",
 		Labels("app"),
@@ -1204,30 +1203,19 @@ locals {
 				`s:other`,
 			}, units...),
 			change: "modules/app/main.tf",
-			want: RunExpected{
-				Stdout: nljoin("live/prod"),
-				StderrRegexes: []string{
-					stackFileWarning,
-					regexp.QuoteMeta(`/live/prod/terragrunt.stack.hcl`),
-				},
-			},
 		},
 		{
-			name: "a change outside of the stacks with no stack file",
+			name: "a change of the stack file",
 			layout: append([]string{
 				`s:live/prod`,
-				`f:live/prod/terragrunt.hcl:` + Block("terraform",
-					Str("source", "github.com/some/repo"),
-				).String(),
+				`f:live/prod/terragrunt.stack.hcl:` + stackFile,
 				`s:other`,
 			}, units...),
-			change: "modules/app/main.tf",
-			want:   RunExpected{},
+			change: "live/prod/terragrunt.stack.hcl",
+			want:   RunExpected{Stdout: nljoin("live/prod")},
 		},
 		{
-			// A module that reads the directory of the stack changed too,
-			// whether it is checked before or after the stack.
-			name: "a module ordered before the stack with a stack file whose directory it reads",
+			name: "a module that reads the directory of the stack with a stack file",
 			layout: append([]string{
 				`s:live/prod`,
 				`f:live/prod/terragrunt.stack.hcl:` + stackFile,
@@ -1235,27 +1223,9 @@ locals {
 				`f:a/terragrunt.hcl:` + readsProd,
 			}, units...),
 			change: "modules/app/main.tf",
-			want: RunExpected{
-				Stdout:        nljoin("a", "live/prod"),
-				StderrRegexes: []string{stackFileWarning},
-			},
 		},
 		{
-			name: "a module ordered after the stack with a stack file whose directory it reads",
-			layout: append([]string{
-				`s:live/prod`,
-				`f:live/prod/terragrunt.stack.hcl:` + stackFile,
-				`s:z`,
-				`f:z/terragrunt.hcl:` + readsProd,
-			}, units...),
-			change: "modules/app/main.tf",
-			want: RunExpected{
-				Stdout:        nljoin("live/prod", "z"),
-				StderrRegexes: []string{stackFileWarning},
-			},
-		},
-		{
-			name: "a module ordered before the module with a stack file whose directory it reads",
+			name: "a module that reads the directory of the module with a stack file",
 			layout: append([]string{
 				`s:live/prod`,
 				`f:live/prod/terragrunt.stack.hcl:` + stackFile,
@@ -1266,10 +1236,6 @@ locals {
 				`f:a/terragrunt.hcl:` + readsProd,
 			}, units...),
 			change: "modules/app/main.tf",
-			want: RunExpected{
-				Stdout:        nljoin("a", "live/prod"),
-				StderrRegexes: []string{stackFileWarning},
-			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

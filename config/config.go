@@ -785,16 +785,6 @@ func (tree *Tree) IsTerragruntModule() bool {
 	return tree.TgRootFile != ""
 }
 
-// TerragruntStackFile is the name of the file that configures a Terragrunt
-// stack. Terramate does not read it yet.
-const TerragruntStackFile = "terragrunt.stack.hcl"
-
-// HasTerragruntStackFile tells if the directory of the node has a Terragrunt
-// stack file.
-func (tree *Tree) HasTerragruntStackFile() bool {
-	return slices.Contains(tree.OtherFiles, TerragruntStackFile)
-}
-
 // TerragruntModule returns the Terragrunt module for this node, in the
 // environment that Terramate runs Terragrunt with in the stack of the node.
 // It returns nil and no error if the configuration is not a module.

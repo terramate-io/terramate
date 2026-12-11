@@ -40,10 +40,6 @@ type (
 			// changedSets are the changed files of a gitBaseRef as a set.
 			changedSets map[string]cachedChangedSet
 
-			// stackFiles are the Terragrunt stack files that were already
-			// warned about.
-			stackFiles map[project.Path]struct{}
-
 			// unknownEnvModules are the stacks that were already warned
 			// about, because their Terragrunt modules are not known in
 			// their environments.
@@ -364,20 +360,6 @@ rangeStacks:
 		}
 
 		stackTree, _ := m.root.Lookup(stack.Dir)
-		if stackTree.HasTerragruntStackFile() {
-			// Terramate does not read Terragrunt stack files yet, so it cannot
-			// tell which units, modules and files the stack uses. Any change
-			// can change the stack.
-			stackFile := project.NewPath(path.Join(stack.Dir.String(), config.TerragruntStackFile))
-			m.warnTerragruntStackFile(stack.Dir, stackFile)
-			stack.IsChanged = true
-			stackSet[stack.Dir] = Entry{
-				Stack:  stack,
-				Reason: fmt.Sprintf("stack changed because Terramate does not read the Terragrunt stack file %q", stackFile),
-			}
-			continue rangeStacks
-		}
-
 		if !stackTree.IsTerragruntModule() {
 			continue
 		}
@@ -763,9 +745,9 @@ func (m *Manager) tgModuleChanged(
 		// if the module is a stack already detected as changed, just mark this as changed and
 		// move on. Fast path.
 		depTree, depTreeFound := m.root.Lookup(dep)
-		if depTreeFound {
-			if changed, why := stackChanged(tgMod, dep, depTree, stackSet); changed {
-				return true, why, nil
+		if depTreeFound && depTree.IsStack() {
+			if _, ok := stackSet[dep]; ok {
+				return true, fmt.Sprintf("module %q changed because %q changed", tgMod.Path, dep), nil
 			}
 		}
 
@@ -850,42 +832,6 @@ func (m *Manager) tgModuleChanged(
 	}
 
 	return false, "", nil
-}
-
-// stackChanged tells if the module tgMod changed because it reads dep, and
-// the stack there changed, and why. A stack in stackSet changed. A stack with a Terragrunt stack file changes with any
-// change, even if ListChanged has not checked it yet.
-func stackChanged(
-	tgMod *tg.Module, dep project.Path, tree *config.Tree, stackSet map[project.Path]Entry,
-) (changed bool, why string) {
-	if !tree.IsStack() {
-		return false, ""
-	}
-	if _, ok := stackSet[dep]; ok {
-		return true, fmt.Sprintf("module %q changed because %q changed", tgMod.Path, dep)
-	}
-	if tree.HasTerragruntStackFile() {
-		return true, fmt.Sprintf("module %q changed because %q has a Terragrunt stack file, which Terramate does not read", tgMod.Path, dep)
-	}
-	return false, ""
-}
-
-// warnTerragruntStackFile warns, once per file, that Terramate does not read
-// the Terragrunt stack file of a stack.
-func (m *Manager) warnTerragruntStackFile(stackDir, stackFile project.Path) {
-	if _, ok := m.cache.stackFiles[stackFile]; ok {
-		return
-	}
-	if m.cache.stackFiles == nil {
-		m.cache.stackFiles = map[project.Path]struct{}{}
-	}
-	m.cache.stackFiles[stackFile] = struct{}{}
-
-	printer.Stderr.WarnWithDetails(
-		"Terramate does not read Terragrunt stack files yet. Marking the stack as changed",
-		errors.E("The stack %s has the Terragrunt stack file %s. Terramate cannot tell which units, modules and files it uses, "+
-			"so the stack is marked as changed if any file changed.", stackDir, stackFile),
-	)
 }
 
 // warnUnknownEnvModule warns, once per stack, that the Terragrunt module of
