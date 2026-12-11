@@ -854,6 +854,64 @@ include "flags" {
 			},
 		},
 		{
+			// Terragrunt 0.82.0 first parses the unit with the feature
+			// flags of TG_FEATURE and of the command line, later versions
+			// with the ones of the command line only, so a file that an
+			// include block reads can select another include, whose
+			// feature flags the unit then has for the files that it reads.
+			name: "feature flags that the unit merges with TG_FEATURE and the command line",
+			env: tg.Env{
+				Vars:     map[string]string{"TG_FEATURE": "x=c"},
+				Features: []string{"z=1"},
+			},
+			layout: []string{
+				`f:x-b.tfvars:`,
+				`f:x-c.tfvars:`,
+				`f:x-o.tfvars:`,
+				`f:path.hcl:feature "x" {
+  default = "b"
+}
+
+locals {
+  path = "${get_repo_root()}/root-${feature.x.value}.hcl"
+}
+`,
+				`f:root-b.hcl:feature "y" {
+  default = "b"
+}
+`,
+				`f:root-c.hcl:feature "y" {
+  default = "c"
+}
+`,
+				`f:other.hcl:feature "y" {
+  default = "o"
+}
+
+locals {
+  y = feature.y.value
+}
+`,
+				`f:units/app/terragrunt.hcl:include "root" {
+  path = read_terragrunt_config("../../path.hcl").locals.path
+}
+
+locals {
+  other = read_terragrunt_config("../../other.hcl")
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../../x-${local.other.locals.y}.tfvars"]
+  }
+}
+`,
+			},
+		},
+		{
 			// Terragrunt before 1.2.4 panics or fails on an include that
 			// deep merges a feature flag of the unit. Terragrunt 1.2.4
 			// evaluates the included file with its own feature flags.

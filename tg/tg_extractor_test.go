@@ -6624,3 +6624,73 @@ include "flags" {
 		assert.EqualInts(t, 0, len(mod.UndeterminedReads), "%s: undetermined reads: %+v", dir, mod.UndeterminedReads)
 	}
 }
+
+// Terragrunt 0.82.0 first parses the unit with the feature flags of
+// TG_FEATURE and of the command line merged, Terragrunt 0.88.0 to 0.91.3
+// with the ones of the command line only. A file that an include block reads
+// selects another include in each, and the unit has the feature flags of that
+// include for the files that it reads. The module depends on the var files
+// of all versions.
+func TestExtractorTracksTheFeatureFlagsThatTheUnitMergesWithTheEnvironment(t *testing.T) {
+	t.Parallel()
+
+	s := sandbox.New(t)
+	s.BuildTree([]string{
+		`f:x-b.tfvars:`,
+		`f:x-c.tfvars:`,
+		`f:x-o.tfvars:`,
+		`f:path.hcl:feature "x" {
+  default = "b"
+}
+
+locals {
+  path = "${get_repo_root()}/root-${feature.x.value}.hcl"
+}
+`,
+		`f:root-b.hcl:feature "y" {
+  default = "b"
+}
+`,
+		`f:root-c.hcl:feature "y" {
+  default = "c"
+}
+`,
+		`f:other.hcl:feature "y" {
+  default = "o"
+}
+
+locals {
+  y = feature.y.value
+}
+`,
+		`f:app/terragrunt.hcl:include "root" {
+  path = read_terragrunt_config(find_in_parent_folders("path.hcl")).locals.path
+}
+
+locals {
+  other = read_terragrunt_config(find_in_parent_folders("other.hcl"))
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../x-${local.other.locals.y}.tfvars"]
+  }
+}
+`,
+	})
+	env := tg.Env{
+		Vars:     map[string]string{"TG_FEATURE": "x=c"},
+		Features: []string{"z=1"},
+	}
+	mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, env)
+	assert.NoError(t, err)
+	assert.IsTrue(t, isModule)
+	for _, file := range []string{"/x-b.tfvars", "/x-c.tfvars", "/x-o.tfvars", "/root-b.hcl", "/root-c.hcl"} {
+		assert.IsTrue(t, slices.Contains(mod.DependsOn, project.NewPath(file)),
+			"the module does not depend on %s, only on %v", file, mod.DependsOn)
+	}
+	assert.EqualInts(t, 0, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
+}

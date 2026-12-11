@@ -224,47 +224,28 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	for _, r := range runs {
 		unitFeatures = unitFeatures || (r != nil && r.usesUnitFeatures())
 	}
-	var firstParseIncludes []include
 	if unitFeatures {
 		// These versions ignore the autoinclude files too, and return the
 		// retryable errors of Terragrunt before 0.99.0.
-		opts := loadOptions{
+		older, olderRuns, olderErr := x.loadWithUnitFeatures(cfgfile, env, loadOptions{
 			unitFeatures:      true,
 			ignoreAutoinclude: true,
 			retryableErrors:   retryableErrors082,
-		}
-		older, olderRun, olderErr := x.load(cfgfile, env, opts)
-		if olderRun != nil && olderRun.featureBeforeUnitIncludes {
-			// These versions take the feature flags of the unit from a
-			// first parse of it, in which the files evaluate the
-			// variable feature with their own flags. A file that an
-			// include block of the unit evaluates has the flags of the
-			// includes of that parse, also of the ones that follow.
-			_, firstRun, _ := x.load(cfgfile, env, loadOptions{
-				ignoreAutoinclude: true,
-				retryableErrors:   retryableErrors082,
-			})
-			if firstRun != nil {
-				runs = append(runs, firstRun)
-				firstParseIncludes = firstRun.unit.mergedIncludes()
-				opts.firstParseIncludes = firstParseIncludes
-				older, olderRun, olderErr = x.load(cfgfile, env, opts)
-			}
-		}
-		runs = append(runs, olderRun)
+		})
+		runs = append(runs, olderRuns...)
+		olderRun := olderRuns[len(olderRuns)-1]
 		envFeaturesIgnored = envFeaturesIgnored || (olderRun != nil && olderRun.envFeaturesIgnored)
 		facts, err = combineFacts(cfgfile, unitFeaturesSplit, facts, err, older, olderErr)
 	}
 	if envFeaturesIgnored {
 		// Terragrunt 0.82.0 ignores the autoinclude files too.
-		merged, mergedRun, mergedErr := x.load(cfgfile, env, loadOptions{
-			mergeEnvFeatures:   true,
-			unitFeatures:       unitFeatures,
-			firstParseIncludes: firstParseIncludes,
-			ignoreAutoinclude:  true,
-			retryableErrors:    retryableErrors082,
+		merged, mergedRuns, mergedErr := x.loadWithUnitFeatures(cfgfile, env, loadOptions{
+			mergeEnvFeatures:  true,
+			unitFeatures:      unitFeatures,
+			ignoreAutoinclude: true,
+			retryableErrors:   retryableErrors082,
 		})
-		runs = append(runs, mergedRun)
+		runs = append(runs, mergedRuns...)
 		facts, err = combineFacts(cfgfile, featureSplit, facts, err, merged, mergedErr)
 	}
 	if usesRetryableErrors(runs) {
@@ -280,6 +261,33 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 		}
 	}
 	return withLookups(facts, runs), err
+}
+
+// loadWithUnitFeatures loads the configuration as Terragrunt 0.91.3 and
+// earlier do if opts evaluate the other files with the feature flags of the
+// unit. These versions take the flags of the unit from a first parse of it,
+// in which the files evaluate the variable feature with their own flags and
+// the flags of the same environment and command line. A file that an include
+// block of the unit evaluates has the flags of the includes of that parse,
+// also of the ones that follow, so the configuration is first parsed if such
+// a file evaluates the variable feature. It returns the runs of the loads,
+// the one of the facts last.
+func (x *Extractor) loadWithUnitFeatures(cfgfile string, env Env, opts loadOptions) (*Facts, []*run, error) {
+	facts, r, err := x.load(cfgfile, env, opts)
+	if !opts.unitFeatures || r == nil || !r.featureBeforeUnitIncludes {
+		return facts, []*run{r}, err
+	}
+	_, firstRun, _ := x.load(cfgfile, env, loadOptions{
+		mergeEnvFeatures:  opts.mergeEnvFeatures,
+		ignoreAutoinclude: opts.ignoreAutoinclude,
+		retryableErrors:   opts.retryableErrors,
+	})
+	if firstRun == nil {
+		return facts, []*run{r}, err
+	}
+	opts.firstParseIncludes = firstRun.unit.mergedIncludes()
+	facts, r, err = x.load(cfgfile, env, opts)
+	return facts, []*run{firstRun, r}, err
 }
 
 // usesUnitFeatures tells if Terragrunt 0.91.3 and earlier evaluate a file
