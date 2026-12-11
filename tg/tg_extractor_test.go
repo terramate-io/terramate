@@ -2504,11 +2504,7 @@ func TestExtractorExpandsTheHomeDirectoryOfTerragrunt(t *testing.T) {
 		`f:home2/x.txt:two`,
 		`f:app/~/z.txt:z`,
 		`f:app/terragrunt.hcl:terraform {
-  source = "https://some.etc/${trimspace(file("~/x.txt"))}/${fileexists("~/x.txt")}/${join(",", fileset("~", "*.txt"))}"
-}
-
-inputs = {
-  dir = pathexpand("~/y")
+  source = "https://some.etc/${trimspace(file("~/x.txt"))}/${fileexists("~/x.txt")}/${join(",", fileset("~", "*.txt"))}?dir=${pathexpand("~/y")}"
 }
 `,
 	})
@@ -2522,13 +2518,16 @@ inputs = {
 
 	// OpenTofu expands ~ in the paths of its file functions, but not in
 	// the path of fileset, which stays relative to the module.
+	source := func(text, home string) string {
+		return "https://some.etc/" + text + "/true/z.txt?dir=" + filepath.Join(s.RootDir(), home, "y")
+	}
 	mod := load("home1")
-	assert.EqualStrings(t, "https://some.etc/one/true/z.txt", mod.Source)
+	assert.EqualStrings(t, source("one", "home1"), mod.Source)
 	assert.EqualStrings(t, "/app/~,/home1/x.txt", strings.Join(mod.DependsOn.Strings(), ","))
 	assert.IsTrue(t, slices.Contains(mod.Env, "HOME"), "HOME is not in the environment of the module: %v", mod.Env)
 
 	mod = load("home2")
-	assert.EqualStrings(t, "https://some.etc/two/true/z.txt", mod.Source)
+	assert.EqualStrings(t, source("two", "home2"), mod.Source)
 	assert.EqualStrings(t, "/app/~,/home2/x.txt", strings.Join(mod.DependsOn.Strings(), ","))
 }
 

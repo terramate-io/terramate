@@ -56,6 +56,7 @@ func (s *scope) templateFuncs(tofu map[string]function.Function, depth int) map[
 	funcs[funcTemplatestring] = s.templatestringFunc(tofu, depth)
 	funcs[funcTry] = s.tryFunc()
 	funcs[corePrefix+funcTry] = funcs[funcTry]
+	funcs[funcPathexpand] = s.pathexpandFunc()
 	return funcs
 }
 

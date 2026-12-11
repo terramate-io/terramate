@@ -90,6 +90,8 @@ func (s *scope) functions(tofu map[string]function.Function) map[string]function
 		funcs[name] = s.tracked(name, tofu[name])
 		funcs[corePrefix+name] = funcs[name]
 	}
+	funcs[funcPathexpand] = s.pathexpandFunc()
+	funcs[corePrefix+funcPathexpand] = funcs[funcPathexpand]
 	// The templates are rendered with the functions that record the files
 	// that they read.
 	templateFuncs := s.templateFuncs(tofu, 0)
