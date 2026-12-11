@@ -49,6 +49,12 @@ type Facts struct {
 
 	// Undetermined are the reads whose path could not be determined.
 	Undetermined []Undetermined
+
+	// Absent are the files that find_in_parent_folders looked for and did
+	// not find, in the folders below the one where it found the file. If
+	// one of them is added, it is found instead. If one of them was
+	// deleted, it was found before.
+	Absent []string
 }
 
 // Undetermined is a read whose path could not be determined.
@@ -86,6 +92,7 @@ func (x *Extractor) Load(cfgfile string) (*Facts, error) {
 		x:           x,
 		original:    cfgfile,
 		reads:       map[string]struct{}{},
+		absent:      map[string]struct{}{},
 		readConfigs: map[string]*readConfig{},
 	}
 	child := r.newScope(f, cfgfile)
@@ -135,6 +142,7 @@ func (x *Extractor) Load(cfgfile string) (*Facts, error) {
 	}
 
 	facts.Reads = r.sortedReads()
+	facts.Absent = r.sortedAbsent()
 	facts.Undetermined = r.undetermined
 	sort.SliceStable(facts.Undetermined, func(i, j int) bool {
 		a, b := facts.Undetermined[i].Range, facts.Undetermined[j].Range
@@ -155,6 +163,10 @@ type run struct {
 
 	reads        map[string]struct{}
 	undetermined []Undetermined
+
+	// absent are the files that find_in_parent_folders looked for and did
+	// not find.
+	absent map[string]struct{}
 
 	// unknownReads counts the calls of reading functions that got a path
 	// that is not known.
@@ -200,6 +212,19 @@ func (r *run) addUndetermined(rng hcl.Range, reasons []string) {
 		reason = "the path is not known"
 	}
 	r.undetermined = append(r.undetermined, Undetermined{Range: rng, Reason: reason})
+}
+
+// sortedAbsent returns the files that were looked for and not found, and
+// that are not read.
+func (r *run) sortedAbsent() []string {
+	absent := make([]string, 0, len(r.absent))
+	for path := range r.absent {
+		if _, ok := r.reads[path]; !ok {
+			absent = append(absent, path)
+		}
+	}
+	sort.Strings(absent)
+	return absent
 }
 
 func (r *run) sortedReads() []string {

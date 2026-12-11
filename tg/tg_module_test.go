@@ -52,6 +52,9 @@ func runScanTestcase(t *testing.T, tc testcase) {
 		}
 		if diff := cmp.Diff(modules, tc.want.modules,
 			cmpopts.IgnoreFields(tg.Module{}, "FilesProcessed"),
+			// TestExtractorRecordsTheFilesThatAreNotFound checks the files
+			// that are looked for and not found.
+			cmpopts.IgnoreFields(tg.Module{}, "Absent"),
 			cmpopts.IgnoreFields(tg.UndeterminedRead{}, "Range"),
 			cmpopts.EquateComparable(project.Path{}), cmpopts.IgnoreUnexported(tg.Module{})); diff != "" {
 			t.Errorf("Diff (want [+], got [-]): %s", diff)

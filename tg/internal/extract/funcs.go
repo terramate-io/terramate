@@ -307,7 +307,8 @@ func (s *scope) findInParentFoldersFunc() function.Function {
 }
 
 // findInParentFolders looks for the file in the folders above the current
-// configuration, as Terragrunt does.
+// configuration, as Terragrunt does. The files that it does not find on the
+// way are recorded as absent.
 func (s *scope) findInParentFolders(params []string) (string, bool) {
 	dir := filepath.Dir(s.cfgPath)
 	for i := 0; i < maxParentFolders; i++ {
@@ -317,15 +318,31 @@ func (s *scope) findInParentFolders(params []string) (string, bool) {
 		}
 		dir = parent
 
-		candidate := defaultConfigPath(dir)
-		if len(params) > 0 {
-			candidate = filepath.Join(dir, filepath.FromSlash(params[0]))
+		if len(params) == 0 {
+			// Either of the names of a configuration file is found.
+			lookedAt := configLookup(dir)
+			found := lookedAt[len(lookedAt)-1]
+			if fileExists(found) {
+				s.recordAbsent(lookedAt[:len(lookedAt)-1])
+				return found, true
+			}
+			s.recordAbsent(lookedAt)
+			continue
 		}
+		candidate := filepath.Join(dir, filepath.FromSlash(params[0]))
 		if _, err := os.Stat(candidate); err == nil {
 			return candidate, true
 		}
+		s.recordAbsent([]string{candidate})
 	}
 	return "", false
+}
+
+// recordAbsent records files that were looked for and not found.
+func (s *scope) recordAbsent(paths []string) {
+	for _, path := range paths {
+		s.run.absent[filepath.Clean(path)] = struct{}{}
+	}
 }
 
 func (s *scope) pathRelativeToInclude(params []string) (string, error) {
