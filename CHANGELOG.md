@@ -20,6 +20,13 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
 - Backward compatibility in versions `0.0.z` is **not guaranteed** when `z` is increased.
 - Backward compatibility in versions `0.y.z` is **not guaranteed** when `y` is increased.
 
+## Unreleased
+
+### Fixed
+
+- Fix Terramate taking a repository without a remote as one with a remote when the git config has a key that contains `remote.`, e.g. `includeIf "hasconfig:remote.*.url:..."`.
+  Commands then failed with `unable to reach remote default branch`.
+
 ## 0.17.4
 
 ### Fixed
