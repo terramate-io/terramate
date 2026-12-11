@@ -669,6 +669,11 @@ type scope struct {
 	// loadingIncludes is set while the include blocks are evaluated.
 	loadingIncludes bool
 
+	// notLoaded are the files that the scope includes or autoincludes and
+	// that failed to load, which only a configuration that fails to load
+	// has.
+	notLoaded []string
+
 	// autoinclude evaluates the autoinclude file that is merged into the
 	// file, if there is one.
 	autoinclude *scope

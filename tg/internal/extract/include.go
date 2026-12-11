@@ -102,21 +102,25 @@ func (s *scope) loadIncludes() error {
 
 		included, err := s.run.x.parse(inc.path)
 		if err != nil {
+			s.notLoaded = append(s.notLoaded, inc.path)
 			return errors.E(err, pathAttr.Expr.Range(), "reading the included configuration %s", inc.path)
 		}
 		if len(included.includes) > 0 {
+			s.notLoaded = append(s.notLoaded, inc.path)
 			return errors.E(included.includes[0].DefRange(),
 				"%s is included by %s and includes a configuration itself, but Terragrunt allows only one level of includes",
 				inc.path, s.file.path)
 		}
 		inc.scope = s.run.newScope(included, s.cfgPath)
 		inc.scope.includedBy = inc
+		// The include is kept if its autoinclude fails to load, so that
+		// the files that are loaded are swept.
+		s.includes = append(s.includes, inc)
 		if !s.isAutoinclude {
 			if err := inc.scope.loadAutoinclude(); err != nil {
 				return err
 			}
 		}
-		s.includes = append(s.includes, inc)
 	}
 	return nil
 }

@@ -22,7 +22,8 @@ type readConfig struct {
 	path string
 
 	// scope evaluates the configuration. It is nil if the configuration has
-	// no value to evaluate.
+	// no value to evaluate. If err is set, it holds what was loaded before
+	// the configuration failed to load.
 	scope *scope
 
 	evaluating bool
@@ -63,30 +64,28 @@ func (r *run) readConfig(path string) *readConfig {
 	r.sweepCommands = true
 	defer func() { r.sweepCommands = sweepCommands }()
 	s := r.newScope(f, path)
-	if err := s.loadIncludes(); err != nil {
-		read.err = err
-		return read
+	err = s.loadIncludes()
+	if err == nil {
+		err = s.loadAutoinclude()
 	}
-	if err := s.loadAutoinclude(); err != nil {
-		read.err = err
-		return read
+	if err == nil {
+		err = s.checkFeatureDefaults()
 	}
-	if err := s.checkFeatureDefaults(); err != nil {
-		read.err = err
-		return read
-	}
-	read.scope = s
+	// If the configuration fails to load, Terragrunt has read the files
+	// that it loaded before, and a change to them can make it load. So the
+	// scope is kept to sweep them, while the value is the error.
+	read.scope, read.err = s, err
 	return read
 }
 
-// sweep records the files that the configuration and its includes read. If
-// its includes cannot be determined, the files that they read cannot be
-// either.
+// sweep records the files that the configuration and its includes read,
+// also if it failed to load. If its includes cannot be determined, the files
+// that they read cannot be either.
 func (read *readConfig) sweep() {
+	if errors.IsKind(read.err, ErrUndetermined) {
+		read.run.addUndeterminedErr(read.err)
+	}
 	if read.scope == nil {
-		if errors.IsKind(read.err, ErrUndetermined) {
-			read.run.addUndeterminedErr(read.err)
-		}
 		return
 	}
 	for _, path := range read.scope.sweepConfig() {

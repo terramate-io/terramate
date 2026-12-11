@@ -6184,3 +6184,136 @@ dependency "x" {
 		}), "any change changes the module: %v", mod.UndeterminedReads)
 	}
 }
+
+// read_terragrunt_config fails on a configuration whose includes or
+// autoinclude fail to load, or that has a feature flag without default, and
+// try catches it. Terragrunt reads the files that it loads before it fails,
+// and a change to them can make the read succeed, which changes the value
+// of the try. So the module depends on them.
+func TestExtractorTracksTheFilesOfAConfigurationReadThatFails(t *testing.T) {
+	t.Parallel()
+
+	const (
+		reader = `f:app/terragrunt.hcl:locals {
+  name = try(read_terragrunt_config("../shared/cfg.hcl").locals.name, "fallback")
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+`
+		base = `f:shared/base.hcl:locals {
+  base = "b"
+}
+`
+		cfgLocals = `
+locals {
+  name = "new"
+}
+`
+		includeBase = `include "base" {
+  path = "base.hcl"
+}
+`
+		includeOther = `
+include "other" {
+  path = "other.hcl"
+}
+`
+	)
+
+	type testcase struct {
+		name          string
+		layout        []string
+		wantDependsOn []string
+	}
+
+	for _, tc := range []testcase{
+		{
+			name: "included file with a feature flag without default",
+			layout: []string{
+				`f:shared/cfg.hcl:` + includeBase + cfgLocals,
+				`f:shared/base.hcl:feature "x" {}
+`,
+			},
+			wantDependsOn: []string{"/shared/cfg.hcl", "/shared/base.hcl"},
+		},
+		{
+			name: "included file that is not valid",
+			layout: []string{
+				`f:shared/cfg.hcl:` + includeBase + includeOther + cfgLocals,
+				base,
+				`f:shared/other.hcl:locals {
+`,
+			},
+			wantDependsOn: []string{"/shared/cfg.hcl", "/shared/base.hcl", "/shared/other.hcl"},
+		},
+		{
+			name: "included file that does not exist",
+			layout: []string{
+				`f:shared/cfg.hcl:` + includeBase + includeOther + cfgLocals,
+				base,
+			},
+			wantDependsOn: []string{"/shared/cfg.hcl", "/shared/base.hcl", "/shared/other.hcl"},
+		},
+		{
+			name: "included file that includes a file",
+			layout: []string{
+				`f:shared/cfg.hcl:` + includeBase + includeOther + cfgLocals,
+				base,
+				`f:shared/other.hcl:` + includeBase,
+			},
+			wantDependsOn: []string{"/shared/cfg.hcl", "/shared/base.hcl", "/shared/other.hcl"},
+		},
+		{
+			name: "autoinclude file that is not valid",
+			layout: []string{
+				`f:shared/cfg.hcl:` + cfgLocals,
+				`f:shared/terragrunt.autoinclude.hcl:locals {
+`,
+			},
+			wantDependsOn: []string{"/shared/cfg.hcl", "/shared/terragrunt.autoinclude.hcl"},
+		},
+		{
+			name: "autoinclude file whose included file does not exist",
+			layout: []string{
+				`f:shared/cfg.hcl:` + cfgLocals,
+				`f:shared/terragrunt.autoinclude.hcl:` + includeBase + includeOther,
+				base,
+			},
+			wantDependsOn: []string{
+				"/shared/cfg.hcl", "/shared/terragrunt.autoinclude.hcl",
+				"/shared/base.hcl", "/shared/other.hcl",
+			},
+		},
+		{
+			name: "autoinclude file of an included file that is not valid",
+			layout: []string{
+				`f:shared/cfg.hcl:include "base" {
+  path = "../inc/base.hcl"
+}
+` + cfgLocals,
+				`f:inc/base.hcl:locals {
+  base = "b"
+}
+`,
+				`f:inc/terragrunt.autoinclude.hcl:locals {
+`,
+			},
+			wantDependsOn: []string{"/shared/cfg.hcl", "/inc/base.hcl", "/inc/terragrunt.autoinclude.hcl"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree(append([]string{reader}, tc.layout...))
+			mod, isModule, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
+			assert.NoError(t, err)
+			assert.IsTrue(t, isModule)
+			for _, file := range tc.wantDependsOn {
+				assert.IsTrue(t, slices.Contains(mod.DependsOn, project.NewPath(file)),
+					"the module does not depend on %s, only on %v", file, mod.DependsOn)
+			}
+		})
+	}
+}

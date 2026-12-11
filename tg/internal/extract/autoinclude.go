@@ -5,6 +5,7 @@ package extract
 
 import (
 	"path/filepath"
+	"slices"
 
 	"github.com/terramate-io/terramate/errors"
 	"github.com/zclconf/go-cty/cty"
@@ -45,15 +46,15 @@ func (s *scope) loadAutoinclude() error {
 	s.run.autoincluded = true
 	f, err := s.run.x.parse(path)
 	if err != nil {
+		s.notLoaded = append(s.notLoaded, path)
 		return errors.E(err, "reading the autoinclude configuration %s", path)
 	}
 	auto := s.run.newScope(f, s.cfgPath)
 	auto.isAutoinclude = true
-	if err := auto.loadIncludes(); err != nil {
-		return err
-	}
+	// The autoinclude is kept if its includes fail to load, so that the
+	// files that are loaded are swept.
 	s.autoinclude = auto
-	return nil
+	return auto.loadIncludes()
 }
 
 // mergeAutoinclude merges the autoinclude of the scope into cfg, which is
@@ -122,13 +123,14 @@ func mergeValues(base, override map[string]cty.Value, deep bool) map[string]cty.
 
 // sweepConfig records the files that the file of the scope, its includes and
 // their autoincludes read. It returns the files that are included, which are
-// parts of the configuration.
+// parts of the configuration, and the ones that failed to load.
 func (s *scope) sweepConfig() []string {
 	s.sweep()
 	scopes := []*scope{s}
-	var included []string
+	included := slices.Clone(s.notLoaded)
 	for _, inc := range s.includes {
 		included = append(included, inc.path)
+		included = append(included, inc.scope.notLoaded...)
 		inc.scope.sweep()
 		scopes = append(scopes, inc.scope)
 	}
@@ -138,6 +140,7 @@ func (s *scope) sweepConfig() []string {
 			continue
 		}
 		included = append(included, auto.file.path)
+		included = append(included, auto.notLoaded...)
 		auto.sweep()
 		for _, inc := range auto.includes {
 			included = append(included, inc.path)
