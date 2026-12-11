@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/hashicorp/go-version"
+	"github.com/terramate-io/hcl/v2"
 	"github.com/terramate-io/hcl/v2/hclsyntax"
 	"github.com/terramate-io/terramate/errors"
 	"github.com/zclconf/go-cty/cty"
@@ -34,6 +35,10 @@ type readConfig struct {
 	evaluating bool
 	evaluated  bool
 
+	// sweepReread is set if the sweep read the file again because its
+	// version changed. A version that changes again is not read again.
+	sweepReread bool
+
 	val     cty.Value
 	reasons []string
 	err     error
@@ -44,12 +49,25 @@ type readConfig struct {
 // only evaluated when it is asked for. Terragrunt reads the file again once a
 // command creates or changes it, so it is read again then, unless it is being
 // read, which is a cycle.
+//
+// The sweep reads a file whose version changed at most once more. A command
+// that changes the file each time that the sweep runs it would leave another
+// version to sweep each time, and Terragrunt, which evaluates the reads
+// within each other, fails on such a cycle or does not stop. The files that
+// the further versions read are not determined.
 func (r *run) readConfig(path string) *readConfig {
 	current := versionOf(path)
-	if read, ok := r.readConfigs[path]; ok && (read.version == current || read.loading || read.evaluating) {
-		return read
+	existing, ok := r.readConfigs[path]
+	if ok && (existing.version == current || existing.loading || existing.evaluating) {
+		return existing
 	}
-	read := &readConfig{run: r, path: path, version: current}
+	if ok && existing.sweepReread {
+		r.addUndetermined(hcl.Range{Filename: path, Start: hcl.InitialPos, End: hcl.InitialPos},
+			[]string{fmt.Sprintf("%s changes each time that it is read, so the files "+
+				"that its versions read cannot be determined", path)})
+		return existing
+	}
+	read := &readConfig{run: r, path: path, version: current, sweepReread: ok && r.sweeping}
 	r.readConfigs[path] = read
 
 	switch filepath.Base(path) {
