@@ -74,28 +74,53 @@ func FeatureArgs(command []string, known func(arg string) (prefix string, whole 
 	if program, whole := known(command[0]); whole && !isTerragrunt(program) {
 		return nil
 	}
-	args := []string{command[0]}
+	// An argument that is not known can be an option that takes the next
+	// argument as its value, or not, so the arguments are read both ways:
+	// readAsArg tells if some reading takes an argument as an argument and
+	// not as the value of an option, and keep if some reading needs it.
+	readAsArg := make([]bool, len(command)+2)
+	keep := make([]bool, len(command))
+	readAsArg[1] = true
 	options := false
 	for i := 1; i < len(command); i++ {
-		arg := command[i]
-		prefix, whole := known(arg)
-		if whole && prefix == "--" {
-			break
-		}
-		option, bare := canBeFeatureOption(prefix, whole)
-		if !option && !(!whole && strings.HasPrefix("--", prefix)) {
+		if !readAsArg[i] {
 			continue
 		}
-		args = append(args, arg)
-		options = options || option
-		if bare && i+1 < len(command) {
-			// The value can be the next argument.
-			i++
-			args = append(args, command[i])
+		prefix, whole := known(command[i])
+		if whole && prefix == "--" {
+			// The options of Terragrunt end here, in this reading.
+			continue
+		}
+		// An argument that is not known can also be "--". The start of
+		// such an argument is a start of "--feature" too, so it is kept.
+		option, bare := canBeFeatureOption(prefix, whole)
+		if !option {
+			readAsArg[i+1] = true
+			continue
+		}
+		keep[i] = true
+		options = true
+		if !bare {
+			readAsArg[i+1] = true
+			continue
+		}
+		// The value can be the next argument.
+		if i+1 < len(command) {
+			keep[i+1] = true
+		}
+		readAsArg[i+2] = true
+		if !whole {
+			readAsArg[i+1] = true
 		}
 	}
 	if !options {
 		return nil
+	}
+	args := []string{command[0]}
+	for i := 1; i < len(command); i++ {
+		if keep[i] {
+			args = append(args, command[i])
+		}
 	}
 	return args
 }

@@ -81,11 +81,59 @@ func TestFeatureArgsOfACommandLineNotKnownYet(t *testing.T) {
 		{command: "terragrunt plan --f${opt}", want: "terragrunt,--f${opt}"},
 		{command: "terragrunt plan --v${opt} a=1", want: ""},
 		{command: "terragrunt plan -${sep} --feature=a=1", want: "terragrunt,-${sep},--feature=a=1"},
+		// The next argument is the value of the argument not known, or an
+		// argument of its own, so it is kept for both.
+		{command: "terragrunt ${action} --feature env=qa", want: "terragrunt,${action},--feature,env=qa"},
+		{command: "terragrunt ${action} --feature=a=1 --feature b=2", want: "terragrunt,${action},--feature=a=1,--feature,b=2"},
+		{command: "terragrunt ${a} ${b} --feature c=1", want: "terragrunt,${a},${b},--feature,c=1"},
+		{command: "terragrunt ${opt} -- --feature=a=1", want: "terragrunt,${opt},--,--feature=a=1"},
+		{command: "terragrunt ${opt} -var=x --feature=a=1", want: "terragrunt,${opt},-var=x,--feature=a=1"},
+		{command: "terragrunt ${opt} plan -- --feature=a=1", want: "terragrunt,${opt},plan"},
 		// A program that is not known can be Terragrunt.
 		{command: "${tg} plan --feature=a=1 -var=a=${a}", want: "${tg},--feature=a=1"},
 		{command: "${tg} plan -var=a=${a}", want: ""},
 	} {
 		got := tg.FeatureArgs(strings.Fields(tc.command), known)
 		assert.EqualStrings(t, tc.want, strings.Join(got, ","), tc.command)
+	}
+}
+
+func TestFeatureArgsGiveTheFlagsOfTheWholeCommandLine(t *testing.T) {
+	t.Parallel()
+
+	known := func(arg string) (string, bool) {
+		if i := strings.IndexByte(arg, '$'); i >= 0 {
+			return arg[:i], false
+		}
+		return arg, true
+	}
+	// The values that ${x} and ${y} can take, among them the options
+	// that take a value, and the end of the options.
+	values := []string{"plan", "--feature", "--feature=v=0", "-var", "--", "--config"}
+	for _, command := range []string{
+		"terragrunt ${x} --feature env=qa",
+		"terragrunt ${x} ${y} --feature env=qa",
+		"terragrunt ${x} -- --feature env=qa",
+		"terragrunt ${x} --feature -- --feature=b=2",
+		"terragrunt plan ${x} a=1 --feature=b=2 ${y} c=3",
+		"terragrunt --feature ${x} ${y} --feature d=4",
+		"terragrunt ${x} -var=a=${y} --feature e=5",
+	} {
+		for _, x := range values {
+			for _, y := range values {
+				eval := func(args []string) []string {
+					out := make([]string, len(args))
+					for i, arg := range args {
+						out[i] = strings.NewReplacer("${x}", x, "${y}", y).Replace(arg)
+					}
+					return out
+				}
+				args := strings.Fields(command)
+				want := tg.FeatureFlags(eval(args))
+				got := tg.FeatureFlags(eval(tg.FeatureArgs(args, known)))
+				assert.EqualStrings(t, strings.Join(want, ","), strings.Join(got, ","),
+					"%s with x=%s y=%s", command, x, y)
+			}
+		}
 	}
 }
