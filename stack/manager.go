@@ -61,28 +61,7 @@ type (
 			// warned about, because their local sources are not
 			// directories.
 			missingSources map[project.Path]struct{}
-
-			// realRootDir is the root directory with its symbolic links
-			// evaluated.
-			realRootDir string
-
-			// dirs are the directories that the dependencies of
-			// Terragrunt modules resolve to.
-			dirs map[project.Path]resolvedDir
 		}
-	}
-
-	// resolvedDir is the directory in the project that a path resolves to,
-	// following symbolic links.
-	resolvedDir struct {
-		path  project.Path
-		isDir bool
-		// gone is true if the path is a link to a directory in the project
-		// that does not exist, e.g. because its last file was deleted.
-		gone bool
-		// unresolved is true if the links of the path cannot be followed,
-		// e.g. because they loop. What is read there is not known.
-		unresolved bool
 	}
 
 	// ChangeConfig is the configuration for the ListChanged method.
@@ -806,7 +785,7 @@ func (m *Manager) tgModuleChanged(
 		// move on. Fast path.
 		depTree, depTreeFound := m.root.Lookup(dep)
 		if depTreeFound {
-			if changed, why := stackChanged(tgMod, dep, dep, depTree, stackSet); changed {
+			if changed, why := stackChanged(tgMod, dep, depTree, stackSet); changed {
 				return true, why, nil
 			}
 		}
@@ -824,54 +803,21 @@ func (m *Manager) tgModuleChanged(
 		if err != nil && !missing {
 			return false, "", errors.E(ErrListChanged, "checking if Terragrunt module changes", err)
 		}
-		if err == nil && !info.IsDir() && info.Mode()&fs.ModeSymlink == 0 {
+		if err == nil && !info.IsDir() {
 			// if it's not a directory, then if changed it shall have been detected by the changedFiles.
+			// A symbolic link is not followed: a change below its target
+			// does not change the module.
 			continue
 		}
 
-		// Git reports a change in a directory read through a symbolic
-		// link at the path of the target, so the files of the target are
-		// checked too.
-		dirs := []project.Path{dep}
-		gone := missing
-		if !missing {
-			r, err := m.resolveDir(dep, depAbsPath)
-			if err != nil {
-				return false, "", errors.E(ErrListChanged, "checking if Terragrunt module changes", err)
-			}
-			switch {
-			case r.unresolved:
-				return true, fmt.Sprintf("module %q reads %q, whose symbolic links Terramate cannot resolve", tgMod.Path, dep), nil
-			case r.gone:
-				// A link to a directory that is gone: a file deleted there
-				// is a change.
-				dirs = append(dirs, r.path)
-				gone = true
-			case !r.isDir:
-				continue
-			case r.path != dep:
-				target := r.path
-				dirs = append(dirs, target)
-				if targetTree, ok := m.root.Lookup(target); ok {
-					depTree, depTreeFound = targetTree, true
-					if changed, why := stackChanged(tgMod, dep, target, depTree, stackSet); changed {
-						return true, why, nil
-					}
-				}
-			}
-		}
-
 		// The dep is a directory, or it is gone. If it is gone, it was a
-		// directory if a file in it changed: its last file was deleted. The
-		// same holds for the target of a link that is gone.
+		// directory if a file in it changed: its last file was deleted.
 		for _, file := range changedFiles {
-			for _, dir := range dirs {
-				if file.HasDirPrefix(dir.String()) {
-					return true, fmt.Sprintf("module %q changed because %q changed", tgMod.Path, dep), nil
-				}
+			if file.HasDirPrefix(dep.String()) {
+				return true, fmt.Sprintf("module %q changed because %q changed", tgMod.Path, dep), nil
 			}
 		}
-		if gone {
+		if missing {
 			continue
 		}
 
@@ -926,17 +872,16 @@ func (m *Manager) tgModuleChanged(
 	return false, "", nil
 }
 
-// stackChanged tells if the module tgMod changed because it reads dep, whose
-// directory is dir, and the stack there changed, and why. A stack in
-// stackSet changed. A stack with a Terragrunt stack file changes with any
+// stackChanged tells if the module tgMod changed because it reads dep, and
+// the stack there changed, and why. A stack in stackSet changed. A stack with a Terragrunt stack file changes with any
 // change, even if ListChanged has not checked it yet.
 func stackChanged(
-	tgMod *tg.Module, dep, dir project.Path, tree *config.Tree, stackSet map[project.Path]Entry,
+	tgMod *tg.Module, dep project.Path, tree *config.Tree, stackSet map[project.Path]Entry,
 ) (changed bool, why string) {
 	if !tree.IsStack() {
 		return false, ""
 	}
-	if _, ok := stackSet[dir]; ok {
+	if _, ok := stackSet[dep]; ok {
 		return true, fmt.Sprintf("module %q changed because %q changed", tgMod.Path, dep)
 	}
 	if tree.HasTerragruntStackFile() {
@@ -962,107 +907,6 @@ func (m *Manager) notDirSource(modDir, source string) (project.Path, bool) {
 		return project.PrjAbsPath(rootdir, srcAbsPath), true
 	}
 	return project.Path{}, false
-}
-
-// resolveDir returns the directory in the project that dep, which exists at
-// depAbsPath, resolves to when its symbolic links are followed. It is dep if
-// the path has no link. isDir is false if dep is not a directory, or is a
-// link to a directory outside of the project, which change detection does
-// not track. gone is true if dep is a link to a path in the project that
-// does not exist. unresolved is true if its links cannot be followed.
-func (m *Manager) resolveDir(dep project.Path, depAbsPath string) (resolvedDir, error) {
-	if r, ok := m.cache.dirs[dep]; ok {
-		return r, nil
-	}
-	r, err := m.evalDir(dep, depAbsPath)
-	if err != nil {
-		return resolvedDir{}, err
-	}
-	if m.cache.dirs == nil {
-		m.cache.dirs = map[project.Path]resolvedDir{}
-	}
-	m.cache.dirs[dep] = r
-	return r, nil
-}
-
-func (m *Manager) evalDir(dep project.Path, depAbsPath string) (resolvedDir, error) {
-	rootdir := m.cache.realRootDir
-	if rootdir == "" {
-		var err error
-		rootdir, err = filepath.EvalSymlinks(m.root.HostDir())
-		if err != nil {
-			return resolvedDir{}, errors.E(err, "evaluating symlinks in %q", m.root.HostDir())
-		}
-		m.cache.realRootDir = rootdir
-	}
-	inProject := func(path string) bool {
-		return path == rootdir || strings.HasPrefix(path, rootdir+string(filepath.Separator))
-	}
-
-	resolved, err := filepath.EvalSymlinks(depAbsPath)
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		// A link to nothing. Its target is gone, e.g. a directory whose
-		// last file was deleted, and a file deleted there is a change.
-		target, ok := danglingTarget(depAbsPath)
-		if !ok || !inProject(target) {
-			return resolvedDir{}, nil
-		}
-		return resolvedDir{path: project.PrjAbsPath(rootdir, target), gone: true}, nil
-	}
-	if err != nil {
-		// The links loop, or one cannot be read. Terramate cannot tell
-		// what the module reads there, nor what it read before a link
-		// changed.
-		printer.Stderr.WarnWithDetails(
-			"Terramate change detection cannot resolve a symbolic link. Marking the module as changed",
-			errors.E(err, "The path %s cannot be resolved", dep),
-		)
-		return resolvedDir{unresolved: true}, nil
-	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return resolvedDir{}, errors.E(err, "checking %q", resolved)
-	}
-	if !info.IsDir() {
-		return resolvedDir{}, nil
-	}
-
-	if !inProject(resolved) {
-		printer.Stderr.WarnWithDetails(
-			"Terramate change detection cannot track files outside the project. Ignoring",
-			errors.E("The directory %s links to %q, which is outside project root %q", dep, resolved, rootdir),
-		)
-		return resolvedDir{}, nil
-	}
-	return resolvedDir{path: project.PrjAbsPath(rootdir, resolved), isDir: true}, nil
-}
-
-// danglingTarget returns the path that the link at path points to, whose
-// target does not exist, with the links of its existing part followed. It
-// returns false if path is no link.
-func danglingTarget(path string) (string, bool) {
-	link, err := os.Readlink(path)
-	if err != nil {
-		return "", false
-	}
-	if !filepath.IsAbs(link) {
-		link = filepath.Join(filepath.Dir(path), link)
-	}
-	// Follow the links of the part of the target that exists: the rest
-	// does not exist, so it has no links.
-	existing, rest := filepath.Clean(link), ""
-	for {
-		resolved, err := filepath.EvalSymlinks(existing)
-		if err == nil {
-			return filepath.Join(resolved, rest), true
-		}
-		parent := filepath.Dir(existing)
-		if parent == existing {
-			return "", false
-		}
-		rest = filepath.Join(filepath.Base(existing), rest)
-		existing = parent
-	}
 }
 
 // notDirSourceChanged tells why the Terragrunt module, whose local source src
