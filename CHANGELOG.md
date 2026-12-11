@@ -39,7 +39,8 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
 
 - (**BREAKING CHANGE**) Replace the embedded Terragrunt library with Terramate's own reader of Terragrunt configurations.
   - Terramate makes no AWS calls, decrypts no SOPS files and runs `run_cmd()` only when it needs the result.
-    A value it cannot know is an error only if the source, an `include` or a needed `dependency` of a module uses it.
+    A value it cannot know is an error only if an `include` or a needed `dependency` of a module uses it.
+    A module whose source uses one is reported as changed, with a warning.
   - A Terragrunt stack is reported as changed, with a warning, if Terramate cannot determine a file that its module reads.
   - A relative path in `file()` resolves against the directory of the file that contains the call, as in Terragrunt.
   - A `dependency` block that overrides an included block by name only counts with its own path.
@@ -60,6 +61,8 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
   - Terramate does not read stack files yet, so such a stack is reported as changed, with a warning, whenever any file changed.
 - Fix Terramate reading `terragrunt.hcl.json` instead of `terragrunt.hcl` in a directory with both, depending on the file system.
 - Fix Terragrunt change detection being off when the stacks only have `terragrunt.hcl.json` files.
+- Fix missed changes of a Terragrunt module whose source uses `get_terraform_command()`, which Terramate took as an empty string.
+- Fix `terramate list --changed` failing when the local source of a Terragrunt module does not exist or was deleted.
 
 ## 0.17.4
 
