@@ -321,6 +321,47 @@ inputs = {
 			},
 		},
 		{
+			// Terragrunt replaces an extra_arguments block of an include
+			// with the one of the same name, under a deep merge too, so the
+			// var files of the include are not passed.
+			name: "extra_arguments that override the ones of a deep merged include",
+			layout: []string{
+				`f:parent.tfvars:a = 1`,
+				`f:app/child.tfvars:b = 2`,
+				`f:root.hcl:terraform {
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_parent_terragrunt_dir()}/parent.tfvars"]
+  }
+}
+`,
+				`f:app/terragrunt.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/child.tfvars"]
+  }
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/app"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/app/terragrunt.hcl"),
+						DependsOn:  paths("/app/child.tfvars", "/root.hcl"),
+					},
+				},
+			},
+		},
+		{
 			// OpenTofu renders a template with its own functions, so the
 			// files that a template reads are recorded separately.
 			name: "module depends on the files that its templates read",

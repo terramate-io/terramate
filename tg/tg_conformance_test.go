@@ -559,6 +559,34 @@ terraform {
 			},
 		},
 		{
+			name: "extra_arguments that override the ones of a deep merged include",
+			layout: []string{
+				`f:parent.tfvars:a = 1`,
+				`f:app/child.tfvars:b = 2`,
+				`f:root.hcl:terraform {
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_parent_terragrunt_dir()}/parent.tfvars"]
+  }
+}
+`,
+				`f:app/terragrunt.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/child.tfvars"]
+  }
+}
+`,
+			},
+		},
+		{
 			name: "template that reads a file",
 			layout: []string{
 				`f:units/app/tpl.tftpl:${name}-${trimspace(file("data.txt"))}`,
