@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/madlambda/spells/assert"
 	tm "github.com/terramate-io/terramate"
 	. "github.com/terramate-io/terramate/e2etests/internal/runner"
 	"github.com/terramate-io/terramate/test"
@@ -154,12 +155,8 @@ func TestNoTerraformOpenTofuOrTerragruntBinaryIsRun(t *testing.T) {
 			AssertRunResult(t, cli.Run(tc.args...), tc.want)
 
 			invocations, err := os.ReadFile(record)
-			if err == nil {
-				t.Fatalf("terramate %v ran: %s", tc.args, invocations)
-			}
-			if !os.IsNotExist(err) {
-				t.Fatalf("reading the record of invocations: %v", err)
-			}
+			assert.IsTrue(t, err != nil, "terramate %v ran: %s", tc.args, invocations)
+			assert.IsTrue(t, os.IsNotExist(err), "reading the record of invocations: %v", err)
 		})
 	}
 }

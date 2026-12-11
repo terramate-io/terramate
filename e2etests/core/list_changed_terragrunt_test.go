@@ -6,6 +6,7 @@ package core_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -17,6 +18,16 @@ import (
 
 func TestListChangedTerragruntStacks(t *testing.T) {
 	t.Parallel()
+
+	// undeterminedRead reads a file whose path Terramate cannot determine.
+	const undeterminedRead = `terraform {
+  source = "github.com/some/repo"
+}
+
+inputs = {
+  doc = file("${get_aws_account_id()}.txt")
+}
+`
 
 	type testcase struct {
 		name   string
@@ -94,14 +105,7 @@ func TestListChangedTerragruntStacks(t *testing.T) {
 			// that changed may be the one.
 			name: "module that reads a file whose path cannot be determined",
 			layout: []string{
-				`f:a/terragrunt.hcl:terraform {
-  source = "github.com/some/repo"
-}
-
-inputs = {
-  doc = file("${get_aws_account_id()}.txt")
-}
-`,
+				`f:a/terragrunt.hcl:` + undeterminedRead,
 				`f:b/terragrunt.hcl:` + Block("terraform",
 					Str("source", "github.com/some/repo"),
 				).String(),
@@ -111,7 +115,8 @@ inputs = {
 				Stdout: nljoin("a"),
 				StderrRegexes: []string{
 					`Warning: Terramate change detection cannot determine a file that a Terragrunt module reads\. Marking the module as changed`,
-					`The Terragrunt module /a reads a file whose path is not known at /a/terragrunt\.hcl:6,9: `,
+					regexp.QuoteMeta(`The Terragrunt module /a reads a file whose path is not known at /a/terragrunt.hcl:` +
+						test.PosOf(t, undeterminedRead, "file(") + `: `),
 					`Terramate does not call AWS for get_aws_account_id`,
 				},
 			},

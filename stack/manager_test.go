@@ -446,7 +446,7 @@ func TestListChangedTerragruntStackWithUndeterminedReadReason(t *testing.T) {
 	for _, want := range []string{
 		`module "/tg-stack"`,
 		"a file whose path cannot be determined",
-		"/tg-stack/terragrunt.hcl:6,9",
+		"/tg-stack/terragrunt.hcl:" + test.PosOf(t, undeterminedReadConfig, "file("),
 		"Terramate does not call AWS for get_aws_account_id",
 	} {
 		assert.IsTrue(t, strings.Contains(changed[0].Reason, want),
@@ -920,6 +920,17 @@ func singleTerragruntStackWithNoChangesRepo(t *testing.T) repository {
 	return repo
 }
 
+// undeterminedReadConfig is a Terragrunt configuration that reads a file whose
+// path Terramate cannot determine.
+const undeterminedReadConfig = `terraform {
+  source = "https://some.etc/prj"
+}
+
+inputs = {
+  doc = file("${get_aws_account_id()}.txt")
+}
+`
+
 // terragruntStackWithUndeterminedReadRepo creates a repository with a
 // Terragrunt stack that has no changes and reads a file whose path Terramate
 // cannot determine. If changeFile is set, a file that no stack is known to
@@ -942,14 +953,7 @@ func terragruntStackWithUndeterminedReadRepo(t *testing.T, changeFile bool) repo
 	g := test.NewGitWrapper(t, repo.Dir, []string{})
 	assert.NoError(t, g.Checkout("testbranch", true), "create branch failed")
 
-	test.WriteFile(t, stack, "terragrunt.hcl", `terraform {
-  source = "https://some.etc/prj"
-}
-
-inputs = {
-  doc = file("${get_aws_account_id()}.txt")
-}
-`)
+	test.WriteFile(t, stack, "terragrunt.hcl", undeterminedReadConfig)
 
 	assert.NoError(t, g.Add(repo.Dir), "add files")
 	assert.NoError(t, g.Commit("files"), "commit files")
