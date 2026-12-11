@@ -6,6 +6,7 @@ package stack
 import (
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -82,18 +83,46 @@ type (
 	// single module call, against cycles and repeated work.
 	moduleWalk struct {
 		// entered holds the absolute paths, as written, of the modules
-		// entered in this traversal. Each is walked at most once: a module
-		// entered before is either done or still being walked further up.
+		// entered in this traversal. A module entered before is either done
+		// or pending. A module whose walk was cut short by a symlink cycle
+		// leaves the set again, so another route can finish it.
 		entered map[string]bool
 		// active holds the real paths, with symlinks resolved, of the
-		// modules on the current call chain. A symlink to a parent directory
-		// yields a new written path on every call, so only the real path
-		// detects such a cycle. A real path leaves the set when its call
-		// returns: two paths to one directory can see different nested
-		// modules, so the second must still be walked.
-		active map[string]bool
+		// modules on the current call chain, with the entry order of the
+		// module walking each. A symlink to a parent directory yields a new
+		// written path on every call, so only the real path detects such a
+		// cycle. A real path leaves the set when its call returns: two paths
+		// to one directory can see different nested modules, so the second
+		// must still be walked.
+		active map[string]int
+		// pending holds, in entry order, the entered modules whose result
+		// depends on a module still being walked: the modules of a cycle
+		// stay pending until the walk of its first module ends, as in
+		// Tarjan's strongly connected components algorithm. order maps
+		// each pending module to its entry order.
+		pending []string
+		order   map[string]int
+		next    int
+	}
+
+	// walkDeps tells how the result of a module walk depends on the
+	// traversal it is part of.
+	walkDeps struct {
+		// complete is false if the walk skipped a module in this subtree:
+		// the result then depends on where the traversal started and is
+		// not cached.
+		complete bool
+		// low is the entry order of the earliest pending module this
+		// subtree skipped, or noLow.
+		low int
+		// cut is true if this subtree skipped a symlink path to a module
+		// directory that was still being walked through another path.
+		cut bool
 	}
 )
+
+// noLow is the walkDeps.low of a subtree that skipped no pending module.
+const noLow = math.MaxInt
 
 // parseModules is a variable so tests can count how often files are parsed.
 var parseModules = tf.ParseModules
@@ -600,7 +629,11 @@ func (m *Manager) filesApply(dir project.Path, apply func(fname string) error) (
 func (m *Manager) tfModuleChanged(
 	mod tf.Module, basedir string, gitBaseRef string, cache moduleChangeCache,
 ) (changed bool, why string, err error) {
-	walk := moduleWalk{entered: map[string]bool{}, active: map[string]bool{}}
+	walk := &moduleWalk{
+		entered: map[string]bool{},
+		active:  map[string]int{},
+		order:   map[string]int{},
+	}
 	res, _, err := m.checkTFModule(mod, basedir, gitBaseRef, walk, cache)
 	if err != nil {
 		return false, "", err
@@ -609,16 +642,16 @@ func (m *Manager) tfModuleChanged(
 }
 
 // checkTFModule implements tfModuleChanged. The walk guards the current
-// traversal against cycles and repeated work. It returns complete=false if
-// the walk skipped a module in this subtree: the result then depends on
-// where the traversal started and is not cached.
+// traversal against cycles and repeated work. The returned deps tell how
+// the result depends on the rest of the traversal.
 func (m *Manager) checkTFModule(
-	mod tf.Module, basedir string, gitBaseRef string, walk moduleWalk, cache moduleChangeCache,
-) (res moduleChange, complete bool, err error) {
+	mod tf.Module, basedir string, gitBaseRef string, walk *moduleWalk, cache moduleChangeCache,
+) (res moduleChange, deps walkDeps, err error) {
+	final := walkDeps{complete: true, low: noLow}
 	if !mod.IsLocal() {
 		// if the source is a remote path (URL, VCS path, S3 bucket, etc) then
 		// we assume it's not changed.
-		return moduleChange{}, true, nil
+		return moduleChange{}, final, nil
 	}
 
 	modAbsPath := filepath.Join(basedir, mod.Source)
@@ -628,21 +661,25 @@ func (m *Manager) checkTFModule(
 			"module at %q references path %s (abspath %s) outside of the project root",
 			basedir, mod.Source, modAbsPath,
 		))
-		return moduleChange{}, true, nil
+		return moduleChange{}, final, nil
 	}
 
 	// The cache key is the absolute path as written, not the symlink
 	// resolved one: changed files and nested sources are matched against it,
 	// so a module reached through a symlink can differ from its target.
 	if cached, ok := cache[modAbsPath]; ok {
-		return cached, true, nil
+		return cached, final, nil
 	}
 
 	if walk.entered[modAbsPath] {
-		// Entered before in this traversal and not cached: it is still
-		// being walked further up (a cycle), or it was found unchanged by a
-		// walk that a cycle cut short. Either way that walk covers its tree.
-		return moduleChange{}, false, nil
+		// Entered before in this traversal and not cached: it is pending,
+		// so this subtree depends on its walk, or it is done and its walk
+		// covered its tree.
+		low := noLow
+		if order, ok := walk.order[modAbsPath]; ok {
+			low = order
+		}
+		return moduleChange{}, walkDeps{low: low}, nil
 	}
 
 	modPath := project.PrjAbsPath(m.root.HostDir(), modAbsPath)
@@ -652,34 +689,39 @@ func (m *Manager) checkTFModule(
 	// TODO(i4k): resolve symlinks
 
 	if err != nil || !st.IsDir() {
-		return moduleChange{}, false, errors.E("\"source\" path %q is not a directory", modAbsPath)
+		return moduleChange{}, walkDeps{}, errors.E("\"source\" path %q is not a directory", modAbsPath)
 	}
 
 	changedFiles, err := m.changedFiles(gitBaseRef)
 	if err != nil {
-		return moduleChange{}, false, err
+		return moduleChange{}, walkDeps{}, err
 	}
 	for _, changedFile := range changedFiles {
 		if changedFile.HasDirPrefix(modPath.String()) {
 			res = moduleChange{changed: true}
 			cache[modAbsPath] = res
-			return res, true, nil
+			return res, final, nil
 		}
 	}
 
 	realPath, err := filepath.EvalSymlinks(modAbsPath)
 	if err != nil {
-		return moduleChange{}, false, errors.E(err, "resolving symlinks of module path %q", modAbsPath)
+		return moduleChange{}, walkDeps{}, errors.E(err, "resolving symlinks of module path %q", modAbsPath)
 	}
-	if walk.active[realPath] {
+	if order, ok := walk.active[realPath]; ok {
 		// The directory is being walked further up the call chain: a cycle.
-		return moduleChange{}, false, nil
+		// The modules walked since then are only cut short while it is.
+		return moduleChange{}, walkDeps{low: order, cut: true}, nil
 	}
 
+	order := walk.next
+	walk.next++
 	walk.entered[modAbsPath] = true
-	walk.active[realPath] = true
+	walk.order[modAbsPath] = order
+	walk.pending = append(walk.pending, modAbsPath)
+	walk.active[realPath] = order
 	defer delete(walk.active, realPath)
-	complete = true
+	deps = walkDeps{complete: true, low: order}
 
 	err = m.filesApply(modPath, func(fname string) error {
 		if res.changed {
@@ -695,11 +737,13 @@ func (m *Manager) checkTFModule(
 		}
 
 		for _, mod2 := range modules {
-			child, childComplete, err := m.checkTFModule(mod2, modAbsPath, gitBaseRef, walk, cache)
+			child, childDeps, err := m.checkTFModule(mod2, modAbsPath, gitBaseRef, walk, cache)
 			if err != nil {
 				return err
 			}
-			complete = complete && childComplete
+			deps.complete = deps.complete && childDeps.complete
+			deps.low = min(deps.low, childDeps.low)
+			deps.cut = deps.cut || childDeps.cut
 
 			if child.changed {
 				res = moduleChange{
@@ -714,16 +758,43 @@ func (m *Manager) checkTFModule(
 	})
 
 	if err != nil {
-		return moduleChange{}, false, err
+		return moduleChange{}, walkDeps{}, err
+	}
+
+	if deps.low == order {
+		// No module walked further up was skipped: this walk ends the
+		// modules pending since it was entered.
+		walk.finish(modAbsPath, deps.cut)
+		deps.low = noLow
+		deps.cut = false
 	}
 
 	// An unchanged result is only final if nothing was skipped by the walk.
 	// A changed result found after a skip may name a different path than a
 	// traversal starting elsewhere would, so it is not cached either.
-	if complete {
+	if deps.complete {
 		cache[modAbsPath] = res
 	}
-	return res, complete, nil
+	return res, deps, nil
+}
+
+// finish ends the walk of the pending module at path and of the modules
+// pending after it. If their walks cut a symlink cycle, the modules after
+// path leave entered: they were cut short only because path was being
+// walked, so another route that reaches them must walk them again. The
+// module at path stays entered: its own walk always cuts the same cycles.
+func (w *moduleWalk) finish(path string, cut bool) {
+	for {
+		last := w.pending[len(w.pending)-1]
+		w.pending = w.pending[:len(w.pending)-1]
+		delete(w.order, last)
+		if last == path {
+			return
+		}
+		if cut {
+			delete(w.entered, last)
+		}
+	}
 }
 
 // reason renders why a changed module, called with the given source, changed.

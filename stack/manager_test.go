@@ -2078,6 +2078,70 @@ func TestListChangedLocalModuleSymlinkAliases(t *testing.T) {
 				},
 			},
 		},
+		{
+			// a/link and b/link both point to shared. The walk through
+			// a/link reaches m, whose call to b/link is cut because shared
+			// is still being walked. top then calls m again, and the route
+			// top -> m -> b/link -> b/leaf must still be walked.
+			name: "alias cut short by another alias",
+			base: map[string]string{
+				"modules/.tmskip":        "",
+				"modules/top/main.tf":    moduleCall("../a/link", "../m"),
+				"modules/shared/main.tf": moduleCall("../../m", "../leaf"),
+				"modules/m/main.tf":      moduleCall("../b/link"),
+				"modules/a/leaf/main.tf": "# a leaf",
+				"modules/b/leaf/main.tf": "# b leaf",
+				"stack/stack.tm.hcl":     "stack {}",
+				"stack/main.tf":          moduleCall("../modules/top"),
+			},
+			links: map[string]string{
+				"modules/a/link": "../shared",
+				"modules/b/link": "../shared",
+			},
+			changes: map[string]string{"modules/b/leaf/main.tf": "# b leaf changed"},
+			want: []changedStackWant{
+				{
+					dir: "/stack",
+					reason: `stack changed because "../modules/top" changed because ` +
+						`module "../modules/top" changed because ../modules/top changed because ` +
+						`module "../m" changed because ../m changed because ` +
+						`module "../b/link" changed because ../b/link changed because ` +
+						`module "../leaf" has unmerged changes   `,
+				},
+			},
+		},
+		{
+			// As above, but y, called later by top, only reaches the cut
+			// through the cycle x -> y -> x, so y's walk is cut short too.
+			name: "cycle member cut short by another alias",
+			base: map[string]string{
+				"modules/.tmskip":        "",
+				"modules/top/main.tf":    moduleCall("../a/link", "../y"),
+				"modules/shared/main.tf": moduleCall("../../x", "../leaf"),
+				"modules/x/main.tf":      moduleCall("../y", "../b/link"),
+				"modules/y/main.tf":      moduleCall("../x"),
+				"modules/a/leaf/main.tf": "# a leaf",
+				"modules/b/leaf/main.tf": "# b leaf",
+				"stack/stack.tm.hcl":     "stack {}",
+				"stack/main.tf":          moduleCall("../modules/top"),
+			},
+			links: map[string]string{
+				"modules/a/link": "../shared",
+				"modules/b/link": "../shared",
+			},
+			changes: map[string]string{"modules/b/leaf/main.tf": "# b leaf changed"},
+			want: []changedStackWant{
+				{
+					dir: "/stack",
+					reason: `stack changed because "../modules/top" changed because ` +
+						`module "../modules/top" changed because ../modules/top changed because ` +
+						`module "../y" changed because ../y changed because ` +
+						`module "../x" changed because ../x changed because ` +
+						`module "../b/link" changed because ../b/link changed because ` +
+						`module "../leaf" has unmerged changes    `,
+				},
+			},
+		},
 	} {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
