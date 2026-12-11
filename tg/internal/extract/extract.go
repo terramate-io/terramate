@@ -173,18 +173,40 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	if r == nil {
 		return facts, err
 	}
+	runs := []*run{r}
 	envFeaturesIgnored := r.envFeaturesIgnored
 	if r.autoincluded {
 		older, olderRun, olderErr := x.load(cfgfile, env, loadOptions{ignoreAutoinclude: true})
+		runs = append(runs, olderRun)
 		envFeaturesIgnored = envFeaturesIgnored || (olderRun != nil && olderRun.envFeaturesIgnored)
 		facts, err = combineFacts(cfgfile, autoincludeSplit, facts, err, older, olderErr)
 	}
-	if !envFeaturesIgnored {
-		return facts, err
+	if envFeaturesIgnored {
+		// Terragrunt 0.82.0 ignores the autoinclude files too.
+		merged, mergedRun, mergedErr := x.load(cfgfile, env, loadOptions{mergeEnvFeatures: true, ignoreAutoinclude: true})
+		runs = append(runs, mergedRun)
+		facts, err = combineFacts(cfgfile, featureSplit, facts, err, merged, mergedErr)
 	}
-	// Terragrunt 0.82.0 ignores the autoinclude files too.
-	merged, _, mergedErr := x.load(cfgfile, env, loadOptions{mergeEnvFeatures: true, ignoreAutoinclude: true})
-	return combineFacts(cfgfile, featureSplit, facts, err, merged, mergedErr)
+	return withLookups(facts, runs), err
+}
+
+// withLookups returns the facts of a module with the environment variables
+// that any of the runs looked up, and with the commands that any of them
+// ran. A version that fails on the configuration, or for which it is no
+// module, can load it in another environment, with other facts.
+func withLookups(facts *Facts, runs []*run) *Facts {
+	if facts == nil || !facts.IsModule || len(runs) < 2 {
+		return facts
+	}
+	combined := *facts
+	for _, r := range runs {
+		if r == nil {
+			continue
+		}
+		combined.Env = unionPaths(combined.Env, sortedKeys(r.envLookups))
+		combined.RunsCommands = combined.RunsCommands || r.runsCommands
+	}
+	return &combined
 }
 
 // loadOptions tell how a configuration is loaded, as which Terragrunt
@@ -467,6 +489,15 @@ func undeterminedOf(err error) Undetermined {
 	return u
 }
 
+// failure returns the error of a value on which Terragrunt fails, which
+// needValueFailing gives as an error of kind ErrUndetermined, as an error
+// of no kind. Such a value fails the load, also where the fact that needs
+// it is not needed.
+func failure(err error) error {
+	u := undeterminedOf(err)
+	return errors.E(u.Range, "%s", u.Reason)
+}
+
 // addUndeterminedErr records that the reads cannot be determined where and
 // why the error of kind ErrUndetermined tells.
 func (r *run) addUndeterminedErr(err error) {
@@ -715,16 +746,10 @@ func (s *scope) local(name string) *local {
 	return l
 }
 
-// needValue evaluates the expression of attr, which a fact depends on. It
-// fails if the value is not known. The value has no marks, like the one of
+// needValueFailing evaluates the expression of attr, which a fact depends
+// on. It fails if the value is not known, and tells if the evaluation
+// failed, as evalFailing does. The value has no marks, like the one of
 // sensitive.
-func (s *scope) needValue(attr *hclsyntax.Attribute, what string) (cty.Value, error) {
-	val, _, err := s.needValueFailing(attr, what)
-	return val, err
-}
-
-// needValueFailing does what needValue does, and tells if the evaluation
-// failed, as evalFailing does.
 func (s *scope) needValueFailing(attr *hclsyntax.Attribute, what string) (cty.Value, bool, error) {
 	val, reasons, _, failed := s.evalFailing(attr.Expr)
 	if !val.IsWhollyKnown() {
@@ -773,8 +798,14 @@ func (s *scope) needOptionalStringFailing(attr *hclsyntax.Attribute, what string
 	return val.AsString(), true, false, nil
 }
 
+// needStrings evaluates the expression of attr, which a fact depends on, as
+// a list of strings. A value on which Terragrunt fails is an error that is
+// not of kind ErrUndetermined.
 func (s *scope) needStrings(attr *hclsyntax.Attribute, what string) ([]string, error) {
-	val, err := s.needValue(attr, what)
+	val, failed, err := s.needValueFailing(attr, what)
+	if failed {
+		return nil, failure(err)
+	}
 	if err != nil {
 		return nil, err
 	}
