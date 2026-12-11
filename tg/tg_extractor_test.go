@@ -560,6 +560,64 @@ inputs = {
 			},
 		},
 		{
+			// A local source that does not exist is still local, as it is
+			// when written as a relative path: change detection then
+			// reports the files that are added or deleted there.
+			name: "absolute local source below the module that does not exist",
+			layout: []string{
+				`f:abc/terragrunt.hcl:terraform {
+  source = "${get_terragrunt_dir()}/modules/app"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "./modules/app",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+					},
+				},
+			},
+		},
+		{
+			name: "absolute local source in another directory that does not exist",
+			layout: []string{
+				`f:abc/terragrunt.hcl:terraform {
+  source = "${get_terragrunt_dir()}/../modules/app"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "../modules/app",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+					},
+				},
+			},
+		},
+		{
+			name: "absolute local source below a file",
+			layout: []string{
+				`f:abc/modules:not a directory`,
+				`f:abc/terragrunt.hcl:terraform {
+  source = "${get_terragrunt_dir()}/modules/app"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "./modules/app",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+					},
+				},
+			},
+		},
+		{
 			name: "module depends on the files read through a for variable named like a configuration variable",
 			layout: []string{
 				`f:abc/a.txt:a`,
@@ -4055,4 +4113,39 @@ func captureOutput(t *testing.T, fn func()) (stdout, stderr string) {
 	assert.NoError(t, outW.Close())
 	assert.NoError(t, errW.Close())
 	return <-outCh, <-errCh
+}
+
+func TestExtractorMakesAnAbsoluteSourceRelativeThroughSymlinks(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symbolic links needs privileges on Windows")
+	}
+
+	for _, tc := range []struct {
+		name   string
+		source string
+		want   string
+	}{
+		{name: "source that exists", source: "link/app", want: "../shared/modules/app"},
+		{name: "source that does not exist", source: "link/other", want: "../shared/modules/other"},
+		{name: "source below a link that does not exist", source: "link/other/app", want: "../shared/modules/other/app"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := sandbox.NoGit(t, true)
+			s.BuildTree([]string{
+				`f:shared/modules/app/main.tf:# empty file`,
+				`f:abc/terragrunt.hcl:terraform {
+  source = "${get_terragrunt_dir()}/` + tc.source + `"
+}
+`,
+				`l:shared/modules:abc/link`,
+			})
+			mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/abc"), "terragrunt.hcl", false, tg.Env{})
+			assert.NoError(t, err)
+			assert.IsTrue(t, isModule, "not a module")
+			assert.EqualStrings(t, tc.want, mod.Source)
+		})
+	}
 }
