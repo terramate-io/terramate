@@ -612,6 +612,25 @@ terraform {
 			warning: `(?s)cannot load the Terragrunt module of a stack in its environment.*stack /app`,
 		},
 		{
+			// The stack is marked as changed, as it is not known what its
+			// module reads: run.env fails to evaluate there.
+			name:    "module that looks up a variable of run.env that fails to evaluate",
+			runEnv:  `TM_TEST_TG_DATA = global.missing`,
+			change:  "settings/qa.txt",
+			want:    []string{"app"},
+			warning: `(?s)cannot load the Terragrunt module of a stack in its environment.*stack /app.*attribute named "missing"`,
+		},
+		{
+			// The configuration includes include/missing.hcl in the
+			// environment of its stack, which does not exist.
+			name:    "module that fails only in the env of its stack",
+			config:  includeConfig("module", ""),
+			runEnv:  `TM_TEST_TG_INCLUDE = "missing"`,
+			change:  "settings/qa.txt",
+			want:    []string{"app"},
+			warning: `(?s)cannot load the Terragrunt module of a stack in its environment.*stack /app`,
+		},
+		{
 			name:   "file that a command selects with a variable of run.env",
 			config: commandConfig,
 			change: "data/prod.txt",

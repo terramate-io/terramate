@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/madlambda/spells/assert"
+	"github.com/terramate-io/terramate/errors"
 	"github.com/terramate-io/terramate/project"
 )
 
@@ -156,5 +157,64 @@ func TestRunEnvSetsTheTerragruntConfigFileInAnyCaseOnWindows(t *testing.T) {
 	} {
 		got := setsTerragruntConfigFile(tc.goos, tc.name)
 		assert.IsTrue(t, got == tc.want, "setsTerragruntConfigFile(%q, %q) = %t, want %t", tc.goos, tc.name, got, tc.want)
+	}
+}
+
+// A module that loads in the environment of Terramate, but whose environment
+// in its stack fails to load or makes it fail, is not known in that
+// environment. It is not an error of the configuration.
+func TestTerragruntModuleThatFailsOnlyInTheEnvOfItsStack(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		vars func(*Stack) (map[string]string, error)
+	}{
+		{
+			name: "environment that fails to evaluate",
+			vars: func(*Stack) (map[string]string, error) {
+				return nil, errors.E("run.env fails to evaluate")
+			},
+		},
+		{
+			name: "module that fails to load in the environment",
+			vars: func(*Stack) (map[string]string, error) {
+				return map[string]string{"TM_TEST_TG_INCLUDE": "missing"}, nil
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			rootdir := t.TempDir()
+			writeFile(t, rootdir, "terramate.tm", `terramate {
+  config {
+    run {
+      env {
+        TM_TEST_TG_INCLUDE = "missing"
+      }
+    }
+  }
+}
+`)
+			writeFile(t, rootdir, "stack/stack.tm", "stack {}\n")
+			writeFile(t, rootdir, "include/module.hcl", `terraform {
+  source = "github.com/some/repo"
+}
+`)
+			writeFile(t, rootdir, "stack/terragrunt.hcl", `include "env" {
+  path = "${get_terragrunt_dir()}/../include/${get_env("TM_TEST_TG_INCLUDE", "module")}.hcl"
+}
+`)
+			root, err := LoadRoot(rootdir, true)
+			assert.NoError(t, err)
+			root.SetTerragruntEnv(TerragruntEnv{Vars: tc.vars})
+
+			tree, ok := root.Lookup(project.NewPath("/stack"))
+			assert.IsTrue(t, ok, "stack not found")
+			mod, err := tree.TerragruntModule()
+			assert.IsTrue(t, errors.IsKind(err, ErrTerragruntEnv), "want ErrTerragruntEnv, got %v", err)
+			assert.IsTrue(t, mod == nil, "want no module")
+		})
 	}
 }
