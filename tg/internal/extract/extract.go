@@ -169,6 +169,7 @@ type Extractor struct {
 	tofuFuncs sync.Map // directory -> *hcl.EvalContext
 	repoRoots sync.Map // directory -> string
 	cmds      cmdCache
+	aws       awsCache
 }
 
 // New returns a new Extractor.
@@ -303,6 +304,7 @@ func (x *Extractor) load(cfgfile string, env Env, opts loadOptions) (*Facts, *ru
 		env:               env,
 		envLookups:        map[string]struct{}{},
 		cmdResults:        map[string]cmdResult{},
+		awsResults:        map[string]awsResult{},
 	}
 	child := r.newScope(f, cfgfile)
 	if err := child.loadIncludes(); err != nil {
@@ -450,11 +452,13 @@ type run struct {
 	sweeping bool
 
 	// sweepCommands is set while the sweep determines a read whose path
-	// needs the output of a command, which the sweep then runs.
+	// needs the output of a command, which the sweep then runs, or the AWS
+	// identity, which the sweep then asks AWS for.
 	sweepCommands bool
 
 	// skippedCommands counts the evaluations whose value depends on a
-	// command that the sweep did not run.
+	// command that the sweep did not run, or on a call to AWS that it did
+	// not make.
 	skippedCommands int
 
 	// rootCmdResults are the results of the commands without cache that
@@ -470,6 +474,14 @@ type run struct {
 	// cmdResults are the results of the commands that run_cmd ran for the
 	// facts with cache, by their cache key.
 	cmdResults map[string]cmdResult
+
+	// awsResults are the results of the calls to AWS that the facts made,
+	// by the call.
+	awsResults map[string]awsResult
+
+	// scopeFiles are the files that are evaluated for a configuration, by
+	// its path: the configuration and the files that it includes.
+	scopeFiles map[string][]*file
 
 	// env is the environment that Terragrunt runs with.
 	env Env
@@ -553,6 +565,10 @@ func sortedKeys(set map[string]struct{}) []string {
 }
 
 func (r *run) newScope(f *file, cfgPath string) *scope {
+	if r.scopeFiles == nil {
+		r.scopeFiles = map[string][]*file{}
+	}
+	r.scopeFiles[cfgPath] = append(r.scopeFiles[cfgPath], f)
 	return &scope{
 		run:     r,
 		file:    f,
@@ -601,10 +617,16 @@ func (r *run) addUndeterminedErr(err error) {
 }
 
 // stale tells if a value that is kept, whose value is not known for the
-// given reasons, must be evaluated again: it depends on a command that the
-// sweep did not run, and the sweep now runs commands.
+// given reasons, must be evaluated again: it depends on a command or a call
+// to AWS that the sweep skipped, and the sweep now runs commands.
 func (r *run) stale(reasons []string) bool {
-	return r.sweepCommands && slices.Contains(reasons, reasonNoCommand)
+	return r.sweepCommands && skippedCall(reasons)
+}
+
+// skippedCall tells if a value is not known for the given reasons because
+// the sweep did not run a command or call AWS for it.
+func skippedCall(reasons []string) bool {
+	return slices.Contains(reasons, reasonNoCommand) || slices.Contains(reasons, reasonNoAWSCall)
 }
 
 // sweepRead records the paths of a read at rng with determine, which tells
@@ -782,7 +804,7 @@ func (s *scope) evalFailing(expr hclsyntax.Expression) (cty.Value, []string, hcl
 	s.run.reasons = outer
 
 	reasons = append(reasons, recorded...)
-	if slices.Contains(reasons, reasonNoCommand) {
+	if skippedCall(reasons) {
 		s.run.skippedCommands++
 	}
 	if diags.HasErrors() {

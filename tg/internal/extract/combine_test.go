@@ -29,7 +29,7 @@ func TestLoadKeepsTheUnresolvedDependenciesOfOtherVersions(t *testing.T) {
 }
 
 dependency "x" {
-  config_path = "../${get_aws_account_id()}"
+  config_path = "../${get_working_dir()}"
 }
 `)
 	write("app/terragrunt.autoinclude.hcl", `dependency "x" {

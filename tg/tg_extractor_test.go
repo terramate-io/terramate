@@ -79,6 +79,10 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
+	if err := isolateFromAWS(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	os.Exit(m.Run())
 }
 
@@ -451,7 +455,7 @@ inputs = {
 				`f:abc/acct.tftpl:${file("${id}.txt")}`,
 				`f:abc/terragrunt.hcl:` + prjSource + `
 inputs = {
-  acct = templatefile("acct.tftpl", { id = get_aws_account_id() })
+  acct = templatefile("acct.tftpl", { id = get_working_dir() })
 }
 `,
 			},
@@ -463,7 +467,7 @@ inputs = {
 						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
 						DependsOn:  paths("/abc/acct.tftpl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "Terramate does not call AWS for get_aws_account_id"},
+							{Reason: "the working directory of Terragrunt is only known when Terragrunt runs"},
 						},
 					},
 				},
@@ -506,7 +510,7 @@ locals {
 			layout: []string{
 				`f:abc/terragrunt.hcl:` + prjSource + `
 locals {
-  files = fileset(get_terragrunt_dir(), "${get_aws_account_id()}/*.yaml")
+  files = fileset(get_terragrunt_dir(), "${get_working_dir()}/*.yaml")
 }
 `,
 			},
@@ -517,7 +521,7 @@ locals {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "Terramate does not call AWS for get_aws_account_id"},
+							{Reason: "the working directory of Terragrunt is only known when Terragrunt runs"},
 						},
 					},
 				},
@@ -1420,7 +1424,7 @@ dependency "cache" {
 
   extra_arguments "vars" {
     commands  = ["plan"]
-    arguments = ["-var=account=${get_aws_account_id()}", "-var-file=${get_aws_account_id()}.tfvars"]
+    arguments = ["-var=account=${get_working_dir()}", "-var-file=${get_working_dir()}.tfvars"]
   }
 }
 `,
@@ -1432,7 +1436,7 @@ dependency "cache" {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "Terramate does not call AWS for get_aws_account_id"},
+							{Reason: "the working directory of Terragrunt is only known when Terragrunt runs"},
 						},
 					},
 				},
@@ -1446,7 +1450,7 @@ dependency "cache" {
 
   extra_arguments "vars" {
     commands  = ["plan"]
-    arguments = ["-var-file", "env-${get_aws_account_id()}.tfvars"]
+    arguments = ["-var-file", "env-${get_working_dir()}.tfvars"]
   }
 }
 `,
@@ -1458,7 +1462,7 @@ dependency "cache" {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "Terramate does not call AWS for get_aws_account_id"},
+							{Reason: "the working directory of Terragrunt is only known when Terragrunt runs"},
 						},
 					},
 				},
@@ -1575,15 +1579,14 @@ dependency "b" {
 			want: want{err: errors.E(tg.ErrParsing)},
 		},
 		{
-			name: "source that depends on an AWS identity",
+			name: "source that depends on an AWS identity without credentials",
 			layout: []string{
 				`f:terragrunt.hcl:terraform {
   source = "https://some.etc/${get_aws_account_id()}"
 }
 `,
 			},
-			// A source that cannot be determined is an error, as it was
-			// for the embedded Terragrunt library.
+			// The call to AWS fails, as it does in Terragrunt.
 			want: want{err: errors.E(tg.ErrParsing)},
 		},
 		{
@@ -1619,7 +1622,7 @@ terraform {
 			layout: []string{
 				`f:terragrunt.hcl:` + prjSource + `
 dependency "b" {
-  config_path = "../${get_aws_account_id()}"
+  config_path = "../${get_working_dir()}"
 }
 `,
 			},
@@ -1631,7 +1634,7 @@ dependency "b" {
 				`f:terragrunt.hcl:` + prjSource + `
 dependency "b" {
   config_path = "../b"
-  enabled     = get_aws_account_id() == "123"
+  enabled     = get_working_dir() == "123"
 }
 `,
 			},
@@ -1642,7 +1645,7 @@ dependency "b" {
 			layout: []string{
 				`f:terragrunt.hcl:` + prjSource + `
 dependencies {
-  paths = ["../a", "../${get_aws_account_id()}"]
+  paths = ["../a", "../${get_working_dir()}"]
 }
 `,
 			},
@@ -3420,7 +3423,7 @@ inputs = {
 }
 
 terraform {
-  source = feature.aws.value ? "../modules//${get_aws_account_id()}" : "https://some.etc/prj"
+  source = feature.aws.value ? "../modules//${get_working_dir()}" : "https://some.etc/prj"
 }
 `})
 	load := func(env tg.Env) (*tg.Module, error) {
@@ -3430,7 +3433,7 @@ terraform {
 	}
 	_, err = load(tg.Env{Vars: map[string]string{"TG_FEATURE": "aws=false"}, Features: []string{"aws=true"}})
 	assert.IsError(t, err, errors.E(tg.ErrParsing))
-	assert.IsTrue(t, strings.Contains(err.Error(), "cannot determine terraform.source: Terramate does not call AWS for get_aws_account_id"),
+	assert.IsTrue(t, strings.Contains(err.Error(), "cannot determine terraform.source: the working directory of Terragrunt is only known when Terragrunt runs"),
 		"unexpected error: %v", err)
 
 	mod, err := load(tg.Env{Vars: map[string]string{"TG_FEATURE": "aws=true"}, Features: []string{"other=1"}})
@@ -3887,14 +3890,14 @@ func TestExtractorLoadsAModuleWhoseDependenciesAreNotKnown(t *testing.T) {
 		{
 			name: "config_path",
 			config: `dependency "vpc" {
-  config_path = "../vpc-${get_aws_account_id()}"
+  config_path = "../vpc-${get_working_dir()}"
 }
 
 dependency "db" {
   config_path = "../db"
 }
 `,
-			wantReason: "cannot determine dependency.vpc.config_path: Terramate does not call AWS for get_aws_account_id",
+			wantReason: "cannot determine dependency.vpc.config_path: the working directory of Terragrunt is only known when Terragrunt runs",
 			wantAfter:  paths("/db"),
 			wantBlock:  true,
 		},
@@ -3902,19 +3905,19 @@ dependency "db" {
 			name: "enabled",
 			config: `dependency "vpc" {
   config_path = "../vpc"
-  enabled     = get_aws_account_id() == "123"
+  enabled     = get_working_dir() == "123"
 }
 `,
-			wantReason: "cannot determine dependency.vpc.enabled: Terramate does not call AWS for get_aws_account_id",
+			wantReason: "cannot determine dependency.vpc.enabled: the working directory of Terragrunt is only known when Terragrunt runs",
 			wantBlock:  true,
 		},
 		{
 			name: "dependencies.paths",
 			config: `dependencies {
-  paths = ["../vpc-${get_aws_account_id()}"]
+  paths = ["../vpc-${get_working_dir()}"]
 }
 `,
-			wantReason: "cannot determine dependencies.paths: Terramate does not call AWS for get_aws_account_id",
+			wantReason: "cannot determine dependencies.paths: the working directory of Terragrunt is only known when Terragrunt runs",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3992,7 +3995,7 @@ dependency "vpc" {
 			name: "config_path of a block that is not known to be enabled",
 			config: `dependency "vpc" {
   config_path = file("missing.txt")
-  enabled     = get_aws_account_id() == "123"
+  enabled     = get_working_dir() == "123"
 }
 `,
 		},
@@ -4046,8 +4049,8 @@ func TestExtractorLoadsAnIncludeWhoseExposeIsNotKnown(t *testing.T) {
 		wantErr bool
 	}{
 		{
-			name:   "expose that a call of AWS gives",
-			expose: `get_aws_account_id() != ""`,
+			name:   "expose that the working directory gives",
+			expose: `get_working_dir() != ""`,
 		},
 		{
 			name:   "expose that a function not known to Terramate gives",
@@ -4811,12 +4814,12 @@ func TestExtractorRedirectsASourceThatIsNotKnown(t *testing.T) {
 	s.BuildTree([]string{
 		`f:mods/app/main.tf:# app`,
 		`f:app/terragrunt.hcl:terraform {
-  source = "` + repo + `//app?ref=${get_aws_account_id()}"
+  source = "` + repo + `//app?ref=${get_working_dir()}"
 }
 `,
 	})
 
-	const reason = "Terramate does not call AWS for get_aws_account_id"
+	const reason = "the working directory of Terragrunt is only known when Terragrunt runs"
 	for _, tc := range []struct {
 		name       string
 		vars       map[string]string
@@ -5947,7 +5950,7 @@ dependency "b" {
 			name: "config_path that is not known",
 			config: prjSource + `
 dependency "b" {
-  config_path = "../${get_aws_account_id()}"
+  config_path = "../${get_working_dir()}"
 }
 `,
 		},
@@ -6149,7 +6152,7 @@ func TestExtractorKeepsTheUnresolvedDependenciesOfOtherVersions(t *testing.T) {
 		`f:new/terragrunt.hcl:` + prjSource,
 		`f:app/terragrunt.hcl:` + prjSource + `
 dependency "x" {
-  config_path = "../${get_aws_account_id()}"
+  config_path = "../${get_working_dir()}"
 }
 `,
 		`f:app/terragrunt.autoinclude.hcl:dependency "x" {
@@ -6167,7 +6170,7 @@ dependency "x" {
 		assert.EqualInts(t, 1, len(mod.UnresolvedDependencies), "unresolved dependencies: %v", mod.UnresolvedDependencies)
 		dep := mod.UnresolvedDependencies[0]
 		assert.IsTrue(t, dep.DependencyBlock, "the unresolved dependency is a dependency block")
-		assert.EqualStrings(t, "cannot determine dependency.x.config_path: Terramate does not call AWS for get_aws_account_id",
+		assert.EqualStrings(t, "cannot determine dependency.x.config_path: the working directory of Terragrunt is only known when Terragrunt runs",
 			dep.Reason)
 		assert.IsTrue(t, slices.ContainsFunc(mod.UndeterminedReads, func(read tg.UndeterminedRead) bool {
 			return read.Reason == dep.Reason

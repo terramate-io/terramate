@@ -202,14 +202,10 @@ func (s *scope) functions(tofu map[string]function.Function) map[string]function
 	funcs["get_working_dir"] = s.unknownFunc(cty.String,
 		"the working directory of Terragrunt is only known when Terragrunt runs")
 
-	// The identity in the cloud. Terramate makes no calls to a cloud.
-	for _, name := range []string{
-		"get_aws_account_id",
-		"get_aws_account_alias",
-		"get_aws_caller_identity_arn",
-		"get_aws_caller_identity_user_id",
-	} {
-		funcs[name] = s.unknownFunc(cty.String, "Terramate does not call AWS for "+name)
+	// The AWS identity, which Terramate only asks AWS for when a fact
+	// needs it.
+	for _, name := range awsFuncs {
+		funcs[name] = s.awsFunc(name)
 	}
 
 	// All other functions are not known to Terramate.

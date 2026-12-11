@@ -907,7 +907,7 @@ const undeterminedReadConfig = `terraform {
 }
 
 inputs = {
-  doc = file("${get_aws_account_id()}.txt")
+  doc = file("${get_working_dir()}.txt")
 }
 `
 

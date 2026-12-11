@@ -289,7 +289,7 @@ func TestListTerragruntDependencyFiltersWithUnknownDependencies(t *testing.T) {
 	t.Parallel()
 
 	const reason = "cannot determine dependency.unknown.config_path: " +
-		"Terramate does not call AWS for get_aws_account_id"
+		"the working directory of Terragrunt is only known when Terragrunt runs"
 
 	s := sandbox.New(t)
 	s.BuildTree([]string{
@@ -310,7 +310,7 @@ func TestListTerragruntDependencyFiltersWithUnknownDependencies(t *testing.T) {
 				Str("config_path", "../stack-a"),
 			),
 			Block("dependencies",
-				Expr("paths", `["../stack-${get_aws_account_id()}"]`),
+				Expr("paths", `["../stack-${get_working_dir()}"]`),
 			),
 		).String(),
 		"f:stack-c/terragrunt.hcl:" + Doc(
@@ -319,7 +319,7 @@ func TestListTerragruntDependencyFiltersWithUnknownDependencies(t *testing.T) {
 			),
 			Block("dependency",
 				Labels("unknown"),
-				Expr("config_path", `"../stack-${get_aws_account_id()}"`),
+				Expr("config_path", `"../stack-${get_working_dir()}"`),
 			),
 		).String(),
 	})
@@ -382,7 +382,7 @@ func TestListTerragruntDependencyFiltersWithUnknownDependenciesPaths(t *testing.
 				Str("config_path", "../stack-a"),
 			),
 			Block("dependencies",
-				Expr("paths", `["../stack-${get_aws_account_id()}"]`),
+				Expr("paths", `["../stack-${get_working_dir()}"]`),
 			),
 		).String(),
 		"f:stack-c/terragrunt.hcl:" + Doc(
@@ -509,7 +509,7 @@ func TestListTerragruntDependencyFiltersWithUnknownDependenciesOfOtherVersions(t
 	t.Parallel()
 
 	const reason = "cannot determine dependency.dep.config_path: " +
-		"Terramate does not call AWS for get_aws_account_id"
+		"the working directory of Terragrunt is only known when Terragrunt runs"
 
 	s := sandbox.New(t)
 	s.BuildTree([]string{
@@ -532,7 +532,7 @@ func TestListTerragruntDependencyFiltersWithUnknownDependenciesOfOtherVersions(t
 			),
 			Block("dependency",
 				Labels("dep"),
-				Expr("config_path", `"../${get_aws_account_id()}"`),
+				Expr("config_path", `"../${get_working_dir()}"`),
 			),
 		).String(),
 		"f:consumer/terragrunt.autoinclude.hcl:" + Doc(
