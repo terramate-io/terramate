@@ -425,14 +425,16 @@ func (cfg *config) merge(override *config, deep bool) {
 
 // resolveSource returns the source of the module, and if there is one. A
 // source that is null is not set, so the source that it overrides counts.
-func (cfg *config) resolveSource() (string, bool, error) {
+// If the source cannot be determined, it tells if its evaluation failed, as
+// evalFailing does.
+func (cfg *config) resolveSource() (source string, isSet, failed bool, err error) {
 	for _, ref := range cfg.sources {
-		source, isSet, err := ref.scope.needOptionalString(ref.attr, "terraform.source")
+		source, isSet, failed, err = ref.scope.needOptionalStringFailing(ref.attr, "terraform.source")
 		if err != nil || isSet {
-			return source, isSet, err
+			return source, isSet, failed, err
 		}
 	}
-	return "", false, nil
+	return "", false, false, nil
 }
 
 // resolve returns the directory of the module that the dependency block

@@ -1546,7 +1546,15 @@ dependency "b" {
 }
 `,
 			},
-			want: want{err: errors.E(tg.ErrParsing)},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:          project.NewPath("/"),
+						ConfigFile:    project.NewPath("/terragrunt.hcl"),
+						SourceUnknown: "/terragrunt.hcl:2,12: cannot determine terraform.source: the outputs and inputs of a dependency are not known to Terramate",
+					},
+				},
+			},
 		},
 		{
 			name: "source that depends on an AWS identity",
@@ -1556,7 +1564,15 @@ dependency "b" {
 }
 `,
 			},
-			want: want{err: errors.E(tg.ErrParsing)},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:          project.NewPath("/"),
+						ConfigFile:    project.NewPath("/terragrunt.hcl"),
+						SourceUnknown: "/terragrunt.hcl:2,12: cannot determine terraform.source: Terramate does not call AWS for get_aws_account_id",
+					},
+				},
+			},
 		},
 		{
 			name: "source that depends on a function that Terramate does not know",
@@ -1566,7 +1582,15 @@ dependency "b" {
 }
 `,
 			},
-			want: want{err: errors.E(tg.ErrParsing)},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:          project.NewPath("/"),
+						ConfigFile:    project.NewPath("/terragrunt.hcl"),
+						SourceUnknown: "/terragrunt.hcl:2,12: cannot determine terraform.source: the function function_of_the_future is not known to Terramate",
+					},
+				},
+			},
 		},
 		{
 			name: "source that depends on an environment variable that is not set",
@@ -1580,7 +1604,15 @@ terraform {
 }
 `,
 			},
-			want: want{err: errors.E(tg.ErrParsing)},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:          project.NewPath("/"),
+						ConfigFile:    project.NewPath("/terragrunt.hcl"),
+						SourceUnknown: "/terragrunt.hcl:6,12: cannot determine terraform.source: the environment variable " + unsetEnvVar + " is not set",
+					},
+				},
+			},
 		},
 		{
 			name: "dependency whose path is not known",
@@ -1938,7 +1970,16 @@ terraform {
 }
 `,
 			},
-			want: want{err: errors.E(tg.ErrParsing)},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:          project.NewPath("/app"),
+						ConfigFile:    project.NewPath("/app/terragrunt.hcl"),
+						DependsOn:     paths("/other/config.hcl"),
+						SourceUnknown: "/app/terragrunt.hcl:6,12: cannot determine terraform.source: the outputs and inputs of a dependency are not known to Terramate",
+					},
+				},
+			},
 		},
 
 		// For expressions that read files.
@@ -2254,8 +2295,9 @@ locals {
   b = read_terragrunt_config("../b/terragrunt.hcl")
 }
 `,
-				`f:b/terragrunt.hcl:terraform {
-  source = "https://some.etc/${get_aws_account_id()}"
+				`f:b/terragrunt.hcl:` + prjSource + `
+include "root" {
+  path = "does-not-exist.hcl"
 }
 `,
 			},
@@ -2729,6 +2771,9 @@ func TestExtractorReportsWhyAFactIsNotKnown(t *testing.T) {
 		// wantPos is the position of the expression in the configuration.
 		wantPos    string
 		wantReason string
+		// sourceUnknown tells that the fact is the source, which does not
+		// fail the load: the module tells why it is not known.
+		sourceUnknown bool
 	}
 
 	for _, tc := range []testcase{
@@ -2738,8 +2783,9 @@ func TestExtractorReportsWhyAFactIsNotKnown(t *testing.T) {
   source = "https://some.etc/${dependency.b.outputs.name}"
 }
 `,
-			wantPos:    ":2,12",
-			wantReason: "cannot determine terraform.source: the outputs and inputs of a dependency are not known to Terramate",
+			wantPos:       ":2,12",
+			wantReason:    "cannot determine terraform.source: the outputs and inputs of a dependency are not known to Terramate",
+			sourceUnknown: true,
 		},
 		{
 			// The command is not run with an empty argument either.
@@ -2748,8 +2794,9 @@ func TestExtractorReportsWhyAFactIsNotKnown(t *testing.T) {
   source = "../modules/${run_cmd("echo", get_terraform_command())}"
 }
 `,
-			wantPos:    ":2,12",
-			wantReason: "cannot determine terraform.source: the command that Terragrunt runs is only known when Terragrunt runs",
+			wantPos:       ":2,12",
+			wantReason:    "cannot determine terraform.source: the command that Terragrunt runs is only known when Terragrunt runs",
+			sourceUnknown: true,
 		},
 		{
 			// Terragrunt evaluates the include blocks before the feature
@@ -2773,8 +2820,9 @@ terraform {
   source = "https://some.etc/${feature.module.value}"
 }
 `,
-			wantPos:    ":4,12",
-			wantReason: "cannot determine terraform.source: the feature flag module has no default",
+			wantPos:       ":4,12",
+			wantReason:    "cannot determine terraform.source: the feature flag module has no default",
+			sourceUnknown: true,
 		},
 		{
 			name: "source that depends on a feature flag whose default refers to a feature flag",
@@ -2790,8 +2838,9 @@ terraform {
   source = "https://some.etc/${feature.module.value}"
 }
 `,
-			wantPos:    ":10,12",
-			wantReason: "cannot determine terraform.source: the default of a feature flag refers to the variable feature",
+			wantPos:       ":10,12",
+			wantReason:    "cannot determine terraform.source: the default of a feature flag refers to the variable feature",
+			sourceUnknown: true,
 		},
 		{
 			name: "dependency whose path depends on a configuration that reads itself",
@@ -2813,7 +2862,16 @@ dependency "b" {
 			s := sandbox.New(t)
 			s.BuildTree([]string{`f:mod/terragrunt.hcl:` + tc.config})
 
-			_, err := tg.ScanModulesWithExtractor(s.RootDir(), project.NewPath("/"), true)
+			modules, err := tg.ScanModulesWithExtractor(s.RootDir(), project.NewPath("/"), true)
+			if tc.sourceUnknown {
+				assert.NoError(t, err)
+				assert.EqualInts(t, 1, len(modules))
+				assert.EqualStrings(t, "", modules[0].Source)
+				want := "/mod/terragrunt.hcl" + tc.wantPos + ": " + tc.wantReason
+				assert.IsTrue(t, strings.HasPrefix(modules[0].SourceUnknown, want),
+					"want %q to start with %q", modules[0].SourceUnknown, want)
+				return
+			}
 			assert.Error(t, err)
 			for _, want := range []string{
 				filepath.Join(s.RootDir(), "mod", "terragrunt.hcl") + tc.wantPos,
@@ -2929,6 +2987,7 @@ terraform {
 
 			modules, err := tg.ScanModulesWithExtractor(s.RootDir(), project.NewPath("/"), true)
 			if tc.wantReason != "" {
+				// Terragrunt fails on such feature flags.
 				assert.Error(t, err)
 				assert.IsTrue(t, strings.Contains(err.Error(), tc.wantReason),
 					"error %q does not tell %q", err, tc.wantReason)
@@ -2942,6 +3001,82 @@ terraform {
 				strings.Join(modules[0].DependsOn.Strings(), "\n"))
 		})
 	}
+}
+
+// A source that cannot be determined does not fail the load, and leaves the
+// other facts of the module complete: Terragrunt runs such a unit, with a
+// source that Terramate cannot know.
+func TestExtractorLoadsAModuleWhoseSourceIsNotKnown(t *testing.T) {
+	t.Parallel()
+
+	const reason = "cannot determine terraform.source: " +
+		"the command that Terragrunt runs is only known when Terragrunt runs"
+
+	s := sandbox.New(t)
+	s.BuildTree([]string{
+		`f:root.hcl:locals { region = "eu" }`,
+		`f:a/doc.txt:doc`,
+		`f:a/terragrunt.hcl:include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+terraform {
+  source = "../modules//${get_terraform_command()}"
+}
+
+dependency "b" {
+  config_path = "../b"
+}
+
+inputs = {
+  doc = file("doc.txt")
+}
+`,
+		`f:b/terragrunt.hcl:` + prjSource,
+		`f:modules/plan/main.tf:# plan`,
+	})
+
+	modules, err := tg.ScanModulesWithExtractor(s.RootDir(), project.NewPath("/"), true)
+	assert.NoError(t, err)
+	assert.EqualInts(t, 2, len(modules))
+	a, b := modules[0], modules[1]
+	assert.EqualStrings(t, "/a", a.Path.String())
+	assert.EqualStrings(t, "", a.Source)
+	assert.EqualStrings(t, "/a/terragrunt.hcl:6,12: "+reason, a.SourceUnknown)
+	assert.EqualStrings(t, "/a/doc.txt,/b,/root.hcl", strings.Join(a.DependsOn.Strings(), ","))
+	assert.EqualStrings(t, "/b", strings.Join(a.DependencyBlocks.Strings(), ","))
+	assert.EqualStrings(t, "/b", b.Path.String())
+	assert.EqualStrings(t, "https://some.etc/prj", b.Source)
+	assert.EqualStrings(t, "", b.SourceUnknown)
+
+	// Terragrunt 0.82.0 merges the feature flags of the environment and of
+	// the command line, later versions take only the ones of the command
+	// line. If the source is not known for one of them, it cannot be
+	// taken as known.
+	s.BuildTree([]string{`f:c/terragrunt.hcl:feature "cmd" {
+  default = false
+}
+
+terraform {
+  source = feature.cmd.value ? "../modules//${get_terraform_command()}" : "https://some.etc/prj"
+}
+`})
+	load := func(env tg.Env) *tg.Module {
+		t.Helper()
+		mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/c"), "terragrunt.hcl", true, env)
+		assert.NoError(t, err)
+		return mod
+	}
+	// The later versions do not know the source.
+	mod := load(tg.Env{Vars: map[string]string{"TG_FEATURE": "cmd=false"}, Features: []string{"cmd=true"}})
+	assert.EqualStrings(t, "", mod.Source)
+	assert.IsTrue(t, strings.HasPrefix(mod.SourceUnknown, "/c/terragrunt.hcl:6,12: "+reason),
+		"the source is unknown because %q", mod.SourceUnknown)
+	// Only Terragrunt 0.82.0 does not know the source.
+	mod = load(tg.Env{Vars: map[string]string{"TG_FEATURE": "cmd=true"}, Features: []string{"other=1"}})
+	assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
+	assert.EqualStrings(t, "", mod.SourceUnknown)
+	assert.EqualInts(t, 1, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
 }
 
 // A dependency that cannot be determined only matters where the dependencies

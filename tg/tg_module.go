@@ -47,6 +47,11 @@ type (
 		// whose path cannot be determined.
 		UndeterminedReads []UndeterminedRead `json:"undetermined_reads,omitempty"`
 
+		// SourceUnknown tells where and why the source of the module
+		// cannot be determined, if it cannot. Source is then empty, and
+		// the module can change with any file.
+		SourceUnknown string `json:"source_unknown,omitempty"`
+
 		// Absent are files that the module looks for and that do not exist.
 		// A change that adds one, or that deleted one, changes the file
 		// that the module reads.

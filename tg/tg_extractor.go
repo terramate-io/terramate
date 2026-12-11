@@ -154,6 +154,13 @@ func loadModuleWithEnv(
 		Source:         facts.Source,
 		FilesProcessed: map[string]struct{}{},
 	}
+	if u := facts.UndeterminedSource; u != nil {
+		file := u.Range.Filename
+		if inProject(rootdir, file) {
+			file = project.PrjAbsPath(rootdir, file).String()
+		}
+		mod.SourceUnknown = fmt.Sprintf("%s:%d,%d: %s", file, u.Range.Start.Line, u.Range.Start.Column, u.Reason)
+	}
 
 	// A local source that is an absolute path is made relative to the module,
 	// so that it is handled like the source of a Terraform module. This holds
