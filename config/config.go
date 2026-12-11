@@ -36,13 +36,6 @@ import (
 const (
 	// ErrSchema indicates that the configuration has an invalid schema.
 	ErrSchema errors.Kind = "config has an invalid schema"
-
-	// ErrTerragruntEnv indicates that the Terragrunt module of a stack is
-	// not known in the environment that Terramate runs Terragrunt with in
-	// the stack. It is not known if the configuration of the stack is a
-	// module there, or what it reads. The configuration can still load in
-	// the environment of Terramate.
-	ErrTerragruntEnv errors.Kind = "cannot load the Terragrunt module of a stack in its environment"
 )
 
 // Root is the root configuration tree.
@@ -609,7 +602,6 @@ func runEnvDiffers(goos string, vars map[string]string, lookups map[string]struc
 // resolveTerragruntModule sets the module that TerragruntModule returns.
 func (tree *Tree) resolveTerragruntModule() {
 	partOfModule := false
-	var ferr error
 	if mod := tree.terragruntModule; mod != nil {
 		tree.tgModule = mod
 	} else {
@@ -620,8 +612,7 @@ func (tree *Tree) resolveTerragruntModule() {
 		tgFile := filepath.Join(tree.HostDir(), tree.TgRootFile)
 		root := tree.Root()
 		root.tgmu.Lock()
-		var failed bool
-		ferr, failed = root.tgTransientErrs[tgFile]
+		ferr, failed := root.tgTransientErrs[tgFile]
 		_, included := root.tgProcessedFiles[tgFile]
 		if failed && included {
 			delete(root.tgTransientErrs, tgFile)
@@ -633,37 +624,22 @@ func (tree *Tree) resolveTerragruntModule() {
 		}
 	}
 
+	processMod, processErr := tree.tgModule, tree.tgModuleErr
 	tree.loadTerragruntModuleInEnv()
-
-	if ferr != nil && !partOfModule && tree.tgModule == nil && errors.IsKind(tree.tgModuleErr, ErrTerragruntEnv) {
-		// The configuration fails in the environment of Terramate, and the
-		// environment of its stack cannot be evaluated. The load error is
-		// what explains the stack, as before Terramate read run.env.
-		tree.tgModuleErr = ferr
-	}
-
-	if ferr == nil && tree.tgModuleErr != nil && !errors.IsKind(tree.tgModuleErr, ErrTerragruntEnv) {
-		// The configuration loads in the environment of Terramate, but it
-		// fails in the environment of its stack: it is not known if it is
-		// a module there, or what it reads.
-		tree.tgModuleErr = errors.E(ErrTerragruntEnv, tree.tgModuleErr,
-			"stack %s: the configuration fails in its environment, unlike in the environment of Terramate", tree.Dir())
+	if err := tree.tgModuleErr; err != nil {
+		// The environment of its stack cannot be evaluated, or the
+		// configuration fails there. It is the module of the environment
+		// of Terramate, as before Terramate read run.env.
+		log.Debug().
+			Stringer("stack", tree.Dir()).
+			Err(err).
+			Msg("Terragrunt module fails in the environment of its stack; using the environment of Terramate.")
+		tree.tgModule, tree.tgModuleErr = processMod, processErr
 	}
 
 	if partOfModule && tree.tgModule == nil {
-		// It is not a module in the environment of its stack either, or
-		// it fails there as it fails in the environment of Terramate: it
-		// is still only a part of the module that includes it. If it fails
-		// in another way, it is not known if it is a module there.
-		if err := tree.tgModuleErr; err != nil && err.Error() != ferr.Error() {
-			if !errors.IsKind(err, ErrTerragruntEnv) {
-				err = errors.E(ErrTerragruntEnv, err,
-					"stack %s: the configuration fails in its environment, unlike in the environment of Terramate", tree.Dir())
-			}
-			tree.tgModuleErr = err
-			return
-		}
-		tree.tgModuleErr = nil
+		// It is not a module in the environment of its stack either: it is
+		// still only a part of the module that includes it.
 		return
 	}
 	if tree.tgModule == nil && tree.tgModuleErr == nil && !tree.tgWarned {
@@ -709,11 +685,11 @@ func (tree *Tree) loadTerragruntModuleInEnv() {
 		featuresDone = true
 		st, err := tree.Stack()
 		if err != nil {
-			return errors.E(ErrTerragruntEnv, err, "loading stack %s", tree.Dir())
+			return errors.E(err, "loading stack %s", tree.Dir())
 		}
 		features, err = root.tgEnv.Features(st)
 		if err != nil {
-			return errors.E(ErrTerragruntEnv, err, "evaluating the feature flags of Terragrunt in stack %s", tree.Dir())
+			return errors.E(err, "evaluating the feature flags of Terragrunt in stack %s", tree.Dir())
 		}
 		return nil
 	}
@@ -753,12 +729,12 @@ func (tree *Tree) loadTerragruntModuleInEnv() {
 	if setsVars {
 		st, err := tree.Stack()
 		if err != nil {
-			fail(errors.E(ErrTerragruntEnv, err, "loading stack %s", tree.Dir()))
+			fail(errors.E(err, "loading stack %s", tree.Dir()))
 			return
 		}
 		vars, err := root.tgEnv.Vars(st)
 		if err != nil {
-			fail(errors.E(ErrTerragruntEnv, err, "loading the environment of Terragrunt in stack %s", tree.Dir()))
+			fail(errors.E(err, "loading the environment of Terragrunt in stack %s", tree.Dir()))
 			return
 		}
 		env.Vars = vars

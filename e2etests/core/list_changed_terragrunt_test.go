@@ -903,13 +903,13 @@ terraform {
 			eval:    true,
 		},
 		{
-			// The stack is marked as changed, as it is not known what its
-			// module reads, and the command fails to evaluate there.
+			// The module is the one of the environment of Terramate, as
+			// before Terramate read the feature flags, so the stack changed.
+			// The command fails to evaluate there.
 			name:    "feature flags of the command that fail to evaluate",
 			change:  "data/dev.txt",
 			command: []string{"terragrunt", "plan", "--feature=env=${global.env}"},
 			eval:    true,
-			warning: `(?s)cannot load the Terragrunt module of a stack in its environment.*evaluating the feature flags of Terragrunt in stack /app: .*evaluating the command: .*global\.env`,
 			wantErr: `unable to evaluate command`,
 		},
 		{
@@ -985,28 +985,41 @@ terraform {
 }
 `,
 			}, includedFiles...),
-			change:  "data/prod.txt",
-			want:    []string{"app", "other"},
-			warning: `(?s)cannot load the Terragrunt module of a stack in its environment.*stack /app`,
+			// The file of app is still only a part of the module of other,
+			// as in the environment of Terramate.
+			change: "data/prod.txt",
+			want:   []string{"other"},
 		},
 		{
-			// The stack is marked as changed, as it is not known what its
-			// module reads: run.env fails to evaluate there.
-			name:    "module that looks up a variable of run.env that fails to evaluate",
-			runEnv:  `TM_TEST_TG_DATA = global.missing`,
-			change:  "settings/qa.txt",
-			want:    []string{"app"},
-			warning: `(?s)cannot load the Terragrunt module of a stack in its environment.*stack /app.*attribute named "missing"`,
+			// The module is the one of the environment of Terramate, as
+			// before Terramate read run.env, which fails to evaluate. It
+			// reads settings/dev.txt.
+			name:   "module that looks up a variable of run.env that fails to evaluate",
+			runEnv: `TM_TEST_TG_DATA = global.missing`,
+			change: "settings/qa.txt",
+		},
+		{
+			name:   "module that looks up a variable of run.env that fails to evaluate, with a file it reads changed",
+			runEnv: `TM_TEST_TG_DATA = global.missing`,
+			change: "settings/dev.txt",
+			want:   []string{"app"},
 		},
 		{
 			// The configuration includes include/missing.hcl in the
-			// environment of its stack, which does not exist.
-			name:    "module that fails only in the env of its stack",
-			config:  includeConfig("module", ""),
-			runEnv:  `TM_TEST_TG_INCLUDE = "missing"`,
-			change:  "settings/qa.txt",
-			want:    []string{"app"},
-			warning: `(?s)cannot load the Terragrunt module of a stack in its environment.*stack /app`,
+			// environment of its stack, which does not exist. The module is
+			// the one of the environment of Terramate, which includes
+			// include/module.hcl.
+			name:   "module that fails only in the env of its stack",
+			config: includeConfig("module", ""),
+			runEnv: `TM_TEST_TG_INCLUDE = "missing"`,
+			change: "settings/qa.txt",
+		},
+		{
+			name:   "module that fails only in the env of its stack, with a file it includes changed",
+			config: includeConfig("module", ""),
+			runEnv: `TM_TEST_TG_INCLUDE = "missing"`,
+			change: "include/module.hcl",
+			want:   []string{"app"},
 		},
 		{
 			name:   "file that a command selects with a variable of run.env",
@@ -1530,6 +1543,9 @@ func TestRunEvalSelectsStacksWhoseFeatureFlagsFailToEvaluateElsewhere(t *testing
 
 	// The module of app uses a feature flag, so the feature flags of the
 	// command are asked for app, which does not change and has no globals.
+	// Where they fail to evaluate, the module of app is the one of the
+	// environment of Terramate, as before Terramate read the feature flags,
+	// so app does not change and the command is not evaluated there.
 	const appConfig = `
 feature "env" {
   default = "dev"
@@ -1548,14 +1564,10 @@ terraform {
   source = "github.com/some/repo"
 }
 `
-	const appWarning = `(?s)cannot load the Terragrunt module of a stack in its environment.*stack /app.*global\.env`
-
 	for _, tc := range []struct {
-		name    string
-		args    []string
-		want    []string
-		wantErr string
-		warning string
+		name string
+		args []string
+		want []string
 	}{
 		{
 			name: "command that does not run Terragrunt",
@@ -1573,21 +1585,19 @@ terraform {
 			want: []string{"sel"},
 		},
 		{
-			name:    "Terragrunt command whose feature flags fail to evaluate in a stack that is filtered out",
-			args:    []string{"--tags=sel", "--", "terragrunt", "plan", "--feature", "env=${global.env}"},
-			want:    []string{"sel"},
-			warning: appWarning,
+			name: "Terragrunt command whose feature flags fail to evaluate in a stack that is filtered out",
+			args: []string{"--tags=sel", "--", "terragrunt", "plan", "--feature", "env=${global.env}"},
+			want: []string{"sel"},
 		},
 		{
-			name:    "Terragrunt command whose feature flags fail to evaluate in a stack that is selected",
-			args:    []string{"--", "terragrunt", "plan", "--feature=env=${global.env}"},
-			wantErr: `unable to evaluate command`,
-			warning: appWarning,
+			name: "Terragrunt command whose feature flags fail to evaluate in a stack that did not change",
+			args: []string{"--", "terragrunt", "plan", "--feature=env=${global.env}"},
+			want: []string{"sel"},
 		},
 		{
-			name:    "Terragrunt command whose feature flags fail to evaluate in a stack that a dependency filter needs",
-			args:    []string{"--tags=sel", "--include-all-dependents", "--", "terragrunt", "plan", "--feature=env=${global.env}"},
-			wantErr: `dependencies of stack /app: .*global\.env`,
+			name: "Terragrunt command whose feature flags fail to evaluate in a stack that a dependency filter looks at",
+			args: []string{"--tags=sel", "--include-all-dependents", "--", "terragrunt", "plan", "--feature=env=${global.env}"},
+			want: []string{"sel"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1616,18 +1626,7 @@ terraform {
 			cli := NewCLI(t, s.RootDir())
 			args := append([]string{"run", "--changed", "--dry-run", "--eval"}, tc.args...)
 			res := cli.Run(args...)
-			want := RunExpected{IgnoreStdout: true, IgnoreStderr: true}
-			if tc.wantErr != "" {
-				want = RunExpected{Status: 1, IgnoreStdout: true, StderrRegex: tc.wantErr}
-			}
-			if tc.warning != "" {
-				want.IgnoreStderr = false
-				want.StderrRegexes = append(want.StderrRegexes, tc.warning)
-			}
-			AssertRunResult(t, res, want)
-			if tc.wantErr != "" {
-				return
-			}
+			AssertRunResult(t, res, RunExpected{IgnoreStdout: true, IgnoreStderr: true})
 			entered := regexp.MustCompile(`(?m)^terramate: \(dry-run\) Entering stack in /(\w+)$`).FindAllStringSubmatch(res.Stdout+res.Stderr, -1)
 			var ran []string
 			for _, m := range entered {

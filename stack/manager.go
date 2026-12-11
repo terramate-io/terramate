@@ -39,11 +39,6 @@ type (
 
 			// changedSets are the changed files of a gitBaseRef as a set.
 			changedSets map[string]cachedChangedSet
-
-			// unknownEnvModules are the stacks that were already warned
-			// about, because their Terragrunt modules are not known in
-			// their environments.
-			unknownEnvModules map[project.Path]struct{}
 		}
 	}
 
@@ -365,15 +360,6 @@ rangeStacks:
 		}
 
 		tgMod, err := stackTree.TerragruntModule()
-		if errors.IsKind(err, config.ErrTerragruntEnv) {
-			m.warnUnknownEnvModule(stack.Dir, err)
-			stack.IsChanged = true
-			stackSet[stack.Dir] = Entry{
-				Stack:  stack,
-				Reason: fmt.Sprintf("stack changed because its Terragrunt module is not known in its environment: %s", err),
-			}
-			continue rangeStacks
-		}
 		if err != nil {
 			return nil, errors.E(ErrListChanged, err, "loading Terragrunt module")
 		}
@@ -785,10 +771,6 @@ func (m *Manager) tgModuleChanged(
 		// if the dep is a another Terragrunt module, check if it changed
 		if depTreeFound && depTree.IsTerragruntModule() {
 			depTgMod, err := depTree.TerragruntModule()
-			if errors.IsKind(err, config.ErrTerragruntEnv) {
-				m.warnUnknownEnvModule(dep, err)
-				return true, fmt.Sprintf("module %q depends on %q, whose Terragrunt module is not known in its environment", tgMod.Path, dep), nil
-			}
 			if err != nil {
 				return false, "", errors.E(ErrListChanged, "loading Terragrunt module", err)
 			}
@@ -832,23 +814,6 @@ func (m *Manager) tgModuleChanged(
 	}
 
 	return false, "", nil
-}
-
-// warnUnknownEnvModule warns, once per stack, that the Terragrunt module of
-// the stack is not known in the environment that Terramate runs Terragrunt
-// with in the stack.
-func (m *Manager) warnUnknownEnvModule(dir project.Path, err error) {
-	if _, ok := m.cache.unknownEnvModules[dir]; ok {
-		return
-	}
-	if m.cache.unknownEnvModules == nil {
-		m.cache.unknownEnvModules = map[project.Path]struct{}{}
-	}
-	m.cache.unknownEnvModules[dir] = struct{}{}
-	printer.Stderr.WarnWithDetails(
-		"Terramate change detection cannot load the Terragrunt module of a stack in its environment. Marking the stack as changed",
-		err,
-	)
 }
 
 // undeterminedReadPosition returns the place of the read in the

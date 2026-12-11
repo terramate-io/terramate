@@ -33,6 +33,7 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
   - Files that a module looks for and that do not exist yet.
 - Add reading Terragrunt configurations in the environment that `terramate run` runs Terragrunt with.
   - This covers `terramate.config.run.env`, `TG_FEATURE`, `TG_SOURCE`, `TG_SOURCE_MAP` and the `--feature` flags of the command.
+  - A configuration that fails in that environment, or whose environment fails to evaluate, is read in the environment of Terramate, as before.
 - Add a warning when a Terragrunt `dependency` block sets `config_path` to `null`. Terragrunt v1.2.4 rejects it, older versions ignore the block.
 - Add a warning when `TG_CONFIG`, `TERRAGRUNT_CONFIG` or `--config` makes Terragrunt read another file than `terragrunt.hcl`.
 
