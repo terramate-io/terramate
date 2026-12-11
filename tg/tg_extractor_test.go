@@ -2095,6 +2095,151 @@ inputs = {
 				},
 			},
 		},
+
+		// Templates that read files in a loop.
+		{
+			name: "template that reads files in a loop over a list that is not known",
+			layout: []string{
+				`f:docs.tftpl:%{ for f in files }${file(f)}%{ endfor }`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", { files = dependency.b.outputs.files })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/docs.tftpl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "template that reads files in a for expression over a list that is not known",
+			layout: []string{
+				`f:docs.tftpl:${join(",", [for f in files : file(f)])}`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", { files = dependency.b.outputs.files })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/docs.tftpl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "template that reads files in a loop with variables that are not known",
+			layout: []string{
+				`f:docs.tftpl:%{ for f in files }${file(f)}%{ endfor }`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", dependency.b.outputs)
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/docs.tftpl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "template that reads files in a nested loop over a list that is not known",
+			layout: []string{
+				`f:docs.tftpl:%{ for d in dirs }%{ for f in files[d] }${file("${d}/${f}")}%{ endfor }%{ endfor }`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", { dirs = ["a"], files = dependency.b.outputs.files })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/docs.tftpl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
+			// A template renders both branches of a conditional, so the
+			// reads are recorded even if the condition is not known.
+			name: "template that reads a file in a conditional that is not known",
+			layout: []string{
+				`f:a.txt:a`,
+				`f:docs.tftpl:%{ if enabled }${file("a.txt")}%{ endif }`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", { enabled = dependency.b.outputs.enabled })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/a.txt", "/docs.tftpl"),
+					},
+				},
+			},
+		},
+		{
+			name: "template that reads known files in a loop and uses values that are not known",
+			layout: []string{
+				`f:a.txt:a`,
+				`f:b.txt:b`,
+				`f:docs.tftpl:%{ for f in ["a.txt", "b.txt"] }${file(f)}%{ endfor }-${name}`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", { name = dependency.b.outputs.name })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/a.txt", "/b.txt", "/docs.tftpl"),
+					},
+				},
+			},
+		},
 		{
 			name: "module reading a file whose path is an expanded list",
 			layout: []string{

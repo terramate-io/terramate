@@ -85,16 +85,22 @@ func callsReadingFunc(args []cty.Value) bool {
 		if !ok {
 			return true
 		}
-		found := false
-		_ = hclsyntax.VisitAll(expr, func(node hclsyntax.Node) hcl.Diagnostics {
-			if call, ok := node.(*hclsyntax.FunctionCallExpr); ok {
-				found = found || isTrackedFunc(call.Name) || rendersTemplate(call.Name)
-			}
-			return nil
-		})
-		if found {
+		if readsFiles(expr) {
 			return true
 		}
 	}
 	return false
+}
+
+// readsFiles tells if the expression calls a function that reads or locates
+// files, or renders a template.
+func readsFiles(expr hclsyntax.Expression) bool {
+	found := false
+	_ = hclsyntax.VisitAll(expr, func(node hclsyntax.Node) hcl.Diagnostics {
+		if call, ok := node.(*hclsyntax.FunctionCallExpr); ok {
+			found = found || isTrackedFunc(call.Name) || rendersTemplate(call.Name)
+		}
+		return nil
+	})
+	return found
 }
