@@ -457,6 +457,13 @@ terraform {
 		// files are more files of the repository.
 		files []string
 
+		// eval tells if the command is evaluated in each stack, with
+		// --eval.
+		eval bool
+
+		// wantErr is the error that the command fails with.
+		wantErr string
+
 		// warns tells if the module is reported as an incomplete root
 		// module.
 		warns bool
@@ -497,6 +504,28 @@ terraform {
 			runEnv:  `TG_FEATURE = "env=qa"`,
 			change:  "settings/qa.txt",
 			command: []string{"terragrunt", "plan", "--feature=env=dev"},
+		},
+		{
+			name:    "file that the evaluated feature flags of the command select",
+			files:   []string{`f:globals.tm:globals { env = "qa" }`},
+			change:  "settings/qa.txt",
+			command: []string{"terragrunt", "plan", "--feature=env=${global.env}"},
+			eval:    true,
+			want:    []string{"app"},
+		},
+		{
+			name:    "file that the default of a feature flag selects, set by the evaluated command",
+			files:   []string{`f:globals.tm:globals { env = "qa" }`},
+			change:  "settings/dev.txt",
+			command: []string{"terragrunt", "plan", "--feature", "${global.env == \"qa\" ? \"env=qa\" : \"env=dev\"}"},
+			eval:    true,
+		},
+		{
+			name:    "feature flags of the command that fail to evaluate",
+			change:  "settings/qa.txt",
+			command: []string{"terragrunt", "plan", "--feature=env=${global.env}"},
+			eval:    true,
+			wantErr: `evaluating the feature flags of Terragrunt in stack /app: evaluating the command: .*global\.env`,
 		},
 		{
 			name: "file that a variable selects, whose name run.env selects",
@@ -650,8 +679,16 @@ inputs = {
 				AssertRunResult(t, cli.Run("list", "--changed"), want)
 				return
 			}
-			args := append([]string{"run", "--changed", "--dry-run", "--"}, tc.command...)
+			args := []string{"run", "--changed", "--dry-run"}
+			if tc.eval {
+				args = append(args, "--eval")
+			}
+			args = append(append(args, "--"), tc.command...)
 			res := cli.Run(args...)
+			if tc.wantErr != "" {
+				AssertRunResult(t, res, RunExpected{Status: 1, IgnoreStdout: true, StderrRegex: tc.wantErr})
+				return
+			}
 			AssertRunResult(t, res, RunExpected{IgnoreStdout: true, IgnoreStderr: true})
 			ran := regexp.MustCompile(`(?m)^terramate: \(dry-run\) Entering stack in /app$`).MatchString(res.Stdout + res.Stderr)
 			if ran != (len(tc.want) > 0) {

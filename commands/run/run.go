@@ -126,9 +126,20 @@ func (s *Spec) Exec(ctx context.Context, cli commands.CLI) error {
 	}
 
 	// Terragrunt reads its configuration with the feature flags of its
-	// command line, so the modules are loaded with them too.
-	if features := tg.FeatureFlags(s.Command); len(features) > 0 {
-		s.engine.SetTerragruntFeatures(features)
+	// command line, so the modules are loaded with them too. With --eval,
+	// the command is evaluated in each stack, so are the feature flags.
+	if s.EvalCmd {
+		s.engine.SetTerragruntFeatures(func(st *config.Stack) ([]string, error) {
+			cmd, err := s.evalRunArgs(st, s.Target, s.Command)
+			if err != nil {
+				return nil, errors.E(err, "evaluating the command")
+			}
+			return tg.FeatureFlags(cmd), nil
+		})
+	} else if features := tg.FeatureFlags(s.Command); len(features) > 0 {
+		s.engine.SetTerragruntFeatures(func(*config.Stack) ([]string, error) {
+			return features, nil
+		})
 	}
 
 	err := CheckOutdatedGeneratedCode(ctx, s.engine, s.Safeguards, s.workingDir)

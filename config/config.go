@@ -79,9 +79,10 @@ type TerragruntEnv struct {
 	// sets for the stack.
 	Vars func(st *Stack) (map[string]string, error)
 
-	// Features are the feature flags that the command line of Terragrunt
-	// sets, as KEY=VALUE.
-	Features []string
+	// Features returns the feature flags, as KEY=VALUE, that the command
+	// line of Terragrunt sets for the stack. A command can differ by stack,
+	// so it is only called for the modules where they can matter.
+	Features func(st *Stack) ([]string, error)
 }
 
 // tgFeatureEnv is the environment variable of the feature flags of
@@ -601,20 +602,44 @@ func (tree *Tree) resolveTerragruntModule() {
 // The configuration is then loaded with all the variables of run.env and with
 // the feature flags of the command line, as the values that it looks up can
 // make it look up others. The environment of a stack is not evaluated if
-// run.env sets no variable that the module looks up and the module does not
-// use the feature flags of the command line.
+// run.env sets no variable that the module looks up, and the feature flags of
+// the command line only if the module looks them up or is loaded again.
 func (tree *Tree) loadTerragruntModuleInEnv() {
 	if !tree.IsStack() {
 		return
 	}
 	root := tree.Root()
-	features := root.tgEnv.Features
 	setsVars := root.tgEnv.Vars != nil && tree.setsRunEnv(nil)
 	mod := tree.terragruntModule
+
+	fail := func(err error) {
+		tree.tgModule, tree.tgModuleErr = nil, err
+	}
+	var features []string
+	featuresDone := false
+	loadFeatures := func() error {
+		if featuresDone || root.tgEnv.Features == nil {
+			return nil
+		}
+		featuresDone = true
+		st, err := tree.Stack()
+		if err != nil {
+			return err
+		}
+		features, err = root.tgEnv.Features(st)
+		if err != nil {
+			return errors.E(err, "evaluating the feature flags of Terragrunt in stack %s", tree.Dir())
+		}
+		return nil
+	}
 
 	var lookups map[string]struct{}
 	differs := false
 	if mod == nil {
+		if err := loadFeatures(); err != nil {
+			fail(err)
+			return
+		}
 		if !setsVars && len(features) == 0 {
 			return
 		}
@@ -627,8 +652,13 @@ func (tree *Tree) loadTerragruntModuleInEnv() {
 		for _, name := range mod.Env {
 			lookups[name] = struct{}{}
 		}
-		_, usesFeatures := lookups[tgFeatureEnv]
-		differs = usesFeatures && len(features) > 0
+		if _, usesFeatures := lookups[tgFeatureEnv]; usesFeatures {
+			if err := loadFeatures(); err != nil {
+				fail(err)
+				return
+			}
+			differs = len(features) > 0
+		}
 		// The variables that a command reads are not known: any variable
 		// of run.env can change its output.
 		readsRunEnv := setsVars && (mod.RunsCommands || tree.setsRunEnv(lookups))
@@ -637,17 +667,16 @@ func (tree *Tree) loadTerragruntModuleInEnv() {
 		}
 	}
 
-	env := tg.Env{Features: features}
+	var env tg.Env
 	if setsVars {
 		st, err := tree.Stack()
 		if err != nil {
-			tree.tgModule, tree.tgModuleErr = nil, err
+			fail(err)
 			return
 		}
 		vars, err := root.tgEnv.Vars(st)
 		if err != nil {
-			tree.tgModule = nil
-			tree.tgModuleErr = errors.E(err, "loading the environment of Terragrunt in stack %s", tree.Dir())
+			fail(errors.E(err, "loading the environment of Terragrunt in stack %s", tree.Dir()))
 			return
 		}
 		env.Vars = vars
@@ -665,6 +694,11 @@ func (tree *Tree) loadTerragruntModuleInEnv() {
 		// The module looks up the same values in both environments.
 		return
 	}
+	if err := loadFeatures(); err != nil {
+		fail(err)
+		return
+	}
+	env.Features = features
 
 	envMod, _, err := tg.LoadModuleWithEnv(root.HostDir(), tree.Dir(), tree.TgRootFile, false, env)
 	tree.tgModule, tree.tgModuleErr = envMod, err

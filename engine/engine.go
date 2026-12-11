@@ -80,9 +80,9 @@ type (
 
 		loadTerragruntModules bool
 
-		// tgFeatures are the feature flags that the command passes to
-		// Terragrunt.
-		tgFeatures []string
+		// tgFeatures returns the feature flags that the command passes to
+		// Terragrunt in a stack.
+		tgFeatures func(st *config.Stack) ([]string, error)
 	}
 
 	// GitFilter holds the configuration for git change detection.
@@ -204,16 +204,18 @@ func (e *Engine) ReloadConfig(ctx context.Context) error {
 	return nil
 }
 
-// SetTerragruntFeatures sets the feature flags that the command passes to
-// Terragrunt, as KEY=VALUE. The Terragrunt modules are loaded with them.
-func (e *Engine) SetTerragruntFeatures(features []string) {
+// SetTerragruntFeatures sets the function that returns the feature flags that
+// the command passes to Terragrunt in a stack, as KEY=VALUE. The Terragrunt
+// modules are loaded with them. It is only called for the modules where they
+// can matter.
+func (e *Engine) SetTerragruntFeatures(features func(st *config.Stack) ([]string, error)) {
 	e.tgFeatures = features
 	setTerragruntEnv(e.project.root, features)
 }
 
 // setTerragruntEnv makes the Terragrunt modules of the configuration load in
 // the environment that Terramate runs Terragrunt with.
-func setTerragruntEnv(root *config.Root, features []string) {
+func setTerragruntEnv(root *config.Root, features func(st *config.Stack) ([]string, error)) {
 	root.SetTerragruntEnv(config.TerragruntEnv{
 		Vars: func(st *config.Stack) (map[string]string, error) {
 			envVars, err := runutil.LoadEnv(root, st)
