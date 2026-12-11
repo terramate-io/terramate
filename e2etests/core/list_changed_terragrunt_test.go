@@ -4,11 +4,15 @@
 package core_test
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/madlambda/spells/assert"
@@ -83,8 +87,9 @@ inputs = {
 			},
 		},
 		{
-			// Terramate makes no call to AWS, so it needs no credentials. What
-			// the functions return is not needed to tell what the module reads.
+			// What the functions return is not needed to tell what the
+			// module reads, so Terramate makes no call to AWS and needs no
+			// credentials.
 			name: "module that uses AWS identity functions in its locals and inputs",
 			layout: []string{
 				`f:shared.txt:content`,
@@ -785,6 +790,63 @@ func envWithoutAWSCredentials(t *testing.T) []string {
 		"AWS_CONFIG_FILE="+missing,
 		"AWS_SHARED_CREDENTIALS_FILE="+missing,
 	)
+}
+
+// Terragrunt calls AWS for the account of the source, so Terramate calls it
+// too: the module of the account is the source of the stack.
+func TestListChangedTerragruntStacksWithTheSourceOfTheAWSAccount(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+	sts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "text/xml")
+		_, _ = io.WriteString(w, `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">`+
+			`<GetCallerIdentityResult><Arn>arn:aws:iam::123456789012:user/tester</Arn>`+
+			`<UserId>AIDATESTER</UserId><Account>123456789012</Account></GetCallerIdentityResult>`+
+			`<ResponseMetadata><RequestId>test</RequestId></ResponseMetadata></GetCallerIdentityResponse>`)
+	}))
+	t.Cleanup(sts.Close)
+
+	s := sandbox.New(t)
+	s.BuildTree([]string{
+		`f:modules/123456789012/main.tf:# the account`,
+		`f:modules/210987654321/main.tf:# another account`,
+		`f:a/terragrunt.hcl:` + Block("terraform",
+			Expr("source", `"../modules/${get_aws_account_id()}"`),
+		).String(),
+		`f:b/terragrunt.hcl:` + Block("terraform",
+			Str("source", "../modules/210987654321"),
+		).String(),
+	})
+
+	cli := NewCLI(t, s.RootDir(), append(envWithoutAWSCredentials(t),
+		"AWS_ACCESS_KEY_ID=AKIATESTER",
+		"AWS_SECRET_ACCESS_KEY=secret",
+		"AWS_REGION=eu-central-1",
+		"AWS_ENDPOINT_URL_STS="+sts.URL,
+	)...)
+	AssertRunResult(t, cli.Run("create", "--all-terragrunt"), RunExpected{
+		Stdout: nljoin("Created stack /a", "Created stack /b"),
+	})
+	s.Git().CommitAll("create the stacks")
+	s.Git().Push("main")
+	s.Git().CheckoutNew("change")
+
+	test.WriteFile(t, s.RootDir(), "modules/123456789012/main.tf", "changed")
+	s.Git().CommitAll("change the module of the account")
+	before := calls.Load()
+	AssertRunResult(t, cli.Run("list", "--changed"), RunExpected{
+		Stdout: nljoin("a"),
+	})
+	// One call for the command.
+	assert.EqualInts(t, int(before)+1, int(calls.Load()))
+
+	// Without credentials, the call fails, and so does Terragrunt.
+	AssertRunResult(t, NewCLI(t, s.RootDir(), envWithoutAWSCredentials(t)...).Run("list", "--changed"), RunExpected{
+		Status:      1,
+		StderrRegex: `calling AWS for get_aws_account_id`,
+	})
 }
 
 // Terramate runs Terragrunt with the variables of terramate.config.run.env

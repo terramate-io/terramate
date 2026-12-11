@@ -2028,6 +2028,49 @@ include "root" {
 			},
 			fails: true,
 		},
+		{
+			// Terragrunt calls AWS for the values that the facts need, and so
+			// does the extractor. Terragrunt 0.82.0 uses the AWS SDK for Go
+			// v1, which does not take the endpoints of AWS_ENDPOINT_URL_*, so
+			// it would call AWS instead of the server of the tests.
+			name:  "values that use the AWS identity",
+			since: "0.88.0",
+			env:   tg.Env{Vars: sharedFakeAWSEnv()},
+			reads: []string{"/app/123456789012.tfvars"},
+			layout: []string{
+				`f:modules/123456789012/main.tf:# the module of the account`,
+				`f:test-alias.hcl:inputs = { root = true }`,
+				`f:app/123456789012.tfvars:x = 1`,
+				`f:AIDATESTER/terragrunt.hcl:` + prjSource,
+				`f:tester/terragrunt.hcl:` + prjSource,
+				`f:app/terragrunt.hcl:include "root" {
+  path = "${get_terragrunt_dir()}/../${get_aws_account_alias()}.hcl"
+}
+
+locals {
+  account = get_aws_account_id()
+  vars    = read_tfvars_file("${local.account}.tfvars")
+  unused  = get_aws_caller_identity_arn()
+}
+
+terraform {
+  source = "../modules/${local.account}"
+}
+
+dependency "user" {
+  config_path = "../${get_aws_caller_identity_user_id()}"
+}
+
+dependency "arn" {
+  config_path = "../${split("/", get_aws_caller_identity_arn())[1]}"
+}
+
+inputs = {
+  user = get_aws_caller_identity_user_id()
+}
+`,
+			},
+		},
 	}
 }
 
