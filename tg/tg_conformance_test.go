@@ -1581,6 +1581,60 @@ terraform {
 `,
 			},
 		},
+		{
+			// Terragrunt converts a string to a boolean as HCL does: "1"
+			// and "0" are booleans too.
+			name: "booleans of an include and of dependencies given as strings",
+			layout: []string{
+				`f:inc/root.hcl:inputs = { name = "ok" }`,
+				`f:db/terragrunt.hcl:` + prjSource,
+				`f:vpc/terragrunt.hcl:` + prjSource,
+				`f:app/terragrunt.hcl:include "root" {
+  path   = "../inc/root.hcl"
+  expose = "1"
+}
+
+dependency "db" {
+  config_path = "../db"
+  enabled     = "0"
+}
+
+dependency "vpc" {
+  config_path = "../vpc"
+  enabled     = "1"
+}
+
+terraform {
+  source = "https://some.etc/${include.root.inputs.name}"
+}
+`,
+			},
+		},
+		{
+			name: "dependency enabled given as a string HCL does not convert",
+			layout: []string{
+				`f:app/terragrunt.hcl:` + prjSource + `
+dependency "db" {
+  config_path = "../db"
+  enabled     = "True"
+}
+`,
+			},
+			fails: true,
+		},
+		{
+			name: "include expose given as a string HCL does not convert",
+			layout: []string{
+				`f:inc/root.hcl:inputs = { name = "ok" }`,
+				`f:app/terragrunt.hcl:` + prjSource + `
+include "root" {
+  path   = "../inc/root.hcl"
+  expose = "t"
+}
+`,
+			},
+			fails: true,
+		},
 	}
 }
 
