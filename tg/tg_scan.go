@@ -406,10 +406,10 @@ func evalExistingSymlinks(path string) (string, error) {
 		missing = append(missing, filepath.Base(existing))
 		existing = parent
 	}
-	real, err := filepath.EvalSymlinks(existing)
+	resolved, err := filepath.EvalSymlinks(existing)
 	if err != nil {
 		return "", err
 	}
 	slices.Reverse(missing)
-	return filepath.Join(append([]string{real}, missing...)...), nil
+	return filepath.Join(append([]string{resolved}, missing...)...), nil
 }
