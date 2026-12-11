@@ -3238,8 +3238,11 @@ terraform {
 
 	// The names of environment variables are case-insensitive on Windows.
 	foldedSource := gitSource
+	// A backslash separates the parts of a path on Windows only.
+	backslashSource := `./..\missing\app`
 	if runtime.GOOS == "windows" {
 		foldedSource = "../mods"
+		backslashSource = "../missing/app"
 	}
 
 	type testcase struct {
@@ -3320,6 +3323,33 @@ terraform {
 			name:       "deprecated source",
 			vars:       map[string]string{"TERRAGRUNT_SOURCE": "../mirror"},
 			wantSource: "../mirror",
+		},
+		{
+			// Terragrunt takes a source that names no remote location as
+			// a local path, whether or not it exists.
+			name:       "source that does not exist",
+			vars:       map[string]string{"TG_SOURCE": "../missing/app"},
+			wantSource: "../missing/app",
+		},
+		{
+			name:       "source without a leading dot that does not exist",
+			vars:       map[string]string{"TG_SOURCE": "missing/app"},
+			wantSource: "./missing/app",
+		},
+		{
+			name:       "source like a host name that does not exist",
+			vars:       map[string]string{"TG_SOURCE": "example.invalid/app"},
+			wantSource: "./example.invalid/app",
+		},
+		{
+			name:       "source with backslashes that does not exist",
+			vars:       map[string]string{"TG_SOURCE": `..\missing\app`},
+			wantSource: backslashSource,
+		},
+		{
+			name:       "GitHub source",
+			vars:       map[string]string{"TG_SOURCE": "github.com/org/mods//app"},
+			wantSource: "github.com/org/mods//app",
 		},
 		{
 			// Terragrunt 0.82.0 takes the feature flags differently, so

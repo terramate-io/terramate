@@ -151,18 +151,28 @@ func mapSource(sourceMap map[string]string, source string) (string, bool, error)
 }
 
 // redirectedPath returns a source that a variable sets as an absolute path,
-// if it is a local path: a directory, or a path that starts like the one of
-// a local module. A relative path is relative to basedir. A source that is a
-// URL, or that names a getter as in git::, is returned unchanged.
+// if it is a local path. A relative path is relative to basedir. A source
+// that is a URL, or that names a getter as in git::, is returned unchanged.
+//
+// Terragrunt takes a source as go-getter does: a source that no detector of
+// a remote location takes, like github.com/, is a local path, whether or
+// not it exists, also without a leading ./ and with backslashes on Windows.
 func redirectedPath(basedir, source string) string {
 	if strings.Contains(source, "::") || strings.Contains(source, "://") {
 		return source
 	}
 	path := resolvePath(basedir, source)
-	if isDir(path) || filepath.IsAbs(source) || strings.HasPrefix(source, "./") || strings.HasPrefix(source, "../") {
+	if isDir(path) || filepath.IsAbs(source) || isLocalSource(basedir, source) {
 		return path
 	}
 	return source
+}
+
+// isLocalSource tells if go-getter takes the source as a local path, which
+// is relative to basedir.
+func isLocalSource(basedir, source string) bool {
+	detected, err := getter.Detect(source, basedir, getter.Detectors)
+	return err == nil && strings.HasPrefix(detected, "file://")
 }
 
 // sourceRange returns where the source of the module is set.
