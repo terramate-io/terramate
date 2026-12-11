@@ -60,6 +60,11 @@ type (
 		// the module can differ in any other environment.
 		RunsCommands bool `json:"-"`
 
+		// Warnings are about constructs of the configuration of the
+		// module that Terramate accepts and some Terragrunt versions
+		// reject. Loading the module prints them, once per place.
+		Warnings []Warning `json:"-"`
+
 		// FilesProcessed are the files that are a part of the configuration
 		// of the module: the files that it includes.
 		FilesProcessed map[string]struct{}

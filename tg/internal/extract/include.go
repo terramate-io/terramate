@@ -4,6 +4,7 @@
 package extract
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -210,10 +211,19 @@ type dependencyBlock struct {
 	rng        hcl.Range
 	configPath *attrRef
 
+	// configPathBlock is the block that sets configPath.
+	configPathBlock *hclsyntax.Block
+
 	// enabled is the attribute of the block, followed by the ones of the
 	// blocks that it is deep merged into. The first one that is not null
 	// counts.
 	enabled []*attrRef
+}
+
+// blockRef is a block together with the scope that evaluates it.
+type blockRef struct {
+	scope *scope
+	block *hclsyntax.Block
 }
 
 // extraArgsBlock is an extra_arguments block of a terraform block.
@@ -232,6 +242,10 @@ type config struct {
 	dependency      map[string]*dependencyBlock
 
 	dependenciesPaths []attrRef
+
+	// deepMerged are the dependency blocks that set config_path and that
+	// a deep merge merges into a block of the same name.
+	deepMerged []blockRef
 
 	extraArgNames []string
 	extraArgs     map[string]*extraArgsBlock
@@ -266,6 +280,7 @@ func (s *scope) ownConfig() *config {
 		dep := &dependencyBlock{rng: block.DefRange()}
 		if configPath := attr(block, "config_path"); configPath != nil {
 			dep.configPath = &attrRef{scope: s, attr: configPath}
+			dep.configPathBlock = block
 		}
 		if enabled := attr(block, "enabled"); enabled != nil {
 			dep.enabled = []*attrRef{{scope: s, attr: enabled}}
@@ -302,10 +317,10 @@ func (s *scope) mergedConfig() *config {
 
 // checkNullConfigPaths returns an error if a dependency block of the file,
 // or of an include that is merged into it, sets config_path to null without
-// disabling itself. Terragrunt rejects such a block, whatever the blocks it
-// is merged with say: before 1.2.4 it fails to merge or to read it, since
-// then it rejects it. A block whose values cannot be determined is left to
-// the evaluation of the dependencies.
+// disabling itself. It checks a configuration that read_terragrunt_config
+// reads: Terragrunt fails to read such a configuration, whatever the blocks
+// it is merged with say. A block whose values cannot be determined is left
+// to the evaluation of the dependencies.
 func (s *scope) checkNullConfigPaths() error {
 	scopes := []*scope{s}
 	for _, inc := range s.includes {
@@ -323,6 +338,26 @@ func (s *scope) checkNullConfigPaths() error {
 	return nil
 }
 
+// checkNullConfigPaths returns an error if a dependency block of a unit sets
+// config_path to null without disabling itself, and a deep merge merges it
+// into a block of the same name. Before 1.2.4, Terragrunt fails to deep
+// merge a config_path that is null. Since then, it rejects any block that
+// sets config_path to null without disabling itself.
+//
+// A block that sets config_path to null, and that no deep merge merges, is
+// a dependency that is not enabled: Terragrunt before 1.2.4 loads the unit
+// without it.
+func (cfg *config) checkNullConfigPaths() error {
+	for _, ref := range cfg.deepMerged {
+		if err := ref.scope.checkNullConfigPath(ref.block); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkNullConfigPath returns an error if the dependency block sets
+// config_path to null without disabling itself.
 func (s *scope) checkNullConfigPath(block *hclsyntax.Block) error {
 	configPath := attr(block, "config_path")
 	if configPath == nil || len(block.Labels) == 0 {
@@ -368,6 +403,8 @@ func (cfg *config) merge(override *config, deep bool) {
 		merged := *existing
 		if dep.configPath != nil {
 			merged.configPath = dep.configPath
+			merged.configPathBlock = dep.configPathBlock
+			cfg.deepMerged = append(cfg.deepMerged, blockRef{scope: dep.configPath.scope, block: dep.configPathBlock})
 		}
 		// An enabled that is null is not set, so the one of the included
 		// block counts. Only the value tells, so both are kept.
@@ -375,6 +412,7 @@ func (cfg *config) merge(override *config, deep bool) {
 		cfg.dependency[name] = &merged
 	}
 	cfg.dependenciesPaths = append(cfg.dependenciesPaths, override.dependenciesPaths...)
+	cfg.deepMerged = append(cfg.deepMerged, override.deepMerged...)
 }
 
 // resolveSource returns the source of the module, and if there is one. A
@@ -392,29 +430,57 @@ func (cfg *config) resolveSource() (string, bool, error) {
 // resolve returns the directory of the module that the dependency block
 // refers to, and if the block is enabled. A relative path is taken as
 // relative to basedir.
-func (dep *dependencyBlock) resolve(name, basedir string) (string, bool, error) {
+//
+// A block whose config_path is null is not enabled, whatever its enabled
+// says: Terragrunt before 1.2.4 loads the unit without the dependency, and
+// since 1.2.4 it rejects the unit. The warning tells about such a block,
+// unless the block is disabled anyway. Its outputs are not known, as the
+// ones of any dependency.
+func (dep *dependencyBlock) resolve(name, basedir string) (dir string, enabled bool, warn *Warning, err error) {
 	what := "dependency." + name
+	enabled, err = dep.isEnabled(what)
+	switch {
+	case err != nil && !errors.IsKind(err, ErrUndetermined):
+		return "", false, nil, err
+	case err == nil && !enabled:
+		return "", false, nil, nil
+	case dep.configPath == nil:
+		if err != nil {
+			return "", false, nil, err
+		}
+		return "", false, nil, errors.E(dep.rng, "%s has no config_path", what)
+	}
+	path, isSet, pathErr := dep.configPath.scope.needOptionalString(dep.configPath.attr, what+".config_path")
+	switch {
+	case pathErr == nil && !isSet:
+		return "", false, &Warning{
+			Range: dep.configPath.attr.Expr.Range(),
+			Message: fmt.Sprintf("dependency %q sets config_path to null; Terramate takes it as disabled, "+
+				"but Terragrunt 1.2.4 and later reject this. "+
+				"Set enabled = false to keep it working with every version.", name),
+		}, nil
+	case err != nil:
+		// Whether the block is enabled cannot be determined.
+		return "", false, nil, err
+	case pathErr != nil:
+		return "", false, nil, pathErr
+	}
+	return moduleDir(resolvePath(basedir, path)), true, nil, nil
+}
+
+// isEnabled tells if the dependency block is enabled. The first enabled of
+// the merged blocks that is not null counts.
+func (dep *dependencyBlock) isEnabled(what string) (bool, error) {
 	for _, ref := range dep.enabled {
 		enabled, isSet, err := ref.scope.needOptionalBool(ref.attr, what+".enabled")
 		if err != nil {
-			return "", false, err
+			return false, err
 		}
-		if !isSet {
-			continue
+		if isSet {
+			return enabled, nil
 		}
-		if !enabled {
-			return "", false, nil
-		}
-		break
 	}
-	if dep.configPath == nil {
-		return "", false, errors.E(dep.rng, "%s has no config_path", what)
-	}
-	path, err := dep.configPath.scope.needString(dep.configPath.attr, what+".config_path")
-	if err != nil {
-		return "", false, err
-	}
-	return moduleDir(resolvePath(basedir, path)), true, nil
+	return true, nil
 }
 
 // moduleDir returns the directory of the module at path, which is either the

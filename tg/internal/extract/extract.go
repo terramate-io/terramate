@@ -62,6 +62,13 @@ type Facts struct {
 	// complete.
 	UnresolvedDependencies []Undetermined
 
+	// OtherDependencies are the directories of the enabled dependency
+	// blocks that only other Terragrunt versions have, because they take
+	// the feature flags differently. They do not order the module, so that
+	// the dependencies of different versions form no cycle, but a change
+	// in them changes the module.
+	OtherDependencies []string
+
 	// UnresolvedDependenciesPaths are the dependencies blocks whose paths
 	// could not be determined. Their paths are missing from
 	// DependenciesPaths; the other facts are complete.
@@ -75,6 +82,20 @@ type Facts struct {
 	// The environment variables that a command reads are not known, so
 	// the facts can differ in any other environment.
 	RunsCommands bool
+
+	// Warnings are about constructs that Terramate accepts and some
+	// Terragrunt versions reject.
+	Warnings []Warning
+}
+
+// Warning is about a construct of a configuration that Terramate accepts
+// and some Terragrunt versions reject.
+type Warning struct {
+	// Range is where the construct is in the configuration.
+	Range hcl.Range
+
+	// Message tells what is wrong and how to fix it.
+	Message string
 }
 
 // ErrUndetermined is the kind of error of a value that a fact needs and
@@ -89,8 +110,9 @@ type Env struct {
 	Vars map[string]string
 
 	// Features are the feature flags that the command line sets, as
-	// KEY=VALUE. If there are any, Terragrunt takes no feature flags from
-	// the environment.
+	// KEY=VALUE. If there are any, Terragrunt 0.88.0 and later take no
+	// feature flags from the environment. Terragrunt 0.82.0 takes both,
+	// and the command line wins.
 	Features []string
 }
 
@@ -125,38 +147,58 @@ func (x *Extractor) Load(cfgfile string) (*Facts, error) {
 
 // LoadWithEnv reads the configuration file at the absolute path cfgfile, in
 // the environment that env changes.
+//
+// If the command line sets feature flags, Terragrunt 0.88.0 and later ignore
+// the ones of the environment, and Terragrunt 0.82.0 merges them. If the
+// configuration evaluates feature flags and the environment sets some, the
+// configuration is evaluated both ways, and the facts are what either
+// version needs: see combineFacts.
 func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	cfgfile = filepath.Clean(cfgfile)
+	facts, r, err := x.load(cfgfile, env, false)
+	if r == nil || !r.envFeaturesIgnored {
+		return facts, err
+	}
+	merged, _, mergedErr := x.load(cfgfile, env, true)
+	return combineFacts(cfgfile, facts, err, merged, mergedErr)
+}
+
+// load reads the configuration file at cfgfile. With mergeEnvFeatures, the
+// feature flags of the command line are merged into the ones of the
+// environment, as Terragrunt 0.82.0 does. The run is nil if the file cannot
+// be parsed.
+func (x *Extractor) load(cfgfile string, env Env, mergeEnvFeatures bool) (*Facts, *run, error) {
 	f, err := x.parse(cfgfile)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	r := &run{
-		x:           x,
-		original:    cfgfile,
-		reads:       map[string]struct{}{},
-		absent:      map[string]struct{}{},
-		readConfigs: map[string]*readConfig{},
-		env:         env,
-		envLookups:  map[string]struct{}{},
-		cmdResults:  map[string]cmdResult{},
+		mergeEnvFeatures: mergeEnvFeatures,
+		x:                x,
+		original:         cfgfile,
+		reads:            map[string]struct{}{},
+		absent:           map[string]struct{}{},
+		readConfigs:      map[string]*readConfig{},
+		env:              env,
+		envLookups:       map[string]struct{}{},
+		cmdResults:       map[string]cmdResult{},
 	}
 	child := r.newScope(f, cfgfile)
 	if err := child.loadIncludes(); err != nil {
-		return nil, err
+		return nil, r, err
 	}
 
 	merged := child.mergedConfig()
 	source, isModule, err := merged.resolveSource()
 	if err != nil {
-		return nil, err
+		return nil, r, err
 	}
 	if !isModule {
-		return &Facts{}, nil
+		return &Facts{}, r, nil
 	}
-	if err := child.checkNullConfigPaths(); err != nil {
-		return nil, err
+	if err := merged.checkNullConfigPaths(); err != nil {
+		return nil, r, err
 	}
 	facts := &Facts{IsModule: true, Source: source}
 
@@ -173,12 +215,15 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	basedir := filepath.Dir(cfgfile)
 	for _, name := range merged.dependencyNames {
 		dep := merged.dependency[name]
-		dir, enabled, err := dep.resolve(name, basedir)
+		dir, enabled, warn, err := dep.resolve(name, basedir)
+		if warn != nil {
+			facts.Warnings = append(facts.Warnings, *warn)
+		}
 		if err != nil {
 			if unresolved(&facts.UnresolvedDependencies, err) {
 				continue
 			}
-			return nil, err
+			return nil, r, err
 		}
 		if enabled {
 			facts.Dependencies = append(facts.Dependencies, dir)
@@ -190,7 +235,7 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 			if unresolved(&facts.UnresolvedDependenciesPaths, err) {
 				continue
 			}
-			return nil, err
+			return nil, r, err
 		}
 		for _, dir := range dirs {
 			facts.DependenciesPaths = append(facts.DependenciesPaths, resolvePath(basedir, dir))
@@ -219,14 +264,19 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	facts.Env = sortedKeys(r.envLookups)
 	facts.RunsCommands = r.runsCommands
 	facts.Undetermined = r.undetermined
-	sort.SliceStable(facts.Undetermined, func(i, j int) bool {
-		a, b := facts.Undetermined[i].Range, facts.Undetermined[j].Range
+	sortUndetermined(facts.Undetermined)
+	return facts, r, nil
+}
+
+// sortUndetermined sorts the reads by their place in the configuration.
+func sortUndetermined(reads []Undetermined) {
+	sort.SliceStable(reads, func(i, j int) bool {
+		a, b := reads[i].Range, reads[j].Range
 		if a.Filename != b.Filename {
 			return a.Filename < b.Filename
 		}
 		return a.Start.Byte < b.Start.Byte
 	})
-	return facts, nil
 }
 
 // run is the state of one Load.
@@ -273,6 +323,15 @@ type run struct {
 
 	// runsCommands tells if a command ran for the facts.
 	runsCommands bool
+
+	// mergeEnvFeatures tells to merge the feature flags of the command
+	// line into the ones of the environment, as Terragrunt 0.82.0 does.
+	mergeEnvFeatures bool
+
+	// envFeaturesIgnored is set if the configuration evaluates feature
+	// flags, the command line sets some, and the environment sets some
+	// too, which only Terragrunt 0.82.0 takes.
+	envFeaturesIgnored bool
 }
 
 // cmdResult is the result of a command that run_cmd ran.

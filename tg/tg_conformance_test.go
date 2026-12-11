@@ -65,6 +65,16 @@ type conformanceFixture struct {
 	// fails tells that Terragrunt fails to render each unit of the fixture,
 	// so the extractor must fail to load it.
 	fails bool
+
+	// failsIn are the versions that fail to render each unit of the
+	// fixture, while the other versions render them. The extractor must
+	// load the units, as the versions that render them do, so that a
+	// project that works with one version works with Terramate.
+	failsIn []string
+
+	// env is the environment and the feature flags of the command line
+	// that Terragrunt and the extractor run with.
+	env tg.Env
 }
 
 // TestExtractorConformsToTerragrunt compares the facts of the extractor with
@@ -822,6 +832,43 @@ terraform {
 			},
 		},
 		{
+			// Terragrunt 0.88.0 and later ignore the feature flags of
+			// TG_FEATURE when the command line sets any. Terragrunt 0.82.0
+			// merges them, so it passes another var file. The extractor
+			// tracks both.
+			name: "feature flags of TG_FEATURE and of the command line",
+			env: tg.Env{
+				Vars:     map[string]string{"TG_FEATURE": "a=true"},
+				Features: []string{"b=true"},
+			},
+			layout: []string{
+				`f:a-true.tfvars:`,
+				`f:a-false.tfvars:`,
+				`f:b-true.tfvars:`,
+				`f:b-false.tfvars:`,
+				`f:app/terragrunt.hcl:feature "a" {
+  default = false
+}
+
+feature "b" {
+  default = false
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands = ["plan"]
+    required_var_files = [
+      "${get_terragrunt_dir()}/../a-${feature.a.value}.tfvars",
+      "${get_terragrunt_dir()}/../b-${feature.b.value}.tfvars",
+    ]
+  }
+}
+`,
+			},
+		},
+		{
 			// Before 0.91.3, --terragrunt-no-cache is not an option, so
 			// Terragrunt runs it as the command, and fails.
 			name: "run_cmd with both cache options",
@@ -881,6 +928,35 @@ dependency "db" {
 `,
 			},
 			fails: true,
+		},
+		{
+			// Before 1.2.4, Terragrunt loads a unit whose dependency block
+			// sets config_path to null without the dependency, if no deep
+			// merge merges the block. Since 1.2.4 it rejects such a block,
+			// unless the block disables itself.
+			name:    "dependency whose config_path is null",
+			failsIn: []string{"1.2.4"},
+			layout: []string{
+				`f:app/terragrunt.hcl:` + prjSource + `
+locals {
+  use = false
+}
+
+dependency "db" {
+  config_path  = local.use ? "../db" : null
+  mock_outputs = { x = 1 }
+}
+`,
+				`f:null.hcl:dependency "db" {
+  config_path = null
+}
+`,
+				`f:included/terragrunt.hcl:` + prjSource + `
+include "null" {
+  path = find_in_parent_folders("null.hcl")
+}
+`,
+			},
 		},
 		{
 			name: "configuration read with a disabled dependency whose config_path is null",
@@ -1060,22 +1136,36 @@ func compareWithTerragrunt(t *testing.T, terragrunt, ver, rootdir string, fixtur
 	t.Helper()
 
 	if fixture.fails {
-		compareFailures(t, terragrunt, rootdir)
+		compareFailures(t, terragrunt, rootdir, fixture.env, true)
+		return
+	}
+	if slices.Contains(fixture.failsIn, ver) {
+		compareFailures(t, terragrunt, rootdir, fixture.env, false)
 		return
 	}
 
-	scanned, err := tg.ScanModules(rootdir, project.NewPath("/"), false)
-	assert.NoError(t, err, "scanning with the extractor")
 	modules := map[project.Path]*tg.Module{}
-	for _, mod := range scanned {
-		modules[mod.Path] = mod
+	if fixture.env.Vars == nil && fixture.env.Features == nil {
+		scanned, err := tg.ScanModules(rootdir, project.NewPath("/"), false)
+		assert.NoError(t, err, "scanning with the extractor")
+		for _, mod := range scanned {
+			modules[mod.Path] = mod
+		}
+	} else {
+		for _, dir := range configDirs(t, rootdir) {
+			mod, isModule, err := tg.LoadModuleWithEnv(rootdir, dir, "terragrunt.hcl", false, fixture.env)
+			assert.NoError(t, err, "loading %s with the extractor", dir)
+			if isModule {
+				modules[dir] = mod
+			}
+		}
 	}
 
 	// The checks report every difference, not only the first one.
 	check := assert.New(t, assert.Err)
 
 	for _, dir := range configDirs(t, rootdir) {
-		unit := renderUnit(t, terragrunt, rootdir, dir)
+		unit := renderUnit(t, terragrunt, rootdir, dir, fixture.env)
 		mod, isModule := modules[dir]
 		check.IsTrue(unit.source != "" || !isModule,
 			"%s: Terragrunt has no source, the extractor has the module %+v", dir, mod)
@@ -1101,7 +1191,7 @@ func compareWithTerragrunt(t *testing.T, terragrunt, ver, rootdir string, fixtur
 	}
 
 	var reported project.Paths
-	for dir, files := range findReads(t, terragrunt, rootdir) {
+	for dir, files := range findReads(t, terragrunt, rootdir, fixture.env) {
 		mod, isModule := modules[dir]
 		if !isModule {
 			continue
@@ -1121,23 +1211,32 @@ func compareWithTerragrunt(t *testing.T, terragrunt, ver, rootdir string, fixtur
 	}
 }
 
-// compareFailures checks that the extractor fails to load each unit of the
-// project at rootdir, as Terragrunt fails to render it.
-func compareFailures(t *testing.T, terragrunt, rootdir string) {
+// compareFailures checks that Terragrunt fails to render each unit of the
+// project at rootdir. If extractorFails is set, the extractor must fail to
+// load each unit too. Otherwise it must load each unit, as other Terragrunt
+// versions render it.
+func compareFailures(t *testing.T, terragrunt, rootdir string, env tg.Env, extractorFails bool) {
 	t.Helper()
 	dirs := configDirs(t, rootdir)
 	assert.IsTrue(t, len(dirs) > 0, "the fixture has no unit")
 	for _, dir := range dirs {
 		absdir := project.AbsPath(rootdir, dir.String())
-		_, _, err := execTerragrunt(t, terragrunt, absdir, "render", "--json")
-		assert.Error(t, err, "%s: Terragrunt renders the unit, the fixture expects it to fail", dir)
+		stdout, _, err := execTerragrunt(t, terragrunt, absdir, env, "render", "--json")
+		// A Terragrunt that panics in a goroutine can exit with 0, and
+		// then prints nothing.
+		assert.IsTrue(t, err != nil || len(bytes.TrimSpace(stdout)) == 0,
+			"%s: Terragrunt renders the unit, the fixture expects it to fail", dir)
 
 		fname := "terragrunt.hcl"
 		if _, err := os.Stat(filepath.Join(absdir, fname)); err != nil {
 			fname = "terragrunt.hcl.json"
 		}
-		_, _, err = tg.LoadModule(rootdir, dir, fname, false)
-		assert.Error(t, err, "%s: Terragrunt fails to render the unit, the extractor loads it", dir)
+		_, _, err = tg.LoadModuleWithEnv(rootdir, dir, fname, false, env)
+		if extractorFails {
+			assert.Error(t, err, "%s: Terragrunt fails to render the unit, the extractor loads it", dir)
+		} else {
+			assert.NoError(t, err, "%s: other Terragrunt versions render the unit, the extractor fails", dir)
+		}
 	}
 }
 
@@ -1185,11 +1284,11 @@ func configDirs(t *testing.T, rootdir string) project.Paths {
 
 // renderUnit returns what the render command of Terragrunt says about the
 // unit at dir.
-func renderUnit(t *testing.T, terragrunt, rootdir string, dir project.Path) terragruntUnit {
+func renderUnit(t *testing.T, terragrunt, rootdir string, dir project.Path, env tg.Env) terragruntUnit {
 	t.Helper()
 
 	absdir := project.AbsPath(rootdir, dir.String())
-	out := runTerragrunt(t, terragrunt, absdir, "render", "--json")
+	out := runTerragrunt(t, terragrunt, absdir, env, "render", "--json")
 
 	var rendered struct {
 		Terraform *struct {
@@ -1201,8 +1300,8 @@ func renderUnit(t *testing.T, terragrunt, rootdir string, dir project.Path) terr
 			} `json:"extra_arguments"`
 		} `json:"terraform"`
 		Dependency map[string]struct {
-			ConfigPath string `json:"config_path"`
-			Enabled    *bool  `json:"enabled"`
+			ConfigPath *string `json:"config_path"`
+			Enabled    *bool   `json:"enabled"`
 		} `json:"dependency"`
 		Dependencies *struct {
 			Paths []string `json:"paths"`
@@ -1244,10 +1343,12 @@ func renderUnit(t *testing.T, terragrunt, rootdir string, dir project.Path) terr
 	}
 
 	for _, dep := range rendered.Dependency {
-		if dep.Enabled != nil && !*dep.Enabled {
+		// A dependency whose config_path is null is no dependency, as
+		// Terragrunt before 1.2.4 renders it. Since 1.2.4 it rejects it.
+		if (dep.Enabled != nil && !*dep.Enabled) || dep.ConfigPath == nil {
 			continue
 		}
-		unit.dependencyBlocks = append(unit.dependencyBlocks, prjPath(dep.ConfigPath))
+		unit.dependencyBlocks = append(unit.dependencyBlocks, prjPath(*dep.ConfigPath))
 	}
 	unit.after = slices.Clone(unit.dependencyBlocks)
 	if rendered.Dependencies != nil {
@@ -1264,10 +1365,10 @@ func renderUnit(t *testing.T, terragrunt, rootdir string, dir project.Path) terr
 
 // findReads returns the files that each unit of rootdir reads, as the find
 // command of Terragrunt reports them.
-func findReads(t *testing.T, terragrunt, rootdir string) map[project.Path]project.Paths {
+func findReads(t *testing.T, terragrunt, rootdir string, env tg.Env) map[project.Path]project.Paths {
 	t.Helper()
 
-	out := runTerragrunt(t, terragrunt, rootdir, "find", "--json", "--reading")
+	out := runTerragrunt(t, terragrunt, rootdir, env, "find", "--json", "--reading")
 	var found []struct {
 		Path    string   `json:"path"`
 		Reading []string `json:"reading"`
@@ -1293,17 +1394,23 @@ func findReads(t *testing.T, terragrunt, rootdir string) map[project.Path]projec
 }
 
 // runTerragrunt runs a Terragrunt command in dir and returns what it prints.
-func runTerragrunt(t *testing.T, terragrunt, dir string, args ...string) []byte {
+func runTerragrunt(t *testing.T, terragrunt, dir string, env tg.Env, args ...string) []byte {
 	t.Helper()
-	stdout, stderr, err := execTerragrunt(t, terragrunt, dir, args...)
+	stdout, stderr, err := execTerragrunt(t, terragrunt, dir, env, args...)
 	assert.NoError(t, err, "%s %s in %s:\n%s", filepath.Base(terragrunt), strings.Join(args, " "), dir, stderr)
 	return stdout
 }
 
-// execTerragrunt runs a Terragrunt command in dir and returns what it prints
-// to stdout and to stderr.
-func execTerragrunt(t *testing.T, terragrunt, dir string, args ...string) ([]byte, string, error) {
+// execTerragrunt runs a Terragrunt command in dir, in the environment and
+// with the feature flags of env, and returns what it prints to stdout and to
+// stderr.
+func execTerragrunt(t *testing.T, terragrunt, dir string, env tg.Env, args ...string) ([]byte, string, error) {
 	t.Helper()
+
+	args = slices.Clone(args)
+	for _, flag := range env.Features {
+		args = append(args, "--feature", flag)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), terragruntTimeout)
 	defer cancel()
@@ -1322,6 +1429,9 @@ func execTerragrunt(t *testing.T, terragrunt, dir string, args ...string) ([]byt
 		}
 	}
 	cmd.Env = append(cmd.Env, "TG_NON_INTERACTIVE=true", "TG_NO_COLOR=true", "TG_LOG_LEVEL=error")
+	for name, val := range env.Vars {
+		cmd.Env = append(cmd.Env, name+"="+val)
+	}
 
 	err := cmd.Run()
 	if ctx.Err() != nil {
