@@ -56,11 +56,16 @@ type Facts struct {
 	// deleted, it was found before.
 	Absent []string
 
-	// UnresolvedDependencies are the dependency blocks and the
-	// dependencies blocks whose paths, or whether they are enabled, could
-	// not be determined. Their dependencies are missing from Dependencies
-	// and DependenciesPaths; the other facts are complete.
+	// UnresolvedDependencies are the dependency blocks whose paths, or
+	// whether they are enabled, could not be determined. Their
+	// dependencies are missing from Dependencies; the other facts are
+	// complete.
 	UnresolvedDependencies []Undetermined
+
+	// UnresolvedDependenciesPaths are the dependencies blocks whose paths
+	// could not be determined. Their paths are missing from
+	// DependenciesPaths; the other facts are complete.
+	UnresolvedDependenciesPaths []Undetermined
 
 	// Env are the environment variables that the configuration looks up.
 	// In another environment, the facts can differ.
@@ -157,11 +162,11 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 
 	// A dependency that cannot be determined only leaves the dependencies
 	// incomplete. The caller decides if it needs them.
-	unresolved := func(err error) bool {
+	unresolved := func(list *[]Undetermined, err error) bool {
 		if !errors.IsKind(err, ErrUndetermined) {
 			return false
 		}
-		facts.UnresolvedDependencies = append(facts.UnresolvedDependencies, undeterminedOf(err))
+		*list = append(*list, undeterminedOf(err))
 		return true
 	}
 
@@ -170,7 +175,7 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 		dep := merged.dependency[name]
 		dir, enabled, err := dep.resolve(name, basedir)
 		if err != nil {
-			if unresolved(err) {
+			if unresolved(&facts.UnresolvedDependencies, err) {
 				continue
 			}
 			return nil, err
@@ -182,7 +187,7 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	for _, paths := range merged.dependenciesPaths {
 		dirs, err := paths.scope.needStrings(paths.attr, "dependencies.paths")
 		if err != nil {
-			if unresolved(err) {
+			if unresolved(&facts.UnresolvedDependenciesPaths, err) {
 				continue
 			}
 			return nil, err

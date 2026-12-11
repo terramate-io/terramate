@@ -43,6 +43,11 @@ type UnresolvedDependency struct {
 
 	// Reason tells why the dependency is not known.
 	Reason string
+
+	// DependencyBlock tells if the dependency is a dependency block,
+	// whose outputs the module can read. Otherwise it is a path of
+	// dependencies.paths, which only orders the module.
+	DependencyBlock bool
 }
 
 // Env is the environment that Terragrunt runs with, where it differs from
@@ -103,10 +108,11 @@ func loadModuleWithEnv(
 	if !facts.IsModule {
 		return nil, false, nil
 	}
-	if trackDependencies && len(facts.UnresolvedDependencies) > 0 {
+	unresolved := append(slices.Clip(facts.UnresolvedDependencies), facts.UnresolvedDependenciesPaths...)
+	if trackDependencies && len(unresolved) > 0 {
 		// The dependencies are triggers of the module, so they must be
 		// known.
-		dep := facts.UnresolvedDependencies[0]
+		dep := unresolved[0]
 		return nil, false, errors.E(ErrParsing, errors.E(dep.Range, dep.Reason), "parsing module at %s", absDir)
 	}
 
@@ -198,10 +204,11 @@ func loadModuleWithEnv(
 			Reason: read.Reason,
 		})
 	}
-	for _, dep := range facts.UnresolvedDependencies {
+	for i, dep := range unresolved {
 		mod.UnresolvedDependencies = append(mod.UnresolvedDependencies, UnresolvedDependency{
-			Range:  dep.Range,
-			Reason: dep.Reason,
+			Range:           dep.Range,
+			Reason:          dep.Reason,
+			DependencyBlock: i < len(facts.UnresolvedDependencies),
 		})
 	}
 	mod.Env = facts.Env

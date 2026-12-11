@@ -53,9 +53,9 @@ type (
 		Absent project.Paths `json:"absent,omitempty"`
 
 		// UnresolvedDependencies are the places where a dependency of the
-		// module cannot be determined, so After and DependencyBlocks are
-		// incomplete. Change detection does not need them; ordering the
-		// modules does.
+		// module cannot be determined, so After, and DependencyBlocks if
+		// one is a dependency block, are incomplete. Change detection does
+		// not need them; ordering the modules does.
 		UnresolvedDependencies []UnresolvedDependency `json:"unresolved_dependencies,omitempty"`
 
 		// Env are the environment variables that the configuration of the
