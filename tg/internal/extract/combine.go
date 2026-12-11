@@ -32,6 +32,16 @@ var featureSplit = versionSplit{
 	older: "Terragrunt 0.82.0",
 }
 
+// unitFeaturesSplit is the split of Terragrunt versions on the feature flags
+// of the files that a configuration includes or reads.
+var unitFeaturesSplit = versionSplit{
+	reason: "Terragrunt versions disagree on this configuration: " +
+		"Terragrunt 0.91.3 and earlier evaluate the feature flags of the files that a unit " +
+		"includes or reads with the feature flags of the unit, later versions with their own",
+	later: "Terragrunt 1.0.0 and later",
+	older: "Terragrunt 0.91.3 and earlier",
+}
+
 // autoincludeSplit is the split of Terragrunt versions on the autoinclude
 // files.
 var autoincludeSplit = versionSplit{

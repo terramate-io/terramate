@@ -491,7 +491,9 @@ func (s *scope) namedBodyValues(body *hclsyntax.Body, top bool, only string) (ma
 // its default value, unless the environment sets it, as Terragrunt 1.2
 // evaluates it: the configuration of the unit also has the feature flags of
 // the files that it includes and merges, and its own defaults override
-// theirs.
+// theirs. Another file has its own feature flags. Terragrunt 0.91.3 and
+// earlier evaluate another file with the feature flags of the unit over its
+// own, which the run does if it is set to.
 func (s *scope) featureValue() (cty.Value, []string) {
 	if s.featureVal != nil && !s.run.stale(s.featureReasons) {
 		return *s.featureVal, s.featureReasons
@@ -522,6 +524,11 @@ func (s *scope) featureValue() (cty.Value, []string) {
 		}
 		reasons = append(reasons, flagReasons...)
 	}
+	unit := s.run.unit
+	other := unit != nil && s != unit && !s.isAutoinclude
+	if other && len(unit.file.features) > 0 {
+		s.run.othersUseUnitFeatures = true
+	}
 	if s.includedBy == nil {
 		for _, inc := range s.includes {
 			if inc.strategy != strategyNoMerge {
@@ -530,6 +537,9 @@ func (s *scope) featureValue() (cty.Value, []string) {
 		}
 	}
 	addDefaults(s)
+	if other && s.run.unitFeatures {
+		addDefaults(unit)
+	}
 
 	values := map[string]cty.Value{}
 	for _, name := range names {

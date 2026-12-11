@@ -555,6 +555,185 @@ terraform {
 			reads: []string{"/config/app.hcl"},
 		},
 		{
+			// Terragrunt 0.91.3 and earlier evaluate the variable feature
+			// of every file with the feature flags of the unit over the
+			// file's own. Later versions evaluate it with the flags of the
+			// file. The extractor tracks the var files of both.
+			name: "feature flags of the unit in included and read files",
+			layout: []string{
+				`f:x-a.tfvars:`,
+				`f:x-b.tfvars:`,
+				`f:x-c.tfvars:`,
+				`f:x-d.tfvars:`,
+				`f:x-u.tfvars:`,
+				`f:x-none.tfvars:`,
+				`f:root.hcl:feature "x" {
+  default = "a"
+}
+
+locals {
+  x = feature.x.value
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../../x-${feature.x.value}.tfvars"]
+  }
+}
+`,
+				`f:no-flag.hcl:terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../../x-${try(feature.x.value, "none")}.tfvars"]
+  }
+}
+`,
+				`f:units/shallow/terragrunt.hcl:include "root" {
+  path = "../../root.hcl"
+}
+
+feature "x" {
+  default = "b"
+}
+`,
+				`f:units/include-only/terragrunt.hcl:include "root" {
+  path = "../../root.hcl"
+}
+`,
+				`f:units/unit-only/terragrunt.hcl:include "root" {
+  path = "../../no-flag.hcl"
+}
+
+feature "x" {
+  default = "b"
+}
+`,
+				`f:units/exposed/terragrunt.hcl:include "root" {
+  path           = "../../root.hcl"
+  expose         = true
+  merge_strategy = "no_merge"
+}
+
+feature "x" {
+  default = "b"
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../../x-${include.root.locals.x}.tfvars"]
+  }
+}
+`,
+				`f:units/read/other.hcl:feature "x" {
+  default = "b"
+}
+
+locals {
+  x = feature.x.value
+}
+`,
+				`f:units/read/terragrunt.hcl:locals {
+  other = read_terragrunt_config("other.hcl")
+}
+
+feature "x" {
+  default = "u"
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../../x-${local.other.locals.x}.tfvars"]
+  }
+}
+`,
+			},
+		},
+		{
+			// Terragrunt before 1.2.4 panics or fails on an include that
+			// deep merges a feature flag of the unit. Terragrunt 1.2.4
+			// evaluates the included file with its own feature flags.
+			name: "feature flags of the unit in a deep merged included file",
+			layout: []string{
+				`f:x-a.tfvars:`,
+				`f:x-b.tfvars:`,
+				`f:root.hcl:feature "x" {
+  default = "a"
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../../x-${feature.x.value}.tfvars"]
+  }
+}
+`,
+				`f:units/deep/terragrunt.hcl:include "root" {
+  path           = "../../root.hcl"
+  merge_strategy = "deep"
+}
+
+feature "x" {
+  default = "b"
+}
+`,
+			},
+			failsIn: []string{"0.82.0", "0.88.0", "0.91.3", "1.0.0"},
+		},
+		{
+			// Terragrunt 0.82.0 merges the feature flags of --feature into
+			// the ones of TG_FEATURE, later versions take only the ones of
+			// --feature, and versions up to 0.91.3 evaluate an included
+			// file with the feature flags of the unit.
+			name: "feature flags of the unit, TG_FEATURE and the command line in an included file",
+			env: tg.Env{
+				Vars:     map[string]string{"TG_FEATURE": "x=c"},
+				Features: []string{"y=d"},
+			},
+			layout: []string{
+				`f:x-a-d.tfvars:`,
+				`f:x-b-d.tfvars:`,
+				`f:x-c-d.tfvars:`,
+				`f:root.hcl:feature "x" {
+  default = "a"
+}
+
+feature "y" {
+  default = "a"
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../../x-${feature.x.value}-${feature.y.value}.tfvars"]
+  }
+}
+`,
+				`f:units/app/terragrunt.hcl:include "root" {
+  path = "../../root.hcl"
+}
+
+feature "x" {
+  default = "b"
+}
+`,
+			},
+		},
+		{
 			name: "feature flags of an included file that is not merged",
 			layout: []string{
 				`f:root.hcl:feature "module" {

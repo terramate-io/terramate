@@ -6487,3 +6487,46 @@ terraform {
 	runs := strings.Count(string(content), "# rewritten")
 	assert.IsTrue(t, runs <= 5, "the command ran %d times", runs)
 }
+
+// Terragrunt 0.91.3 and earlier evaluate the variable feature of an included
+// file with the feature flags of the unit over its own, later versions with
+// its own. The module depends on the var files of both.
+func TestExtractorTracksTheFeatureFlagsOfTheUnitInAnIncludedFile(t *testing.T) {
+	t.Parallel()
+
+	s := sandbox.NoGit(t, true)
+	s.BuildTree([]string{
+		`f:x-a.tfvars:`,
+		`f:x-b.tfvars:`,
+		`f:root.hcl:feature "x" {
+  default = "a"
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../x-${feature.x.value}.tfvars"]
+  }
+}
+`,
+		`f:app/terragrunt.hcl:include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+feature "x" {
+  default = "b"
+}
+`,
+	})
+	mod, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
+	assert.NoError(t, err)
+	assert.IsTrue(t, isModule)
+	assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
+	for _, file := range []string{"/x-a.tfvars", "/x-b.tfvars"} {
+		assert.IsTrue(t, slices.Contains(mod.DependsOn, project.NewPath(file)),
+			"the module does not depend on %s, only on %v", file, mod.DependsOn)
+	}
+	assert.EqualInts(t, 0, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
+}
