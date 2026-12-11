@@ -24,45 +24,31 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
 
 ### Added
 
-- Add a warning when `TG_CONFIG`, `TERRAGRUNT_CONFIG` or `--config` makes Terragrunt read another configuration file than `terragrunt.hcl`.
-  - Terramate only reads `terragrunt.hcl` and `terragrunt.hcl.json`, so change detection misses the modules configured in other files.
+- Add support for a range of Terragrunt versions. Terramate is verified against Terragrunt v0.82.0, v0.88.0, v0.91.3, v1.0.0 and v1.2.4.
+  - Constructs of newer versions are read, e.g. `dependency.<name>.inputs`, autoinclude files, or an `include` block without a label.
+- Add change detection for more files that Terragrunt modules read:
+  - Var files of `extra_arguments`, files read with any file function or `sops_decrypt_file()`, and files marked with `mark_as_read()`.
+  - The directories that `fileset()` and `mark_glob_as_read()` select files in.
+  - Files that a module looks for and that do not exist yet.
+- Add reading Terragrunt configurations in the environment that `terramate run` runs Terragrunt with.
+  - This covers `terramate.config.run.env`, `TG_FEATURE`, `TG_SOURCE`, `TG_SOURCE_MAP` and the `--feature` flags of the command.
+- Add a warning when a Terragrunt `dependency` block sets `config_path` to `null`. Terragrunt v1.2.4 rejects it, older versions ignore the block.
+- Add a warning when `TG_CONFIG`, `TERRAGRUNT_CONFIG` or `--config` makes Terragrunt read another file than `terragrunt.hcl`.
 
 ### Changed
 
-- (**BREAKING CHANGE**) Terramate no longer embeds the Terragrunt library. It reads Terragrunt configurations itself, and only what it needs from them:
-  whether a directory is a module, the source of the module, the modules it depends on, and the files it includes and reads.
-  - Terramate now works with a range of Terragrunt versions instead of one. It is verified against Terragrunt v0.82.0, v0.88.0, v0.91.3, v1.0.0 and v1.2.4.
-    Constructs that only some versions accept are read, e.g. `dependency.<name>.inputs`, an `include` block without a label,
-    or a block or an attribute that is newer than this release.
-  - Terramate makes no calls to AWS and decrypts no SOPS files while it reads Terragrunt configurations.
-    `get_aws_account_id()`, `sops_decrypt_file()` and similar functions give a value that is not known.
-    This is an error only if the source or an `include` of a module needs the value.
-    If a dependency of a module needs it, it is an error only where the dependency is needed:
-    in `terramate create --all-terragrunt`, and in a dependency flag of `list` and `run` that follows the dependencies of the module.
-  - `run_cmd()` runs only if Terramate needs its result, and its output is never printed.
-  - Change detection tracks more files:
-    - Var files passed with `required_var_files`, `optional_var_files` or a `-var-file` argument of an `extra_arguments` block.
-    - Files read with `templatefile()`, `filebase64()`, `fileexists()` and the other file functions,
-      with `sops_decrypt_file()`, and files marked with `mark_as_read()`.
-    - The directory that `fileset()` or `mark_glob_as_read()` selects files in. Every change below this directory counts.
-    - Files that a module looks for and that do not exist. The stack is reported as changed when such a file is created.
-  - Terragrunt configurations are read in the environment that Terramate runs Terragrunt with:
-    the variables of `terramate.config.run.env`, and the feature flags that the command of `terramate run` passes with `--feature`.
-    `TG_FEATURE` and the feature flags of included configurations are applied as Terragrunt applies them.
-  - A relative path passed to `file()` is now resolved against the directory of the file that contains the call, as Terragrunt does.
-    It was resolved against the directory of the module, which is different if the call is in an included or a read file.
-  - `find_in_parent_folders()` now also searches the folders above the root of the Terramate project, as it does in Terragrunt.
-    Files outside of the project are not tracked by change detection, and a warning is shown for them.
-  - A Terragrunt stack is now reported as changed, with a warning, if Terramate cannot determine a file that its module reads and any file changed,
-    e.g. for `file("${get_aws_account_id()}.txt")`.
-  - If a module overrides a `dependency` block of an included configuration by name, only the path of the overriding block counts,
-    as `terragrunt render` reports it. The overridden path counted, too.
-  - A Terragrunt configuration that cannot be read is now an error, unless a module includes it.
-    It was also ignored if another module read it with `read_terragrunt_config()`.
-  - Change detection and the dependency flags of `list` and `run` no longer fail if the dependencies of the Terragrunt modules form a cycle.
-    `terramate create --all-terragrunt` still reports the cycle as an error.
-  - The deprecation warnings and log messages of Terragrunt are no longer shown.
-  - The `terramate` and `terramate-ls` binaries are about 24 MB smaller each.
+- (**BREAKING CHANGE**) Replace the embedded Terragrunt library with Terramate's own reader of Terragrunt configurations.
+  - Terramate makes no AWS calls, decrypts no SOPS files and runs `run_cmd()` only when it needs the result.
+    A value it cannot know is an error only if the source, an `include` or a needed `dependency` of a module uses it.
+  - A Terragrunt stack is reported as changed, with a warning, if Terramate cannot determine a file that its module reads.
+  - A relative path in `file()` resolves against the directory of the file that contains the call, as in Terragrunt.
+  - A `dependency` block that overrides an included block by name only counts with its own path.
+  - A Terragrunt configuration that cannot be read is an error, unless a module includes it.
+  - `find_in_parent_folders()` also searches above the project root, as in Terragrunt. Files found there are not tracked and a warning is shown.
+- Change detection and the dependency flags of `list` and `run` no longer fail on a cycle of Terragrunt dependencies.
+  `terramate create --all-terragrunt` still reports it.
+- Hide the deprecation warnings and log messages of Terragrunt.
+- Reduce the size of the `terramate` and `terramate-ls` binaries by about 24 MB each.
 
 ### Fixed
 
@@ -71,10 +57,9 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
 - Fix a crash when a Terragrunt module includes a file outside of the Terramate project.
 - Fix an error when a Terragrunt module reads a config with `read_terragrunt_config()` that uses the outputs of a `dependency` block.
 - Fix stacks with a Terragrunt stack file (`terragrunt.stack.hcl`) never being reported as changed.
-  - Terramate does not read stack files yet. Such a stack is reported as changed, with a warning, whenever any file changed.
+  - Terramate does not read stack files yet, so such a stack is reported as changed, with a warning, whenever any file changed.
 - Fix Terramate reading `terragrunt.hcl.json` instead of `terragrunt.hcl` in a directory with both, depending on the file system.
-  - A warning is shown, because Terragrunt before v1.2.3 reads `terragrunt.hcl.json` when it runs in that directory.
-- Fix Terragrunt change detection being off by default when the stacks only have `terragrunt.hcl.json` files.
+- Fix Terragrunt change detection being off when the stacks only have `terragrunt.hcl.json` files.
 
 ## 0.17.4
 
