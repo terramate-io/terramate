@@ -22,7 +22,7 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
 
 ## Unreleased
 
-This release has breaking changes, see **Changed**, so it is released as `0.18.0`.
+This release has breaking changes, see **Changed**. It starts the `0.18.0` release candidates with `0.18.0-rc1`.
 
 ### Added
 
