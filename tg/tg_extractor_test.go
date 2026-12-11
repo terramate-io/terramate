@@ -566,64 +566,6 @@ inputs = {
 			},
 		},
 		{
-			// A local source that does not exist is still local, as it is
-			// when written as a relative path: change detection then
-			// reports the files that are added or deleted there.
-			name: "absolute local source below the module that does not exist",
-			layout: []string{
-				`f:abc/terragrunt.hcl:terraform {
-  source = "${get_terragrunt_dir()}/modules/app"
-}
-`,
-			},
-			want: want{
-				modules: tg.Modules{
-					{
-						Path:       project.NewPath("/abc"),
-						Source:     "./modules/app",
-						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
-					},
-				},
-			},
-		},
-		{
-			name: "absolute local source in another directory that does not exist",
-			layout: []string{
-				`f:abc/terragrunt.hcl:terraform {
-  source = "${get_terragrunt_dir()}/../modules/app"
-}
-`,
-			},
-			want: want{
-				modules: tg.Modules{
-					{
-						Path:       project.NewPath("/abc"),
-						Source:     "../modules/app",
-						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
-					},
-				},
-			},
-		},
-		{
-			name: "absolute local source below a file",
-			layout: []string{
-				`f:abc/modules:not a directory`,
-				`f:abc/terragrunt.hcl:terraform {
-  source = "${get_terragrunt_dir()}/modules/app"
-}
-`,
-			},
-			want: want{
-				modules: tg.Modules{
-					{
-						Path:       project.NewPath("/abc"),
-						Source:     "./modules/app",
-						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
-					},
-				},
-			},
-		},
-		{
 			name: "module depends on the files read through a for variable named like a configuration variable",
 			layout: []string{
 				`f:abc/a.txt:a`,
@@ -4179,10 +4121,13 @@ terraform {
 	// The names of environment variables are case-insensitive on Windows.
 	foldedSource := gitSource
 	// A backslash separates the parts of a path on Windows only.
-	backslashSource := `./..\missing\app`
+	// A redirected local source that does not exist stays absolute, as an
+	// absolute source that does not exist does: change detection does not
+	// take it for a local source.
+	backslashSource := []string{"app", `..\missing\app`}
 	if runtime.GOOS == "windows" {
 		foldedSource = "../mods"
-		backslashSource = "../missing/app"
+		backslashSource = []string{"missing", "app"}
 	}
 
 	type testcase struct {
@@ -4191,7 +4136,9 @@ terraform {
 		vars       map[string]string
 		features   []string
 		wantSource string
-		wantReason string
+		// wantAbsSource is the path below the root of an absolute source.
+		wantAbsSource []string
+		wantReason    string
 	}
 	for _, tc := range []testcase{
 		{
@@ -4267,24 +4214,24 @@ terraform {
 		{
 			// Terragrunt takes a source that names no remote location as
 			// a local path, whether or not it exists.
-			name:       "source that does not exist",
-			vars:       map[string]string{"TG_SOURCE": "../missing/app"},
-			wantSource: "../missing/app",
+			name:          "source that does not exist",
+			vars:          map[string]string{"TG_SOURCE": "../missing/app"},
+			wantAbsSource: []string{"missing", "app"},
 		},
 		{
-			name:       "source without a leading dot that does not exist",
-			vars:       map[string]string{"TG_SOURCE": "missing/app"},
-			wantSource: "./missing/app",
+			name:          "source without a leading dot that does not exist",
+			vars:          map[string]string{"TG_SOURCE": "missing/app"},
+			wantAbsSource: []string{"app", "missing", "app"},
 		},
 		{
-			name:       "source like a host name that does not exist",
-			vars:       map[string]string{"TG_SOURCE": "example.invalid/app"},
-			wantSource: "./example.invalid/app",
+			name:          "source like a host name that does not exist",
+			vars:          map[string]string{"TG_SOURCE": "example.invalid/app"},
+			wantAbsSource: []string{"app", "example.invalid", "app"},
 		},
 		{
-			name:       "source with backslashes that does not exist",
-			vars:       map[string]string{"TG_SOURCE": `..\missing\app`},
-			wantSource: backslashSource,
+			name:          "source with backslashes that does not exist",
+			vars:          map[string]string{"TG_SOURCE": `..\missing\app`},
+			wantAbsSource: backslashSource,
 		},
 		{
 			name:       "GitHub source",
@@ -4352,7 +4299,11 @@ terraform {
 				"terragrunt.hcl", false, tg.Env{Vars: tc.vars, Features: tc.features})
 			assert.NoError(t, err)
 			assert.IsTrue(t, isModule)
-			assert.EqualStrings(t, tc.wantSource, mod.Source)
+			wantSource := tc.wantSource
+			if tc.wantAbsSource != nil {
+				wantSource = filepath.Join(append([]string{s.RootDir()}, tc.wantAbsSource...)...)
+			}
+			assert.EqualStrings(t, wantSource, mod.Source)
 			for _, name := range []string{"TERRAGRUNT_SOURCE", "TERRAGRUNT_SOURCE_MAP", "TG_SOURCE", "TG_SOURCE_MAP"} {
 				assert.IsTrue(t, slices.Contains(mod.Env, name), "%s is not in the environment of the module: %v", name, mod.Env)
 			}
@@ -5384,8 +5335,10 @@ func TestExtractorMakesAnAbsoluteSourceRelativeThroughSymlinks(t *testing.T) {
 		want   string
 	}{
 		{name: "source that exists", source: "link/app", want: "../shared/modules/app"},
-		{name: "source that does not exist", source: "link/other", want: "../shared/modules/other"},
-		{name: "source below a link that does not exist", source: "link/other/app", want: "../shared/modules/other/app"},
+		// A source that does not exist stays absolute, as the embedded
+		// Terragrunt library left it.
+		{name: "source that does not exist", source: "link/other"},
+		{name: "source below a link that does not exist", source: "link/other/app"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -5402,7 +5355,43 @@ func TestExtractorMakesAnAbsoluteSourceRelativeThroughSymlinks(t *testing.T) {
 			mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/abc"), "terragrunt.hcl", false, tg.Env{})
 			assert.NoError(t, err)
 			assert.IsTrue(t, isModule, "not a module")
-			assert.EqualStrings(t, tc.want, mod.Source)
+			want := tc.want
+			if want == "" {
+				want = filepath.ToSlash(filepath.Join(s.RootDir(), "abc", tc.source))
+			}
+			assert.EqualStrings(t, want, mod.Source)
+		})
+	}
+}
+
+// An absolute local source that does not exist stays absolute, as the
+// embedded Terragrunt library left it: change detection does not take it for
+// a local source.
+func TestExtractorKeepsAnAbsoluteSourceThatDoesNotExist(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		layout []string
+		source string
+	}{
+		{name: "source below the module", source: "modules/app"},
+		{name: "source in another directory", source: "../modules/app"},
+		{name: "source below a file", layout: []string{`f:abc/modules:not a directory`}, source: "modules/app"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := sandbox.NoGit(t, true)
+			s.BuildTree(append([]string{`f:abc/terragrunt.hcl:terraform {
+  source = "${get_terragrunt_dir()}/` + tc.source + `"
+}
+`}, tc.layout...))
+			mod, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/abc"), "terragrunt.hcl", false)
+			assert.NoError(t, err)
+			assert.IsTrue(t, isModule, "not a module")
+			want := filepath.ToSlash(filepath.Join(s.RootDir(), "abc")) + "/" + tc.source
+			assert.EqualStrings(t, want, mod.Source)
 		})
 	}
 }

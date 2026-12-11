@@ -130,11 +130,11 @@ func LoadModuleWithEnv(
 	}
 
 	// A local source that is an absolute path is made relative to the module,
-	// so that it is handled like the source of a Terraform module. This holds
-	// for a source that does not exist too, as for a relative one: change
-	// detection then sees the files that are added or deleted there.
-	if filepath.IsAbs(mod.Source) {
-		src, err := evalExistingSymlinks(mod.Source)
+	// so that it is handled like the source of a Terraform module. A source
+	// that does not exist stays absolute, as the embedded Terragrunt library
+	// left it: change detection does not take it for a local source.
+	if _, err := os.Lstat(mod.Source); err == nil && filepath.IsAbs(mod.Source) {
+		src, err := filepath.EvalSymlinks(mod.Source)
 		if err != nil {
 			return nil, true, errors.E(err, "evaluating symlinks in %q", mod.Source)
 		}
@@ -414,31 +414,4 @@ func sortedUnique(paths project.Paths) project.Paths {
 	}
 	paths.Sort()
 	return slices.Compact(paths)
-}
-
-// evalExistingSymlinks returns the absolute path with the symbolic links
-// evaluated in the longest part of it that exists. The rest of the path does
-// not exist, so it has no links.
-func evalExistingSymlinks(path string) (string, error) {
-	path = filepath.Clean(path)
-	var missing []string
-	existing := path
-	for {
-		if _, err := os.Lstat(existing); err == nil {
-			break
-		}
-		parent := filepath.Dir(existing)
-		if parent == existing {
-			// Not even the root exists, as a volume on Windows may not.
-			return path, nil
-		}
-		missing = append(missing, filepath.Base(existing))
-		existing = parent
-	}
-	resolved, err := filepath.EvalSymlinks(existing)
-	if err != nil {
-		return "", err
-	}
-	slices.Reverse(missing)
-	return filepath.Join(append([]string{resolved}, missing...)...), nil
 }

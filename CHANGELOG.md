@@ -60,7 +60,6 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
   - Terramate does not read stack files yet, so such a stack is reported as changed, with a warning, whenever any file changed.
 - Fix Terramate reading `terragrunt.hcl.json` instead of `terragrunt.hcl` in a directory with both, depending on the file system.
 - Fix Terragrunt change detection being off when the stacks only have `terragrunt.hcl.json` files.
-- Fix `terramate list --changed` failing when the local source of a Terragrunt module does not exist or was deleted.
 
 ## 0.17.4
 

@@ -312,10 +312,10 @@ locals {
 	}
 }
 
-// A Terragrunt module whose local source is not a directory does not stop
-// change detection. The module changed if a file was added or deleted there,
-// as when the source was deleted. If none was, Terramate cannot tell, so it
-// marks the module as changed and warns.
+// A Terragrunt module whose relative local source is not a directory fails
+// change detection, as before Terramate read Terragrunt configurations
+// itself. An absolute source that does not exist is not taken as a local
+// source, so it is not checked.
 func TestListChangedTerragruntStacksWithMissingSource(t *testing.T) {
 	t.Parallel()
 
@@ -337,13 +337,12 @@ func TestListChangedTerragruntStacksWithMissingSource(t *testing.T) {
 		want RunExpected
 	}
 
-	changedWithWarning := func(source string) RunExpected {
+	notDir := func(path string) RunExpected {
 		return RunExpected{
-			Stdout: nljoin("a"),
-			StderrRegexes: []string{
-				`Warning: Terramate change detection cannot find the source of a Terragrunt module\. Marking the module as changed`,
-				regexp.QuoteMeta(`The source("` + source + `") of the Terragrunt module /a is not a directory`),
-			},
+			Status: 1,
+			StderrRegex: regexp.QuoteMeta(`listing changed stacks error: checking if Terragrunt module changes: `+
+				`checking if Terraform module changes (in Terragrunt context): "source" path "`) +
+				`.*` + regexp.QuoteMeta(path+`" is not a directory`),
 		}
 	}
 
@@ -351,39 +350,39 @@ func TestListChangedTerragruntStacksWithMissingSource(t *testing.T) {
 		{
 			name:   "relative source that does not exist",
 			source: "../modules/vpc",
-			want:   changedWithWarning("../modules/vpc"),
+			want:   notDir("/modules/vpc"),
 		},
 		{
 			name:   "absolute source that does not exist",
 			source: "%s/modules/vpc",
-			want:   changedWithWarning("../modules/vpc"),
+			want:   RunExpected{},
 		},
 		{
 			name:   "relative source that is a file",
 			source: "../modules/vpc/main.tf",
 			exists: true,
-			want:   changedWithWarning("../modules/vpc/main.tf"),
+			want:   notDir("/modules/vpc/main.tf"),
 		},
 		{
 			name:   "relative source that is deleted",
 			source: "../modules/vpc",
 			exists: true,
 			remove: true,
-			want:   RunExpected{Stdout: nljoin("a")},
+			want:   notDir("/modules/vpc"),
 		},
 		{
 			name:   "absolute source that is deleted",
 			source: "%s/modules/vpc",
 			exists: true,
 			remove: true,
-			want:   RunExpected{Stdout: nljoin("a")},
+			want:   RunExpected{},
 		},
 		{
 			name:   "source that is a file and is deleted",
 			source: "../modules/vpc/main.tf",
 			exists: true,
 			remove: true,
-			want:   RunExpected{Stdout: nljoin("a")},
+			want:   notDir("/modules/vpc/main.tf"),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
