@@ -2076,7 +2076,7 @@ func compareWithTerragrunt(t *testing.T, terragrunt, ver, rootdir string, fixtur
 
 	modules := map[project.Path]*tg.Module{}
 	if fixture.env.Vars == nil && fixture.env.Features == nil {
-		scanned, err := tg.ScanModulesWithExtractor(rootdir, project.NewPath("/"), false)
+		scanned, err := tg.ScanModules(rootdir, project.NewPath("/"), false)
 		assert.NoError(t, err, "scanning with the extractor")
 		for _, mod := range scanned {
 			modules[mod.Path] = mod

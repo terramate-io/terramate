@@ -18,9 +18,6 @@ import (
 	"github.com/terramate-io/terramate/tg"
 )
 
-// scanFunc is the signature of tg.ScanModules.
-type scanFunc func(rootdir string, dir project.Path, trackDependencies bool) (tg.Modules, error)
-
 type want struct {
 	err     error
 	modules tg.Modules
@@ -32,23 +29,16 @@ type testcase struct {
 	basedir    project.Path
 	ignoreDeps bool
 	want       want
-
-	// library is what the embedded Terragrunt library returns, where it
-	// differs from want, which is what the extractor returns.
-	library *want
 }
 
 func TestTerragruntScanModules(t *testing.T) {
 	t.Parallel()
-	for _, tc := range scanTestcases() {
-		if tc.library != nil {
-			tc.want = *tc.library
-		}
-		runScanTestcase(t, tg.ScanModules, tc)
+	for _, tc := range append(scanTestcases(), extractorTestcases()...) {
+		runScanTestcase(t, tc)
 	}
 }
 
-func runScanTestcase(t *testing.T, scan scanFunc, tc testcase) {
+func runScanTestcase(t *testing.T, tc testcase) {
 	t.Run(tc.name, func(t *testing.T) {
 		s := sandbox.New(t)
 		s.BuildTree(tc.layout)
@@ -56,7 +46,7 @@ func runScanTestcase(t *testing.T, scan scanFunc, tc testcase) {
 		if basedir.String() == "" {
 			basedir = project.NewPath("/")
 		}
-		modules, err := scan(s.RootDir(), basedir, !tc.ignoreDeps)
+		modules, err := tg.ScanModules(s.RootDir(), basedir, !tc.ignoreDeps)
 		errtest.Assert(t, err, tc.want.err)
 		if err != nil {
 			return
@@ -96,16 +86,13 @@ func scanTestcases() []testcase {
 			},
 		},
 		{
-			// The extractor reads only what Terramate needs, so it accepts an
-			// attribute that the embedded version of Terragrunt does not know.
+			// Terramate reads only what it needs, so it accepts an attribute
+			// that a version of Terragrunt does not know.
 			name: "terraform block with an unknown attribute",
 			layout: []string{
 				`f:terragrunt.hcl:` + Block("terraform",
 					Str("unknown", "unknown field"),
 				).String(),
-			},
-			library: &want{
-				err: errors.E(tg.ErrParsing),
 			},
 		},
 		{

@@ -315,13 +315,8 @@ func LoadAllStacks(root *Root, cfg *Tree) (List[*SortableStack], error) {
 
 		stacks = append(stacks, stack.Sortable())
 
-		if !*root.hasTerragruntStacks {
-			st, err := os.Lstat(
-				filepath.Join(stack.Dir.HostPath(root.HostDir()), "terragrunt.hcl"),
-			)
-			if err == nil && st.Mode().IsRegular() {
-				*root.hasTerragruntStacks = true
-			}
+		if !*root.hasTerragruntStacks && stackNode.IsTerragruntModule() {
+			*root.hasTerragruntStacks = true
 		}
 
 		if stack.ID != "" {

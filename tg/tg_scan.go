@@ -22,21 +22,6 @@ import (
 	"github.com/terramate-io/terramate/tg/internal/extract"
 )
 
-// ErrDependencyCycle indicates that the dependencies of Terragrunt modules
-// form a cycle.
-const ErrDependencyCycle errors.Kind = "Terragrunt dependency cycle"
-
-// UndeterminedRead is a place in the configuration of a module that reads a
-// file whose path Terramate cannot determine. Whether such a module is
-// affected by a change of files is not known.
-type UndeterminedRead struct {
-	// Range is the place in the configuration.
-	Range hcl.Range `json:"range"`
-
-	// Reason tells why the path is not known.
-	Reason string `json:"reason"`
-}
-
 // Warning is about a place in the configuration of a module that Terramate
 // accepts and some Terragrunt versions reject.
 type Warning struct {
@@ -67,33 +52,6 @@ func printWarnings(rootdir string, warnings []Warning) {
 	}
 }
 
-// UnresolvedDependency is a place in the configuration of a module where a
-// dependency cannot be determined.
-type UnresolvedDependency struct {
-	// Range is the place in the configuration.
-	Range hcl.Range
-
-	// Reason tells why the dependency is not known.
-	Reason string
-
-	// DependencyBlock tells if the dependency is a dependency block,
-	// whose outputs the module can read. Otherwise it is a path of
-	// dependencies.paths, which only orders the module.
-	DependencyBlock bool
-}
-
-// Env is the environment that Terragrunt runs with, where it differs from
-// the environment of Terramate.
-type Env struct {
-	// Vars are environment variables that are set in addition to the ones
-	// of Terramate, or instead of them.
-	Vars map[string]string
-
-	// Features are the feature flags that the command line of Terragrunt
-	// sets, as KEY=VALUE.
-	Features []string
-}
-
 // The directories that hold no Terragrunt modules of a project.
 const (
 	terragruntCacheDir = ".terragrunt-cache"
@@ -119,26 +77,42 @@ func localSource(rel string) string {
 	}
 }
 
-// loadModuleWithExtractor does what LoadModule does, without the Terragrunt
-// library.
-func loadModuleWithExtractor(rootdir string, dir project.Path, fname string, trackDependencies bool) (*Module, bool, error) {
-	return loadModuleWithEnv(rootdir, dir, fname, trackDependencies, Env{})
+// LoadModule loads the Terragrunt module of the configuration file fname in
+// the directory dir of the project at rootdir. It tells if the configuration
+// is a module, which it is when it has a source.
+//
+// The modules of dependency blocks are change triggers of the module only if
+// trackDependencies is set.
+func LoadModule(rootdir string, dir project.Path, fname string, trackDependencies bool) (*Module, bool, error) {
+	return LoadModuleWithEnv(rootdir, dir, fname, trackDependencies, Env{})
 }
 
-// loadModuleWithEnv does what loadModuleWithExtractor does, in the
-// environment that env changes.
-func loadModuleWithEnv(
+// LoadModuleWithEnv does what LoadModule does, in the environment that env
+// changes: the environment that Terragrunt runs with.
+func LoadModuleWithEnv(
 	rootdir string, dir project.Path, fname string, trackDependencies bool, env Env,
 ) (*Module, bool, error) {
 	absDir := project.AbsPath(rootdir, dir.String())
 	cfgfile := filepath.Join(absDir, fname)
 
-	facts, err := extractor.LoadWithEnv(cfgfile, extract.Env{Vars: env.Vars, Features: env.Features})
+	facts, err := extractor.LoadWithEnv(cfgfile, extract.Env{
+		Vars:     env.Vars,
+		Features: env.Features,
+		// The command line is empty, as the embedded Terragrunt library
+		// had it: get_terraform_command() returns "", and
+		// get_terraform_cli_args() returns [].
+		CommandLine: &extract.CommandLine{},
+	})
 	if err != nil {
 		return nil, false, errors.E(ErrParsing, err, "parsing module at %s", absDir)
 	}
 	if !facts.IsModule {
 		return nil, false, nil
+	}
+	if u := facts.UndeterminedSource; u != nil {
+		// A source that cannot be determined is an error, as it was for the
+		// embedded Terragrunt library.
+		return nil, false, errors.E(ErrParsing, errors.E(u.Range, u.Reason), "parsing module at %s", absDir)
 	}
 	unresolved := append(slices.Clip(facts.UnresolvedDependencies), facts.UnresolvedDependenciesPaths...)
 	if trackDependencies && len(unresolved) > 0 {
@@ -154,20 +128,13 @@ func loadModuleWithEnv(
 		Source:         facts.Source,
 		FilesProcessed: map[string]struct{}{},
 	}
-	if u := facts.UndeterminedSource; u != nil {
-		file := u.Range.Filename
-		if inProject(rootdir, file) {
-			file = project.PrjAbsPath(rootdir, file).String()
-		}
-		mod.SourceUnknown = fmt.Sprintf("%s:%d,%d: %s", file, u.Range.Start.Line, u.Range.Start.Column, u.Reason)
-	}
 
 	// A local source that is an absolute path is made relative to the module,
-	// so that it is handled like the source of a Terraform module. This holds
-	// for a source that does not exist too, as for a relative one: change
-	// detection then sees the files that are added or deleted there.
-	if filepath.IsAbs(mod.Source) {
-		src, err := evalExistingSymlinks(mod.Source)
+	// so that it is handled like the source of a Terraform module. A source
+	// that does not exist stays absolute, as the embedded Terragrunt library
+	// left it: change detection does not take it for a local source.
+	if _, err := os.Lstat(mod.Source); err == nil && filepath.IsAbs(mod.Source) {
+		src, err := filepath.EvalSymlinks(mod.Source)
 		if err != nil {
 			return nil, true, errors.E(err, "evaluating symlinks in %q", mod.Source)
 		}
@@ -215,11 +182,17 @@ func loadModuleWithEnv(
 		mod.DependencyBlocks = append(mod.DependencyBlocks, dep)
 	}
 	// The dependencies that only other Terragrunt versions have are change
-	// triggers, and do not order the module.
+	// triggers, and the dependency filters select them, but they do not
+	// order the module.
 	for _, depDir := range facts.OtherDependencies {
-		if trackDependencies && inProject(rootdir, depDir) {
-			dependsOn[project.PrjAbsPath(rootdir, depDir)] = struct{}{}
+		if !inProject(rootdir, depDir) {
+			continue
 		}
+		dep := project.PrjAbsPath(rootdir, depDir)
+		if trackDependencies {
+			dependsOn[dep] = struct{}{}
+		}
+		mod.OtherDependencyBlocks = append(mod.OtherDependencyBlocks, dep)
 	}
 	for _, depDir := range facts.DependenciesPaths {
 		if !inProject(rootdir, depDir) {
@@ -242,6 +215,7 @@ func loadModuleWithEnv(
 	mod.DependsOn.Sort()
 	mod.After = sortedUnique(mod.After)
 	mod.DependencyBlocks = sortedUnique(mod.DependencyBlocks)
+	mod.OtherDependencyBlocks = sortedUnique(mod.OtherDependencyBlocks)
 
 	// A file outside of the project is in no change, so it is left out
 	// without a warning.
@@ -265,9 +239,8 @@ func loadModuleWithEnv(
 		})
 	}
 	// A dependency block of only other Terragrunt versions that cannot be
-	// determined leaves the dependency blocks of these versions incomplete.
-	// It orders nothing, and any change changes the module, so it does not
-	// fail a load that tracks the dependencies.
+	// determined leaves OtherDependencyBlocks incomplete. It orders
+	// nothing, so it does not fail a load that tracks the dependencies.
 	for _, dep := range facts.OtherUnresolvedDependencies {
 		mod.UnresolvedDependencies = append(mod.UnresolvedDependencies, UnresolvedDependency{
 			Range:           dep.Range,
@@ -284,9 +257,11 @@ func loadModuleWithEnv(
 	return mod, true, nil
 }
 
-// scanModulesWithExtractor does what ScanModules does, without the Terragrunt
-// library.
-func scanModulesWithExtractor(rootdir string, dir project.Path, trackDependencies bool) (Modules, error) {
+// ScanModules scans dir looking for Terragrunt modules. It returns a list of
+// modules with its "DependsOn paths" computed. It fails if the dependencies
+// between the modules form a cycle.
+func ScanModules(rootdir string, dir project.Path, trackDependencies bool) (Modules, error) {
+	WarnConfigEnv()
 	absDir := project.AbsPath(rootdir, dir.String())
 	cfgfiles, err := findConfigFiles(absDir)
 	if err != nil {
@@ -299,7 +274,7 @@ func scanModulesWithExtractor(rootdir string, dir project.Path, trackDependencie
 	filesProcessed := map[string]struct{}{}
 	for _, cfgfile := range cfgfiles {
 		cfgdir := project.PrjAbsPath(rootdir, filepath.Dir(cfgfile))
-		mod, isRootModule, err := loadModuleWithExtractor(rootdir, cfgdir, filepath.Base(cfgfile), trackDependencies)
+		mod, isRootModule, err := LoadModule(rootdir, cfgdir, filepath.Base(cfgfile), trackDependencies)
 		if err != nil {
 			fileErrs[cfgfile] = err
 			continue
@@ -378,6 +353,9 @@ func findConfigFiles(dir string) ([]string, error) {
 	if files.TgRootFile != "" {
 		cfgfiles = append(cfgfiles, filepath.Join(dir, files.TgRootFile))
 	}
+	if files.TgUnreadRootFile != "" {
+		WarnUnreadRootFile(dir, files.TgRootFile, files.TgUnreadRootFile)
+	}
 	for _, subdir := range files.Dirs {
 		found, err := findConfigFiles(filepath.Join(dir, subdir))
 		if err != nil {
@@ -436,31 +414,4 @@ func sortedUnique(paths project.Paths) project.Paths {
 	}
 	paths.Sort()
 	return slices.Compact(paths)
-}
-
-// evalExistingSymlinks returns the absolute path with the symbolic links
-// evaluated in the longest part of it that exists. The rest of the path does
-// not exist, so it has no links.
-func evalExistingSymlinks(path string) (string, error) {
-	path = filepath.Clean(path)
-	var missing []string
-	existing := path
-	for {
-		if _, err := os.Lstat(existing); err == nil {
-			break
-		}
-		parent := filepath.Dir(existing)
-		if parent == existing {
-			// Not even the root exists, as a volume on Windows may not.
-			return path, nil
-		}
-		missing = append(missing, filepath.Base(existing))
-		existing = parent
-	}
-	resolved, err := filepath.EvalSymlinks(existing)
-	if err != nil {
-		return "", err
-	}
-	slices.Reverse(missing)
-	return filepath.Join(append([]string{resolved}, missing...)...), nil
 }

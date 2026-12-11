@@ -35,8 +35,21 @@ func TestCreateAllTerragrunt(t *testing.T) {
 
 	for _, tc := range []testcase{
 		{
-			// maybe user's version of terragrunt is incompatible with Terramate implementation.
 			name: "invalid terragrunt configuration",
+			layout: []string{
+				`f:terragrunt.hcl:terraform {
+  source = "github.com/some/repo"
+`,
+			},
+			want: RunExpected{
+				StderrRegex: string(tg.ErrParsing),
+				Status:      1,
+			},
+		},
+		{
+			// Terramate reads only what it needs, so that a configuration
+			// written for another version of Terragrunt works.
+			name: "terragrunt configuration with an attribute that Terramate does not know",
 			layout: []string{
 				hclfile("terragrunt.hcl", Block("terraform",
 					Str("source", "github.com/some/repo"),
@@ -44,9 +57,35 @@ func TestCreateAllTerragrunt(t *testing.T) {
 				)),
 			},
 			want: RunExpected{
-				StderrRegex: string(tg.ErrParsing),
-				Status:      1,
+				Stdout: nljoin("Created stack /"),
 			},
+			wantOrder: []string{"."},
+		},
+		{
+			// Terragrunt removed the inputs of a dependency in 1.0.
+			name: "terragrunt module that uses the inputs of a dependency",
+			layout: []string{
+				`f:a/terragrunt.hcl:` + Doc(
+					Block("terraform",
+						Str("source", "github.com/some/repo"),
+					),
+					Block("dependency",
+						Labels("b"),
+						Str("config_path", "../b"),
+					),
+					Expr("inputs", `{ name = dependency.b.inputs.name }`),
+				).String(),
+				`f:b/terragrunt.hcl:` + Doc(
+					Block("terraform",
+						Str("source", "github.com/some/repo"),
+					),
+					Expr("inputs", `{ name = "b" }`),
+				).String(),
+			},
+			want: RunExpected{
+				Stdout: nljoin("Created stack /a", "Created stack /b"),
+			},
+			wantOrder: []string{"b", "a"},
 		},
 		{
 			name: "terragrunt module at root",
@@ -548,6 +587,30 @@ func TestCreateAllTerragrunt(t *testing.T) {
 				),
 			},
 			wantOrder: []string{"."},
+		},
+		{
+			// Terragrunt runs such a unit, with the module of its command.
+			name: "Terragrunt module whose source is not known",
+			layout: []string{
+				`f:a/terragrunt.hcl:terraform {
+  source = "../modules//${get_terraform_command()}"
+}
+
+dependency "b" {
+  config_path = "../b"
+}
+`,
+				hclfile("b/terragrunt.hcl", Block("terraform",
+					Str("source", "github.com/some/repo"),
+				)),
+			},
+			want: RunExpected{
+				Stdout: nljoin(
+					"Created stack /a",
+					"Created stack /b",
+				),
+			},
+			wantOrder: []string{"b", "a"},
 		},
 	} {
 		tc := tc
