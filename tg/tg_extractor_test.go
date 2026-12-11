@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -46,9 +47,13 @@ func TestMain(m *testing.M) {
 		fmt.Println(os.Getenv(os.Args[2]))
 		os.Exit(0)
 	}
-	// The feature flags of the environment would change what the tests
-	// extract. TestExtractorTakesFeatureFlagsFromTheEnvironment sets them.
-	for _, env := range []string{"TG_FEATURE", "TERRAGRUNT_FEATURE"} {
+	// The feature flags and the sources of the environment would change
+	// what the tests extract. TestExtractorTakesFeatureFlagsFromTheEnvironment
+	// and TestExtractorRedirectsTheSourceInTheEnvironment set them.
+	for _, env := range []string{
+		"TG_FEATURE", "TERRAGRUNT_FEATURE",
+		"TG_SOURCE", "TERRAGRUNT_SOURCE", "TG_SOURCE_MAP", "TERRAGRUNT_SOURCE_MAP",
+	} {
 		if err := os.Unsetenv(env); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -2213,6 +2218,268 @@ locals {
 			},
 			want: want{err: errors.E(tg.ErrParsing)},
 		},
+		{
+			// Since Terragrunt 1.1.0, the autoinclude file of the directory
+			// of a unit is merged into the unit, and overrides it.
+			name: "autoinclude file of a unit",
+			layout: []string{
+				`f:app/terragrunt.hcl:` + prjSource + `
+dependency "db" {
+  config_path = "../db"
+}
+
+dependency "store" {
+  config_path = "../cache"
+}
+`,
+				`f:app/terragrunt.autoinclude.hcl:dependency "vpc" {
+  config_path = "../vpc"
+}
+
+dependency "store" {
+  config_path = "../vpc"
+}
+
+dependencies {
+  paths = ["../cache"]
+}
+
+locals {
+  cfg = file("cfg.txt")
+}
+
+inputs = {
+  cfg = local.cfg
+}
+`,
+				`f:app/cfg.txt:cfg`,
+				`f:cache/terragrunt.hcl:` + prjSource,
+				`f:db/terragrunt.hcl:` + prjSource,
+				`f:vpc/terragrunt.hcl:` + prjSource,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:             project.NewPath("/app"),
+						Source:           "https://some.etc/prj",
+						ConfigFile:       project.NewPath("/app/terragrunt.hcl"),
+						DependsOn:        paths("/app/cfg.txt", "/app/terragrunt.autoinclude.hcl", "/db", "/vpc"),
+						After:            paths("/cache", "/db", "/vpc"),
+						DependencyBlocks: paths("/db", "/vpc"),
+					},
+					module("/cache"),
+					module("/db"),
+					module("/vpc"),
+				},
+			},
+		},
+		{
+			name: "autoinclude file that sets the source of a unit",
+			layout: []string{
+				`f:app/terragrunt.hcl:locals {
+  name = "app"
+}
+`,
+				`f:app/terragrunt.autoinclude.hcl:terraform {
+  source = "https://some.etc/auto"
+}
+`,
+				`f:prj/terragrunt.hcl:` + prjSource,
+				`f:prj/terragrunt.autoinclude.hcl:terraform {
+  source = "https://some.etc/auto"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/app"),
+						Source:     "https://some.etc/auto",
+						ConfigFile: project.NewPath("/app/terragrunt.hcl"),
+						DependsOn:  paths("/app/terragrunt.autoinclude.hcl"),
+					},
+					{
+						Path:       project.NewPath("/prj"),
+						Source:     "https://some.etc/auto",
+						ConfigFile: project.NewPath("/prj/terragrunt.hcl"),
+						DependsOn:  paths("/prj/terragrunt.autoinclude.hcl"),
+					},
+				},
+			},
+		},
+		{
+			// The autoinclude file of the directory of an included file is
+			// merged into the included file. It is evaluated with the
+			// functions of the unit, and reads files relative to itself.
+			name: "autoinclude file of an included file",
+			layout: []string{
+				`f:inc/root.hcl:` + prjSource,
+				`f:inc/terragrunt.autoinclude.hcl:dependency "net" {
+  config_path = "${get_terragrunt_dir()}/../net"
+}
+
+locals {
+  data = file("data.txt")
+}
+`,
+				`f:inc/data.txt:data`,
+				`f:net/terragrunt.hcl:` + prjSource,
+				`f:web/terragrunt.hcl:include "root" {
+  path = "../inc/root.hcl"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					module("/net"),
+					{
+						Path:             project.NewPath("/web"),
+						Source:           "https://some.etc/prj",
+						ConfigFile:       project.NewPath("/web/terragrunt.hcl"),
+						DependsOn:        paths("/inc/data.txt", "/inc/root.hcl", "/inc/terragrunt.autoinclude.hcl", "/net"),
+						After:            paths("/net"),
+						DependencyBlocks: paths("/net"),
+					},
+				},
+			},
+		},
+		{
+			name: "autoinclude file of a configuration that is read",
+			layout: []string{
+				`f:shared/common.hcl:inputs = {
+  region = "eu"
+}
+`,
+				`f:shared/terragrunt.autoinclude.hcl:locals {
+  x = file("x.txt")
+}
+
+inputs = {
+  region = "auto"
+}
+`,
+				`f:shared/x.txt:x`,
+				`f:api/terragrunt.hcl:locals {
+  common = read_terragrunt_config("../shared/common.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.common.inputs.region}"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/api"),
+						Source:     "https://some.etc/auto",
+						ConfigFile: project.NewPath("/api/terragrunt.hcl"),
+						DependsOn:  paths("/shared/common.hcl", "/shared/terragrunt.autoinclude.hcl", "/shared/x.txt"),
+					},
+				},
+			},
+		},
+		{
+			// The files that an autoinclude file includes get no
+			// autoinclude file of their own.
+			name: "autoinclude file that includes a file",
+			layout: []string{
+				`f:app/terragrunt.hcl:` + prjSource,
+				`f:app/terragrunt.autoinclude.hcl:include "common" {
+  path = "../common/common.hcl"
+}
+`,
+				`f:common/common.hcl:dependency "db" {
+  config_path = "../db"
+}
+`,
+				`f:common/terragrunt.autoinclude.hcl:dependency "vpc" {
+  config_path = "../vpc"
+}
+`,
+				`f:db/terragrunt.hcl:` + prjSource,
+				`f:vpc/terragrunt.hcl:` + prjSource,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:             project.NewPath("/app"),
+						Source:           "https://some.etc/prj",
+						ConfigFile:       project.NewPath("/app/terragrunt.hcl"),
+						DependsOn:        paths("/app/terragrunt.autoinclude.hcl", "/common/common.hcl", "/db"),
+						After:            paths("/db"),
+						DependencyBlocks: paths("/db"),
+					},
+					module("/db"),
+					module("/vpc"),
+				},
+			},
+		},
+		{
+			// Terragrunt 1.2.4 fails on a dependency block whose
+			// config_path is null, in an autoinclude file too. Versions
+			// before 1.1.0 ignore the file, so the block is taken as a
+			// dependency that is not enabled, as in a unit that no deep
+			// merge merges it into.
+			name: "autoinclude file with a dependency whose config_path is null",
+			layout: []string{
+				`f:app/terragrunt.hcl:` + prjSource,
+				`f:app/terragrunt.autoinclude.hcl:dependency "none" {
+  config_path = null
+}
+
+dependency "db" {
+  config_path = "../db"
+}
+`,
+				`f:db/terragrunt.hcl:` + prjSource,
+				`f:db/terragrunt.autoinclude.hcl:locals {
+  common = read_terragrunt_config("../shared/common.hcl")
+}
+`,
+				`f:shared/common.hcl:locals {}`,
+				`f:shared/terragrunt.autoinclude.hcl:dependency "none" {
+  config_path = null
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:             project.NewPath("/app"),
+						Source:           "https://some.etc/prj",
+						ConfigFile:       project.NewPath("/app/terragrunt.hcl"),
+						DependsOn:        paths("/app/terragrunt.autoinclude.hcl", "/db"),
+						After:            paths("/db"),
+						DependencyBlocks: paths("/db"),
+					},
+					{
+						Path:       project.NewPath("/db"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/db/terragrunt.hcl"),
+						DependsOn:  paths("/db/terragrunt.autoinclude.hcl", "/shared/common.hcl", "/shared/terragrunt.autoinclude.hcl"),
+					},
+				},
+			},
+		},
+		{
+			// Terragrunt 1.1.0 and later fail on the cycle too. Older
+			// versions ignore the autoinclude file.
+			name: "modules with a dependency cycle through an autoinclude file",
+			layout: []string{
+				`f:a/terragrunt.hcl:` + prjSource + `
+dependency "b" {
+  config_path = "../b"
+}
+`,
+				`f:b/terragrunt.hcl:` + prjSource,
+				`f:b/terragrunt.autoinclude.hcl:dependency "a" {
+  config_path = "../a"
+}
+`,
+			},
+			want: want{err: errors.E(tg.ErrDependencyCycle)},
+		},
 	}
 }
 
@@ -2549,7 +2816,9 @@ terraform {
 	mod := load(tg.Env{})
 	assert.EqualStrings(t, "https://some.etc/eu", mod.Source)
 	assert.EqualStrings(t, "/dev.txt", strings.Join(mod.DependsOn.Strings(), ","))
-	assert.EqualStrings(t, "TERRAGRUNT_FEATURE,TG_FEATURE,TM_TEST_TG_REGION", strings.Join(mod.Env, ","))
+	assert.EqualStrings(t,
+		"TERRAGRUNT_FEATURE,TERRAGRUNT_SOURCE,TERRAGRUNT_SOURCE_MAP,TG_FEATURE,TG_SOURCE,TG_SOURCE_MAP,TM_TEST_TG_REGION",
+		strings.Join(mod.Env, ","))
 	assert.IsTrue(t, !mod.RunsCommands, "the module runs no command")
 
 	mod = load(tg.Env{Vars: map[string]string{"TM_TEST_TG_REGION": "us", "TG_FEATURE": "env=prod"}})
@@ -2746,6 +3015,203 @@ dependency "x" {
 	}
 }
 
+// TG_SOURCE and TG_SOURCE_MAP, and their deprecated names, redirect the
+// source of a module. A local source that they redirect to is a local module
+// whose changes change the module.
+func TestExtractorRedirectsTheSourceInTheEnvironment(t *testing.T) {
+	t.Parallel()
+
+	const (
+		repo      = "git::https://example.invalid/org/mods.git"
+		gitSource = repo + "//app?ref=v1"
+	)
+	s := sandbox.NoGit(t, true)
+	s.BuildTree([]string{
+		`f:mods/main.tf:# root`,
+		`f:mods/app/main.tf:# app`,
+		`f:mods/mods/main.tf:# mods`,
+		`f:mirror/app/main.tf:# mirror`,
+		`f:app/terragrunt.hcl:terraform {
+  source = "` + gitSource + `"
+}
+`,
+		`f:no-subdir/terragrunt.hcl:terraform {
+  source = "` + repo + `?ref=v1"
+}
+`,
+		`f:flagged/terragrunt.hcl:feature "env" {
+  default = "dev"
+}
+
+terraform {
+  source = feature.env.value == "none" ? null : "` + gitSource + `"
+}
+`,
+	})
+
+	// The names of environment variables are case-insensitive on Windows.
+	foldedSource := gitSource
+	if runtime.GOOS == "windows" {
+		foldedSource = "../mods"
+	}
+
+	type testcase struct {
+		name       string
+		dir        string
+		vars       map[string]string
+		features   []string
+		wantSource string
+		wantReason string
+	}
+	for _, tc := range []testcase{
+		{
+			name:       "no redirection",
+			wantSource: gitSource,
+		},
+		{
+			name:       "source map",
+			vars:       map[string]string{"TG_SOURCE_MAP": repo + "=../mods"},
+			wantSource: "../mods/app",
+		},
+		{
+			name:       "deprecated source map",
+			vars:       map[string]string{"TERRAGRUNT_SOURCE_MAP": repo + "=../mods"},
+			wantSource: "../mods/app",
+		},
+		{
+			name: "source map with several entries",
+			vars: map[string]string{
+				"TG_SOURCE_MAP": "git::https://other.invalid/x.git=../mirror, " + repo + " = ../mods/ ,",
+			},
+			wantSource: "../mods/app",
+		},
+		{
+			name: "both source maps",
+			vars: map[string]string{
+				"TG_SOURCE_MAP":         repo + "=../mods",
+				"TERRAGRUNT_SOURCE_MAP": repo + "=../mirror",
+			},
+			wantSource: "../mirror/app",
+		},
+		{
+			name: "both source maps with other URLs",
+			vars: map[string]string{
+				"TG_SOURCE_MAP":         "git::https://other.invalid/x.git=../mirror",
+				"TERRAGRUNT_SOURCE_MAP": repo + "=../mods",
+			},
+			wantSource: "../mods/app",
+		},
+		{
+			name:       "source map to an absolute path",
+			vars:       map[string]string{"TG_SOURCE_MAP": repo + "=" + filepath.Join(s.RootDir(), "mirror")},
+			wantSource: "../mirror/app",
+		},
+		{
+			// The module name of the URL is the subdirectory.
+			name:       "source map of a source without subdirectory",
+			dir:        "no-subdir",
+			vars:       map[string]string{"TG_SOURCE_MAP": repo + "=../mods"},
+			wantSource: "../mods/mods",
+		},
+		{
+			name:       "source map of other URLs",
+			vars:       map[string]string{"TG_SOURCE_MAP": repo + "?ref=v1=../mods,git::https://example.invalid/org=../mods"},
+			wantSource: gitSource,
+		},
+		{
+			name:       "source map to a remote source",
+			vars:       map[string]string{"TG_SOURCE_MAP": repo + "=git::https://mirror.invalid/mods.git"},
+			wantSource: "git::https://mirror.invalid/mods.git//app",
+		},
+		{
+			// The source replaces the source of the module as a whole.
+			name:       "source",
+			vars:       map[string]string{"TG_SOURCE": "../mods"},
+			wantSource: "../mods",
+		},
+		{
+			name:       "deprecated source",
+			vars:       map[string]string{"TERRAGRUNT_SOURCE": "../mirror"},
+			wantSource: "../mirror",
+		},
+		{
+			// Terragrunt 0.82.0 takes the feature flags differently, so
+			// the module is also loaded as it does.
+			name: "source map with feature flags of the environment and the command line",
+			dir:  "flagged",
+			vars: map[string]string{
+				"TG_SOURCE_MAP": repo + "=../mods",
+				"TG_FEATURE":    "env=prod",
+			},
+			features:   []string{"env=qa"},
+			wantSource: "../mods/app",
+		},
+		{
+			name:       "source named in another case",
+			vars:       map[string]string{"tg_source": "../mods"},
+			wantSource: foldedSource,
+		},
+		{
+			name:       "both sources",
+			vars:       map[string]string{"TG_SOURCE": "../mods", "TERRAGRUNT_SOURCE": "../mirror"},
+			wantSource: "../mods",
+		},
+		{
+			name:       "empty source",
+			vars:       map[string]string{"TG_SOURCE": "", "TERRAGRUNT_SOURCE": "../mirror"},
+			wantSource: "../mirror",
+		},
+		{
+			name:       "source and source map",
+			vars:       map[string]string{"TG_SOURCE": "../mirror//app", "TG_SOURCE_MAP": repo + "=../mods"},
+			wantSource: "../mirror/app",
+		},
+		{
+			name:       "source map that is not a list of pairs",
+			vars:       map[string]string{"TG_SOURCE_MAP": repo},
+			wantSource: gitSource,
+			wantReason: "TG_SOURCE_MAP has the entry " + repo + ", which is not of the form URL=PATH",
+		},
+		{
+			name:       "deprecated source map that is not a list of pairs",
+			vars:       map[string]string{"TG_SOURCE": "../mods", "TERRAGRUNT_SOURCE_MAP": "../mods"},
+			wantSource: gitSource,
+			wantReason: "TERRAGRUNT_SOURCE_MAP has the entry ../mods, which is not of the form URL=PATH",
+		},
+		{
+			name:       "source map to an empty path",
+			vars:       map[string]string{"TG_SOURCE_MAP": repo + "="},
+			wantSource: gitSource,
+			wantReason: "TG_SOURCE_MAP maps " + repo + " to an empty path",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := tc.dir
+			if dir == "" {
+				dir = "app"
+			}
+			mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/"+dir),
+				"terragrunt.hcl", false, tg.Env{Vars: tc.vars, Features: tc.features})
+			assert.NoError(t, err)
+			assert.IsTrue(t, isModule)
+			assert.EqualStrings(t, tc.wantSource, mod.Source)
+			for _, name := range []string{"TERRAGRUNT_SOURCE", "TERRAGRUNT_SOURCE_MAP", "TG_SOURCE", "TG_SOURCE_MAP"} {
+				assert.IsTrue(t, slices.Contains(mod.Env, name), "%s is not in the environment of the module: %v", name, mod.Env)
+			}
+			if tc.wantReason == "" {
+				assert.EqualInts(t, 0, len(mod.UndeterminedReads), "undetermined reads: %v", mod.UndeterminedReads)
+				return
+			}
+			assert.EqualInts(t, 1, len(mod.UndeterminedReads), "undetermined reads: %v", mod.UndeterminedReads)
+			read := mod.UndeterminedReads[0]
+			assert.EqualStrings(t, "cannot determine the source of the module: "+tc.wantReason, read.Reason)
+			assert.EqualStrings(t, "terragrunt.hcl", filepath.Base(read.Range.Filename))
+			assert.EqualInts(t, 2, read.Range.Start.Line)
+		})
+	}
+}
+
 func TestExtractorRunsCommandsInTheEnvironmentOfTerragrunt(t *testing.T) {
 	t.Parallel()
 
@@ -2855,7 +3321,11 @@ locals {
 	// The files in the folders that find_in_parent_folders looks at before
 	// it finds one, or up to the root of the project if it finds none.
 	// Without a name, it looks for both names of a configuration file.
+	// The autoinclude files of the directories of the unit, of the files
+	// that it includes and of the configurations that it reads, are not
+	// found either.
 	want := paths(
+		"/a/b/c/terragrunt.autoinclude.hcl",
 		"/a/b/env.hcl",
 		"/a/b/region.hcl",
 		"/a/b/root.hcl",
@@ -2863,8 +3333,10 @@ locals {
 		"/a/b/terragrunt.hcl.json",
 		"/a/env.hcl",
 		"/a/root.hcl",
+		"/a/terragrunt.autoinclude.hcl",
 		"/a/terragrunt.hcl",
 		"/env.hcl",
+		"/terragrunt.autoinclude.hcl",
 	)
 	assert.EqualStrings(t, strings.Join(want.Strings(), "\n"), strings.Join(modules[0].Absent.Strings(), "\n"))
 	assert.EqualStrings(t,

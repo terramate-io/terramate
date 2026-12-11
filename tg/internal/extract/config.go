@@ -62,6 +62,10 @@ func (r *run) readConfig(path string) *readConfig {
 		read.err = err
 		return read
 	}
+	if err := s.loadAutoinclude(); err != nil {
+		read.err = err
+		return read
+	}
 	read.scope = s
 	return read
 }
@@ -76,11 +80,8 @@ func (read *readConfig) sweep() {
 		}
 		return
 	}
-	s := read.scope
-	s.sweep()
-	for _, inc := range s.includes {
-		s.run.read(inc.path)
-		inc.scope.sweep()
+	for _, path := range read.scope.sweepConfig() {
+		read.run.read(path)
 	}
 }
 
@@ -121,11 +122,12 @@ var shallowMergeLevels = map[string]int{
 	"terraform":  2,
 }
 
-// readValue returns the configuration of the file merged with its includes,
-// which is what read_terragrunt_config returns. The locals are the ones of
-// the file.
+// readValue returns the configuration of the file merged with its includes
+// and autoincludes, which is what read_terragrunt_config returns. The locals
+// are the ones of the file.
 func (s *scope) readValue() (cty.Value, []string) {
 	val, reasons := s.configValue()
+	vals := val.AsValueMap()
 	for i := len(s.includes) - 1; i >= 0; i-- {
 		inc := s.includes[i]
 		if inc.strategy == strategyNoMerge {
@@ -133,26 +135,13 @@ func (s *scope) readValue() (cty.Value, []string) {
 		}
 		included, includedReasons := inc.scope.bodyValues(inc.scope.file.body, true)
 		reasons = append(reasons, includedReasons...)
-
-		vals := val.AsValueMap()
-		if vals == nil {
-			vals = map[string]cty.Value{}
-		}
-		for name, base := range included {
-			override, ok := vals[name]
-			if !ok {
-				vals[name] = base
-				continue
-			}
-			// The paths of the dependencies blocks are always joined.
-			deep := inc.strategy == strategyDeep || name == "dependencies"
-			// An attribute that is null is not set, but the inputs are a
-			// map, where null is a value like any other.
-			vals[name] = mergeValue(base, override, shallowMergeLevels[name], deep, name == "inputs")
-		}
-		val = cty.ObjectVal(vals)
+		included, includedReasons = inc.scope.withAutoincludeValues(included)
+		reasons = append(reasons, includedReasons...)
+		vals = mergeValues(included, vals, inc.strategy == strategyDeep)
 	}
-	return val, unique(reasons)
+	vals, autoReasons := s.withAutoincludeValues(vals)
+	reasons = append(reasons, autoReasons...)
+	return cty.ObjectVal(vals), unique(reasons)
 }
 
 // mergeValue merges the value override of a configuration into the value
