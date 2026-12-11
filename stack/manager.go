@@ -37,6 +37,9 @@ type (
 			stacksMap    map[string]Entry
 			changedFiles map[string]project.Paths // gitBaseRef -> changed files
 
+			// changedSets are the changed files of a gitBaseRef as a set.
+			changedSets map[string]cachedChangedSet
+
 			// undeterminedReads are the Terragrunt modules that were already
 			// warned about, because they read files whose paths are not known.
 			undeterminedReads map[project.Path]struct{}
@@ -669,6 +672,36 @@ func (m *Manager) changedFiles(gitBaseRef string, dirtyFiles ...project.Path) (p
 	return m.cache.changedFiles[gitBaseRef], nil
 }
 
+// changedSet is a set of changed files.
+type changedSet map[project.Path]struct{}
+
+// cachedChangedSet is a changedSet of the first n changed files.
+type cachedChangedSet struct {
+	n   int
+	set changedSet
+}
+
+// changedSet returns the changed files as a set. It is built once for the
+// changed files that are known.
+func (m *Manager) changedSet(gitBaseRef string) (changedSet, error) {
+	files, err := m.changedFiles(gitBaseRef)
+	if err != nil {
+		return nil, err
+	}
+	if cached, ok := m.cache.changedSets[gitBaseRef]; ok && cached.n == len(files) {
+		return cached.set, nil
+	}
+	set := make(changedSet, len(files))
+	for _, file := range files {
+		set[file] = struct{}{}
+	}
+	if m.cache.changedSets == nil {
+		m.cache.changedSets = map[string]cachedChangedSet{}
+	}
+	m.cache.changedSets[gitBaseRef] = cachedChangedSet{n: len(files), set: set}
+	return set, nil
+}
+
 // tgModuleChanged tells if the Terragrunt module changed, and why. The modules
 // in visited are not checked again: a module can depend on its own directory,
 // and modules can depend on the directories of each other.
@@ -753,6 +786,20 @@ func (m *Manager) tgModuleChanged(
 			}
 			if changed {
 				return true, fmt.Sprintf("module %q changed because %q changed because %s", tgMod.Path, dep, why), nil
+			}
+		}
+	}
+
+	// A file that the module looks for and that does not exist changed if
+	// it was added or deleted. Then the module reads another file.
+	if len(tgMod.Absent) > 0 {
+		changed, err := m.changedSet(gitBaseRef)
+		if err != nil {
+			return false, "", err
+		}
+		for _, path := range tgMod.Absent {
+			if _, ok := changed[path]; ok {
+				return true, fmt.Sprintf("module %q changed because %q, which it looks for, was added or deleted", tgMod.Path, path), nil
 			}
 		}
 	}

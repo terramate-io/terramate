@@ -37,6 +37,9 @@ inputs = {
 		// modules were created and committed.
 		change string
 
+		// remove tells if the change deletes the file.
+		remove bool
+
 		want RunExpected
 	}
 
@@ -121,6 +124,48 @@ inputs = {
 				},
 			},
 		},
+		{
+			// try falls back once the file is gone, so the module reads
+			// another value.
+			name: "module that finds a file in try that is deleted",
+			layout: []string{
+				`f:env.hcl:locals {}`,
+				`f:a/terragrunt.hcl:` + tryEnv,
+				`f:b/terragrunt.hcl:` + Block("terraform",
+					Str("source", "github.com/some/repo"),
+				).String(),
+			},
+			change: "env.hcl",
+			remove: true,
+			want: RunExpected{
+				Stdout: nljoin("a"),
+			},
+		},
+		{
+			name: "module that does not find a file in try that is added",
+			layout: []string{
+				`f:a/terragrunt.hcl:` + tryEnv,
+				`f:b/terragrunt.hcl:` + Block("terraform",
+					Str("source", "github.com/some/repo"),
+				).String(),
+			},
+			change: "env.hcl",
+			want: RunExpected{
+				Stdout: nljoin("a"),
+			},
+		},
+		{
+			// The module does not look for the file there.
+			name: "module that does not find a file in try with the file added elsewhere",
+			layout: []string{
+				`f:a/terragrunt.hcl:` + tryEnv,
+				`f:b/terragrunt.hcl:` + Block("terraform",
+					Str("source", "github.com/some/repo"),
+				).String(),
+			},
+			change: "other/env.hcl",
+			want:   RunExpected{},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -136,8 +181,116 @@ inputs = {
 			s.Git().CommitAll("create the stacks")
 			s.Git().Push("main")
 			s.Git().CheckoutNew("change")
-			test.WriteFile(t, s.RootDir(), tc.change, "changed")
+			if tc.remove {
+				test.RemoveFile(t, s.RootDir(), tc.change)
+			} else {
+				test.WriteFile(t, s.RootDir(), tc.change, "changed")
+			}
 			s.Git().CommitAll("change a file")
+
+			AssertRunResult(t, cli.Run("list", "--changed"), tc.want)
+		})
+	}
+}
+
+// tryEnv is a Terragrunt module that reads the file env.hcl of a parent
+// folder, if there is one.
+const tryEnv = `terraform {
+  source = "github.com/some/repo"
+}
+
+locals {
+  env = try(read_terragrunt_config(find_in_parent_folders("env.hcl")), null)
+}
+`
+
+// find_in_parent_folders looks at the folders above the module, from the
+// nearest one, and finds the first file there. A file that it looks at
+// before the one it finds changes what it finds, if it is added or was
+// deleted. The file that it finds is read. A file above it is not.
+func TestListChangedTerragruntStacksFindingFilesInParentFolders(t *testing.T) {
+	t.Parallel()
+
+	type change struct {
+		path   string
+		remove bool
+	}
+	type testcase struct {
+		name    string
+		layout  []string
+		changes []change
+		want    RunExpected
+	}
+
+	const module = `terraform {
+  source = "github.com/some/repo"
+}
+
+locals {
+  region = read_terragrunt_config(find_in_parent_folders("region.hcl"))
+}
+`
+	units := []string{
+		`f:envs/a/terragrunt.hcl:` + module,
+		`f:envs/b/terragrunt.hcl:` + Block("terraform",
+			Str("source", "github.com/some/repo"),
+		).String(),
+	}
+	changedA := RunExpected{Stdout: nljoin("envs/a")}
+
+	for _, tc := range []testcase{
+		{
+			name:    "the file that is found is edited",
+			layout:  []string{`f:region.hcl:locals {}`, `f:envs/region.hcl:locals {}`},
+			changes: []change{{path: "envs/region.hcl"}},
+			want:    changedA,
+		},
+		{
+			name:    "a file above the one that is found is edited",
+			layout:  []string{`f:region.hcl:locals {}`, `f:envs/region.hcl:locals {}`},
+			changes: []change{{path: "region.hcl"}},
+			want:    RunExpected{},
+		},
+		{
+			name:    "the file that was found is deleted, and one above is found",
+			layout:  []string{`f:region.hcl:locals {}`, `f:envs/region.hcl:locals {}`},
+			changes: []change{{path: "envs/region.hcl", remove: true}},
+			want:    changedA,
+		},
+		{
+			name:    "a file is added before the one that was found",
+			layout:  []string{`f:region.hcl:locals {}`},
+			changes: []change{{path: "envs/region.hcl"}},
+			want:    changedA,
+		},
+		{
+			name:    "the file that was found is deleted, and one above is added",
+			layout:  []string{`f:envs/region.hcl:locals {}`},
+			changes: []change{{path: "envs/region.hcl", remove: true}, {path: "region.hcl"}},
+			want:    changedA,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := sandbox.New(t)
+			s.BuildTree(append(tc.layout, units...))
+
+			cli := NewCLI(t, s.RootDir(), envWithoutAWSCredentials(t)...)
+			AssertRunResult(t, cli.Run("create", "--all-terragrunt"), RunExpected{
+				Stdout: nljoin("Created stack /envs/a", "Created stack /envs/b"),
+			})
+			s.Git().CommitAll("create the stacks")
+			s.Git().Push("main")
+			s.Git().CheckoutNew("change")
+			for _, c := range tc.changes {
+				if c.remove {
+					test.RemoveFile(t, s.RootDir(), c.path)
+				} else {
+					test.WriteFile(t, s.RootDir(), c.path, "locals {}\n# changed")
+				}
+			}
+			s.Git().CommitAll("change files")
 
 			AssertRunResult(t, cli.Run("list", "--changed"), tc.want)
 		})
