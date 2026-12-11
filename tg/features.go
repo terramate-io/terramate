@@ -149,8 +149,20 @@ func canBeFeatureOption(prefix string, whole bool) (option, bare bool) {
 	return option, false
 }
 
-// isTerragrunt tells if the program is Terragrunt.
+// isTerragrunt tells if the program is Terragrunt. On Windows, the program
+// can have an extension that makes it run, as the shims of version managers
+// do, and the case of a name does not matter. The extensions are those that
+// Terramate looks Terragrunt up with when PATHEXT is not set. They count on
+// every operating system: they name no other program there.
 func isTerragrunt(program string) bool {
 	name := strings.ToLower(filepath.Base(program))
-	return strings.TrimSuffix(name, ".exe") == "terragrunt"
+	if ext := filepath.Ext(name); slices.Contains(executableExts, ext) {
+		name = strings.TrimSuffix(name, ext)
+	}
+	return name == "terragrunt"
 }
+
+// executableExts are the extensions of the programs that Windows runs, as
+// run.LookPath takes them when PATHEXT is not set. The run package imports
+// this one, so the list is not shared.
+var executableExts = []string{".com", ".exe", ".bat", ".cmd"}

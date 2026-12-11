@@ -24,6 +24,13 @@ func TestFeatureFlagsOfTheCommandLine(t *testing.T) {
 		{command: "terragrunt plan --feature", want: ""},
 		{command: "terraform plan --feature=a=1", want: ""},
 		{command: "echo terragrunt --feature=a=1", want: ""},
+		// The shims that Windows runs as Terragrunt, in any case.
+		{command: "terragrunt.exe plan --feature=a=1", want: "a=1"},
+		{command: "C:/tools/terragrunt.cmd plan --feature=a=1", want: "a=1"},
+		{command: "Terragrunt.BAT plan --feature=a=1", want: "a=1"},
+		{command: "terragrunt.Com plan --feature=a=1", want: "a=1"},
+		{command: "terragrunt.ps1 plan --feature=a=1", want: ""},
+		{command: "terragrunt.cmd.txt plan --feature=a=1", want: ""},
 	} {
 		got := tg.FeatureFlags(strings.Fields(tc.command))
 		assert.EqualStrings(t, tc.want, strings.Join(got, ","), tc.command)
@@ -44,6 +51,7 @@ func TestConfigFlagsOfTheCommandLine(t *testing.T) {
 		{command: "terragrunt run -- plan --config=main.hcl", want: ""},
 		{command: "terragrunt plan --config", want: ""},
 		{command: "tofu plan --config=main.hcl", want: ""},
+		{command: "terragrunt.cmd --config main.hcl plan", want: "main.hcl"},
 	} {
 		got := tg.ConfigFlags(strings.Fields(tc.command))
 		assert.EqualStrings(t, tc.want, strings.Join(got, ","), tc.command)
@@ -92,6 +100,7 @@ func TestFeatureArgsOfACommandLineNotKnownYet(t *testing.T) {
 		// A program that is not known can be Terragrunt.
 		{command: "${tg} plan --feature=a=1 -var=a=${a}", want: "${tg},--feature=a=1"},
 		{command: "${tg} plan -var=a=${a}", want: ""},
+		{command: "terragrunt.bat plan --feature=a=${a}", want: "terragrunt.bat,--feature=a=${a}"},
 	} {
 		got := tg.FeatureArgs(strings.Fields(tc.command), known)
 		assert.EqualStrings(t, tc.want, strings.Join(got, ","), tc.command)
