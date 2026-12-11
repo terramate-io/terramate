@@ -312,6 +312,49 @@ locals {
 	}
 }
 
+// A file whose path needs the output of a command is tracked, as before
+// Terramate read Terragrunt configurations itself: the command runs, also
+// when no other fact needs it.
+func TestListChangedTerragruntStacksReadingAFileThatACommandNames(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		change string
+		want   RunExpected
+	}{
+		{change: "data/prod.txt", want: RunExpected{Stdout: nljoin("a")}},
+		{change: "data/dev.txt", want: RunExpected{}},
+	} {
+		t.Run(tc.change, func(t *testing.T) {
+			t.Parallel()
+
+			s := sandbox.New(t)
+			s.BuildTree([]string{
+				"s:a",
+				`f:a/terragrunt.hcl:terraform {
+  source = "github.com/some/repo"
+}
+
+locals {
+  name = run_cmd("--terragrunt-quiet", "` + filepath.ToSlash(HelperPath) + `", "echo", "prod")
+  data = file("../data/${local.name}.txt")
+}
+`,
+				"f:data/prod.txt:prod",
+				"f:data/dev.txt:dev",
+			})
+			s.Git().CommitAll("create the stack")
+			s.Git().Push("main")
+			s.Git().CheckoutNew("change")
+			test.WriteFile(t, s.RootDir(), tc.change, "changed")
+			s.Git().CommitAll("change a file")
+
+			cli := NewCLI(t, s.RootDir(), envWithoutAWSCredentials(t)...)
+			AssertRunResult(t, cli.Run("list", "--changed"), tc.want)
+		})
+	}
+}
+
 // A Terragrunt module whose relative local source is not a directory fails
 // change detection, as before Terramate read Terragrunt configurations
 // itself. An absolute source that does not exist is not taken as a local
