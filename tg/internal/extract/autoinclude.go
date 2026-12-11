@@ -64,26 +64,20 @@ func (cfg *config) mergeAutoinclude(s *scope) {
 	}
 }
 
-// withAutoincludeValues merges the values of the autoinclude of the scope
-// into vals, which are the values of the configuration of the scope. If
-// parts is not nil, only the attributes and blocks that it refers to are
-// merged.
-func (s *scope) withAutoincludeValues(vals map[string]cty.Value, parts *configParts) (map[string]cty.Value, []string) {
-	if s.autoinclude == nil {
+// withAutoincludeValues merges the values of the autoinclude of the scope,
+// merged with its includes, into vals, which are the values of the
+// configuration of the scope. If names is not nil, only the attributes and
+// blocks with these names are evaluated and merged, so that a command in
+// another part does not run. The locals of the autoinclude are its own, so
+// they are not merged.
+func (s *scope) withAutoincludeValues(vals map[string]cty.Value, names map[string]struct{}) (map[string]cty.Value, []string) {
+	auto := s.autoinclude
+	if auto == nil {
 		return vals, nil
 	}
-	val, reasons := s.autoinclude.readValue()
-	auto := val.AsValueMap()
-	// The locals of the autoinclude are its own.
-	delete(auto, "locals")
-	if parts != nil && !parts.all {
-		for name := range auto {
-			if _, ok := parts.names[name]; !ok {
-				delete(auto, name)
-			}
-		}
-	}
-	return mergeValues(vals, auto, false), reasons
+	autoVals, reasons := auto.topValues(names)
+	autoVals, includedReasons := auto.withIncludeValues(autoVals, names)
+	return mergeValues(vals, autoVals, false), unique(append(reasons, includedReasons...))
 }
 
 // exposedValue returns the configuration of the file of the scope as an
@@ -94,7 +88,11 @@ func (s *scope) exposedValue(parts *configParts) (cty.Value, []string) {
 	if s.autoinclude == nil || !val.IsKnown() {
 		return val, reasons
 	}
-	vals, autoReasons := s.withAutoincludeValues(val.AsValueMap(), parts)
+	var names map[string]struct{}
+	if !parts.all {
+		names = parts.names
+	}
+	vals, autoReasons := s.withAutoincludeValues(val.AsValueMap(), names)
 	return cty.ObjectVal(vals), unique(append(reasons, autoReasons...))
 }
 

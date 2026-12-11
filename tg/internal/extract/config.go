@@ -127,21 +127,29 @@ var shallowMergeLevels = map[string]int{
 // are the ones of the file.
 func (s *scope) readValue() (cty.Value, []string) {
 	val, reasons := s.configValue()
-	vals := val.AsValueMap()
+	vals, mergedReasons := s.withIncludeValues(val.AsValueMap(), nil)
+	return cty.ObjectVal(vals), unique(append(reasons, mergedReasons...))
+}
+
+// withIncludeValues merges vals, which are the values of the file of the
+// scope, into the values of its includes, and merges the values of its
+// autoinclude into them. If names is not nil, only the attributes and blocks
+// with these names are evaluated and merged. The locals are not merged.
+func (s *scope) withIncludeValues(vals map[string]cty.Value, names map[string]struct{}) (map[string]cty.Value, []string) {
+	var reasons []string
 	for i := len(s.includes) - 1; i >= 0; i-- {
 		inc := s.includes[i]
 		if inc.strategy == strategyNoMerge {
 			continue
 		}
-		included, includedReasons := inc.scope.bodyValues(inc.scope.file.body, true)
+		included, includedReasons := inc.scope.topValues(names)
 		reasons = append(reasons, includedReasons...)
-		included, includedReasons = inc.scope.withAutoincludeValues(included, nil)
+		included, includedReasons = inc.scope.withAutoincludeValues(included, names)
 		reasons = append(reasons, includedReasons...)
 		vals = mergeValues(included, vals, inc.strategy == strategyDeep)
 	}
-	vals, autoReasons := s.withAutoincludeValues(vals, nil)
-	reasons = append(reasons, autoReasons...)
-	return cty.ObjectVal(vals), unique(reasons)
+	vals, autoReasons := s.withAutoincludeValues(vals, names)
+	return vals, append(reasons, autoReasons...)
 }
 
 // mergeValue merges the value override of a configuration into the value
@@ -311,6 +319,25 @@ func (s *scope) topValue(name string) *topValue {
 	}
 	s.topVals[name] = top
 	return top
+}
+
+// topValues returns the values of the attributes and blocks of the file with
+// the given names, or of all of them if names is nil. The locals are not
+// among them. No other part is evaluated.
+func (s *scope) topValues(names map[string]struct{}) (map[string]cty.Value, []string) {
+	if names == nil {
+		return s.bodyValues(s.file.body, true)
+	}
+	vals := map[string]cty.Value{}
+	var reasons []string
+	for name := range names {
+		top := s.topValue(name)
+		if top.isSet {
+			vals[name] = top.val
+			reasons = append(reasons, top.reasons...)
+		}
+	}
+	return vals, reasons
 }
 
 // bodyValues returns the values of the attributes and blocks of body. Blocks
