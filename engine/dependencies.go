@@ -212,9 +212,11 @@ func (g *DependencyGraph) withoutOtherDependencies() *DependencyGraph {
 		dependents:   make(map[string][]string, len(g.dependents)),
 		unresolved:   g.unresolved,
 	}
-	for stack, deps := range g.dependencies {
+	for stack := range g.dependencies {
 		certain.dependencies[stack] = []string{}
 		certain.dependents[stack] = []string{}
+	}
+	for stack, deps := range g.dependencies {
 		for _, dep := range deps {
 			if _, other := g.otherDependencies[stack][dep]; !other {
 				certain.addDependency(stack, dep)
