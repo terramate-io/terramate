@@ -6,6 +6,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -214,6 +215,60 @@ func TestTerragruntModuleThatFailsOnlyInTheEnvOfItsStack(t *testing.T) {
 			assert.IsTrue(t, ok, "stack not found")
 			mod, err := tree.TerragruntModule()
 			assert.IsTrue(t, errors.IsKind(err, ErrTerragruntEnv), "want ErrTerragruntEnv, got %v", err)
+			assert.IsTrue(t, mod == nil, "want no module")
+		})
+	}
+}
+
+func TestTerragruntModuleThatFailsInTheEnvOfTerramateKeepsItsError(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		env  TerragruntEnv
+	}{
+		{
+			name: "environment that fails to evaluate",
+			env: TerragruntEnv{Vars: func(*Stack) (map[string]string, error) {
+				return nil, errors.E("run.env fails to evaluate")
+			}},
+		},
+		{
+			name: "feature flags that fail to evaluate",
+			env: TerragruntEnv{Features: func(*Stack) ([]string, error) {
+				return nil, errors.E("feature flags fail to evaluate")
+			}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			rootdir := t.TempDir()
+			writeFile(t, rootdir, "terramate.tm", `terramate {
+  config {
+    run {
+      env {
+        TM_TEST_TG_VAR = "value"
+      }
+    }
+  }
+}
+`)
+			writeFile(t, rootdir, "stack/stack.tm", "stack {}\n")
+			writeFile(t, rootdir, "stack/terragrunt.hcl", `terraform {
+  source = file("missing.txt")
+}
+`)
+			root, err := LoadRoot(rootdir, true)
+			assert.NoError(t, err)
+			root.SetTerragruntEnv(tc.env)
+
+			tree, ok := root.Lookup(project.NewPath("/stack"))
+			assert.IsTrue(t, ok, "stack not found")
+			mod, err := tree.TerragruntModule()
+			assert.IsTrue(t, err != nil, "want the load error")
+			assert.IsTrue(t, !errors.IsKind(err, ErrTerragruntEnv), "want the load error, got ErrTerragruntEnv: %v", err)
+			assert.IsTrue(t, strings.Contains(err.Error(), "missing.txt"), "want the load error, got %v", err)
 			assert.IsTrue(t, mod == nil, "want no module")
 		})
 	}
