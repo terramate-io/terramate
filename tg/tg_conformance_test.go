@@ -504,6 +504,61 @@ locals {
 			reads: []string{"/config/app/a.yaml", "/config/db/b.yaml"},
 		},
 		{
+			// Terragrunt merges the feature flags of included files since
+			// 1.2.
+			name: "feature flags of included files",
+			layout: []string{
+				`f:root.hcl:feature "module" {
+  default = "other"
+}
+
+feature "config" {
+  default = "app.hcl"
+}
+`,
+				`f:config/app.hcl:locals {
+  name = "app"
+}
+`,
+				`f:units/app/terragrunt.hcl:include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+feature "module" {
+  default = "prj"
+}
+
+locals {
+  config = read_terragrunt_config("${get_repo_root()}/config/${feature.config.value}")
+}
+
+terraform {
+  source = "https://some.etc/${feature.module.value}/${local.config.locals.name}"
+}
+`,
+			},
+			since: "1.2.4",
+			reads: []string{"/config/app.hcl"},
+		},
+		{
+			name: "feature flags of an included file that is not merged",
+			layout: []string{
+				`f:root.hcl:feature "module" {
+  default = "other"
+}
+`,
+				`f:units/app/terragrunt.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "no_merge"
+}
+
+terraform {
+  source = "https://some.etc/${try(feature.module.value, "prj")}"
+}
+`,
+			},
+		},
+		{
 			name: "values of functions",
 			layout: []string{
 				`f:env/app/terragrunt.hcl:feature "tier" {
