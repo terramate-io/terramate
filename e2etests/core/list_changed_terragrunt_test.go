@@ -1167,9 +1167,7 @@ inputs = {
 			}
 			AssertRunResult(t, res, RunExpected{IgnoreStdout: true, IgnoreStderr: true})
 			ran := regexp.MustCompile(`(?m)^terramate: \(dry-run\) Entering stack in /app$`).MatchString(res.Stdout + res.Stderr)
-			if ran != (len(tc.want) > 0) {
-				t.Fatalf("want stack /app run: %t, got stdout:\n%s\nstderr:\n%s", len(tc.want) > 0, res.Stdout, res.Stderr)
-			}
+			assert.IsTrue(t, ran == (len(tc.want) > 0), "want stack /app run: %t, got stdout:\n%s\nstderr:\n%s", len(tc.want) > 0, res.Stdout, res.Stderr)
 		})
 	}
 }

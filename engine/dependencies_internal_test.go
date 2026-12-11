@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/madlambda/spells/assert"
 )
 
 func TestDependencyGraphWithoutOtherDependencies(t *testing.T) {
@@ -38,9 +39,8 @@ func TestDependencyGraphWithoutOtherDependencies(t *testing.T) {
 		slices.Sort(paths)
 		return paths
 	}
-	if diff := cmp.Diff([]string{"/a", "/e"}, sorted(graph.GetDirectDependencies("/f"))); diff != "" {
-		t.Fatalf("dependencies of /f (-want +got):\n%s", diff)
-	}
+	diff := cmp.Diff([]string{"/a", "/e"}, sorted(graph.GetDirectDependencies("/f")))
+	assert.EqualStrings(t, "", diff, "dependencies of /f (-want +got)")
 
 	// The graph is not changed, and the copy has the dependents of all
 	// stacks, whatever the order of the stacks.
@@ -54,20 +54,15 @@ func TestDependencyGraphWithoutOtherDependencies(t *testing.T) {
 			if i < len(stacks)-1 {
 				wantDependents = []string{stacks[i+1]}
 			}
-			if diff := cmp.Diff(wantDeps, certain.GetDirectDependencies(stack), cmpEmpty); diff != "" {
-				t.Fatalf("dependencies of %s (-want +got):\n%s", stack, diff)
-			}
-			if diff := cmp.Diff(wantDependents, certain.GetDirectDependents(stack), cmpEmpty); diff != "" {
-				t.Fatalf("dependents of %s (-want +got):\n%s", stack, diff)
-			}
+			diff := cmp.Diff(wantDeps, certain.GetDirectDependencies(stack), cmpEmpty)
+			assert.EqualStrings(t, "", diff, "dependencies of %s (-want +got)", stack)
+			diff = cmp.Diff(wantDependents, certain.GetDirectDependents(stack), cmpEmpty)
+			assert.EqualStrings(t, "", diff, "dependents of %s (-want +got)", stack)
 		}
-		if cycles := certain.DetectCycles(); len(cycles) != 0 {
-			t.Fatalf("unexpected cycles: %v", cycles)
-		}
+		cycles := certain.DetectCycles()
+		assert.EqualInts(t, 0, len(cycles), "unexpected cycles: %v", cycles)
 	}
-	if len(graph.DetectCycles()) == 0 {
-		t.Fatal("the dependencies of all versions together form a cycle")
-	}
+	assert.IsTrue(t, len(graph.DetectCycles()) > 0, "the dependencies of all versions together form a cycle")
 }
 
 // cmpEmpty compares an empty slice equal to a nil slice.
