@@ -585,6 +585,8 @@ func (tree *Tree) resolveTerragruntModule() {
 //   - The module looks up an environment variable that the
 //     terramate.config.run.env of the stack sets to another value, or it
 //     looks up the feature flags and the command line sets them.
+//   - The module runs commands, and run.env sets a variable for the stack
+//     to another value. What a command reads is not known.
 //   - The configuration failed to load or is not a module, and run.env sets
 //     a variable for the stack or the command line sets feature flags. What
 //     the configuration looks up is not known then.
@@ -611,7 +613,7 @@ func (tree *Tree) loadTerragruntModuleInEnv() {
 		}
 		differs = true
 	} else {
-		if len(mod.Env) == 0 {
+		if len(mod.Env) == 0 && !mod.RunsCommands {
 			return
 		}
 		lookups = make(map[string]struct{}, len(mod.Env))
@@ -620,7 +622,10 @@ func (tree *Tree) loadTerragruntModuleInEnv() {
 		}
 		_, usesFeatures := lookups[tgFeatureEnv]
 		differs = usesFeatures && len(features) > 0
-		if !differs && (!setsVars || !tree.setsRunEnv(lookups)) {
+		// The variables that a command reads are not known: any variable
+		// of run.env can change its output.
+		readsRunEnv := setsVars && (mod.RunsCommands || tree.setsRunEnv(lookups))
+		if !differs && !readsRunEnv {
 			return
 		}
 	}
@@ -639,9 +644,9 @@ func (tree *Tree) loadTerragruntModuleInEnv() {
 			return
 		}
 		env.Vars = vars
-		for name := range lookups {
-			val, ok := vars[name]
-			if !ok {
+		for name, val := range vars {
+			_, lookedUp := lookups[name]
+			if !lookedUp && !(mod != nil && mod.RunsCommands) {
 				continue
 			}
 			if current, ok := os.LookupEnv(name); !ok || current != val {

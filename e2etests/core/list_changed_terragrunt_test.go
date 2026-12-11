@@ -407,6 +407,20 @@ terraform {
 `
 	const incompleteWarning = `Terragrunt file .* is an incomplete root module`
 
+	// The command prints "<stack>: <value>" of a variable, and nothing if it
+	// is not set. Its output is a part of the source, so it runs.
+	const command = `run_cmd("--terragrunt-quiet", "HELPER", "env", "ROOTDIR", "TM_TEST_TG_DATA")`
+	const commandConfig = `
+locals {
+  data = coalesce(replace(` + command + `, "/^.*: /", ""), "dev")
+  file = file("../data/${local.data}.txt")
+}
+
+terraform {
+  source = "github.com/some/repo//${local.data}"
+}
+`
+
 	for _, tc := range []struct {
 		name    string
 		config  string
@@ -486,6 +500,17 @@ terraform {
 			warns:  true,
 		},
 		{
+			name:   "file that a command selects with a variable of run.env",
+			config: commandConfig,
+			change: "data/prod.txt",
+			want:   []string{"app"},
+		},
+		{
+			name:   "file that a command does not select with a variable of run.env",
+			config: commandConfig,
+			change: "data/dev.txt",
+		},
+		{
 			name:    "file that feature flags of the command select in an include that run.env selects",
 			config:  includeConfig("none", source),
 			runEnv:  `TM_TEST_TG_INCLUDE = "features"`,
@@ -504,15 +529,19 @@ terraform {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			s := sandbox.New(t)
 			config := tc.config
 			if config == "" {
 				config = tgConfig
 			}
+			config = strings.NewReplacer(
+				"HELPER", filepath.ToSlash(HelperPath),
+				"ROOTDIR", filepath.ToSlash(s.RootDir()),
+			).Replace(config)
 			env := tc.runEnv
 			if env == "" {
 				env = runEnv
 			}
-			s := sandbox.New(t)
 			s.BuildTree([]string{
 				"s:app",
 				"f:app/terragrunt.hcl:" + config,
