@@ -413,6 +413,90 @@ func TestListChangedTerragruntStacksWithMissingSource(t *testing.T) {
 	}
 }
 
+// A Terragrunt module whose source Terramate cannot determine, as one built
+// from the command that Terragrunt runs, does not stop change detection. Any
+// change can change what the module runs, so it is marked as changed, with
+// a warning. The other modules are not affected, and the dependents of the
+// module are the ones of any changed stack.
+func TestListChangedTerragruntStacksWithUnknownSource(t *testing.T) {
+	t.Parallel()
+
+	changedWithWarning := func(stacks ...string) RunExpected {
+		return RunExpected{
+			Stdout: nljoin(stacks...),
+			StderrRegexes: []string{
+				`Warning: Terramate change detection cannot determine the source of a Terragrunt module\. Marking the module as changed`,
+				regexp.QuoteMeta("The source of the Terragrunt module /a is not known at /a/terragrunt.hcl:2,12: " +
+					"cannot determine terraform.source: the command that Terragrunt runs is only known when Terragrunt runs"),
+			},
+		}
+	}
+
+	type testcase struct {
+		name   string
+		change string
+		args   []string
+		want   RunExpected
+	}
+	for _, tc := range []testcase{
+		{
+			name:   "unrelated change",
+			change: "other.txt",
+			want:   changedWithWarning("a"),
+		},
+		{
+			name:   "change of the module of another stack",
+			change: "modules/vpc/main.tf",
+			want:   changedWithWarning("a", "b"),
+		},
+		{
+			name:   "dependents",
+			change: "other.txt",
+			args:   []string{"--include-all-dependents"},
+			want:   changedWithWarning("a", "c"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := sandbox.New(t)
+			s.BuildTree([]string{
+				`f:a/terragrunt.hcl:terraform {
+  source = "../modules//${get_terraform_command()}"
+}
+`,
+				`f:b/terragrunt.hcl:` + Block("terraform",
+					Str("source", "../modules/vpc"),
+				).String(),
+				`f:c/terragrunt.hcl:` + Doc(
+					Block("terraform",
+						Str("source", "github.com/some/repo"),
+					),
+					Block("dependency",
+						Labels("a"),
+						Str("config_path", "../a"),
+					),
+				).String(),
+				`f:modules/plan/main.tf:# plan`,
+				`f:modules/vpc/main.tf:# vpc`,
+			})
+
+			cli := NewCLI(t, s.RootDir(), envWithoutAWSCredentials(t)...)
+			AssertRunResult(t, cli.Run("create", "--all-terragrunt"), RunExpected{
+				Stdout: nljoin("Created stack /a", "Created stack /b", "Created stack /c"),
+			})
+
+			s.Git().CommitAll("create the stacks")
+			s.Git().Push("main")
+			s.Git().CheckoutNew("change")
+			test.WriteFile(t, s.RootDir(), tc.change, "changed")
+			s.Git().CommitAll("change a file")
+
+			AssertRunResult(t, cli.Run(append([]string{"list", "--changed"}, tc.args...)...), tc.want)
+		})
+	}
+}
+
 // A cycle between Terragrunt modules is an error where Terramate orders them,
 // which is when it creates the stacks. The commands that only read the
 // modules work.

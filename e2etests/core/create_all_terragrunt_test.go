@@ -588,6 +588,30 @@ func TestCreateAllTerragrunt(t *testing.T) {
 			},
 			wantOrder: []string{"."},
 		},
+		{
+			// Terragrunt runs such a unit, with the module of its command.
+			name: "Terragrunt module whose source is not known",
+			layout: []string{
+				`f:a/terragrunt.hcl:terraform {
+  source = "../modules//${get_terraform_command()}"
+}
+
+dependency "b" {
+  config_path = "../b"
+}
+`,
+				hclfile("b/terragrunt.hcl", Block("terraform",
+					Str("source", "github.com/some/repo"),
+				)),
+			},
+			want: RunExpected{
+				Stdout: nljoin(
+					"Created stack /a",
+					"Created stack /b",
+				),
+			},
+			wantOrder: []string{"b", "a"},
+		},
 	} {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
