@@ -109,6 +109,7 @@ func combineFacts(cfgfile string, split versionSplit, facts *Facts, err error, o
 		RunsCommands:                facts.RunsCommands || older.RunsCommands,
 		Warnings:                    facts.Warnings,
 		OtherDependencies:           slices.Clone(facts.OtherDependencies),
+		OtherUnresolvedDependencies: slices.Clone(facts.OtherUnresolvedDependencies),
 	}
 	addUndetermined := func(u Undetermined) {
 		if !slices.Contains(combined.Undetermined, u) {
@@ -124,17 +125,22 @@ func combineFacts(cfgfile string, split versionSplit, facts *Facts, err error, o
 
 	// The dependencies that only the older versions have are change
 	// triggers. One that they cannot determine leaves the triggers
-	// incomplete, so any change changes the module. Their dependencies
-	// paths only order the module.
+	// incomplete, so any change changes the module, and it is kept, so
+	// that what follows the dependencies knows that they are incomplete.
+	// Their dependencies paths only order the module, and a dependency
+	// of only some versions orders it not.
 	for _, dir := range slices.Concat(older.Dependencies, older.OtherDependencies) {
 		if !slices.Contains(facts.Dependencies, dir) && !slices.Contains(combined.OtherDependencies, dir) {
 			combined.OtherDependencies = append(combined.OtherDependencies, dir)
 		}
 	}
 	sort.Strings(combined.OtherDependencies)
-	for _, u := range older.UnresolvedDependencies {
+	for _, u := range slices.Concat(older.UnresolvedDependencies, older.OtherUnresolvedDependencies) {
 		if !slices.Contains(facts.UnresolvedDependencies, u) {
 			addUndetermined(u)
+			if !slices.Contains(combined.OtherUnresolvedDependencies, u) {
+				combined.OtherUnresolvedDependencies = append(combined.OtherUnresolvedDependencies, u)
+			}
 		}
 	}
 	// The included files of either are taken, in their order. Only the

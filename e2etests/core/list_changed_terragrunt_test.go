@@ -794,6 +794,10 @@ terraform {
 
 		// warning is a warning that the command prints.
 		warning string
+
+		// pathHelper tells if HELPER is the name of a copy of the helper
+		// that only BINDIR, the PATH of run.env, has.
+		pathHelper bool
 	}{
 		{
 			name:   "file that run.env selects",
@@ -965,6 +969,25 @@ terraform {
 			change: "data/dev.txt",
 		},
 		{
+			name:   "file that a command in the PATH of run.env selects",
+			config: commandConfig,
+			runEnv: `PATH = "BINDIR"
+        TM_TEST_TG_DATA = "prod"`,
+			change:     "data/prod.txt",
+			want:       []string{"app"},
+			pathHelper: true,
+		},
+		{
+			// Terramate does not find the command in its own PATH, and
+			// does not mark the stack as changed: Terragrunt finds it.
+			name:   "file that a command in the PATH of run.env does not select",
+			config: commandConfig,
+			runEnv: `PATH = "BINDIR"
+        TM_TEST_TG_DATA = "prod"`,
+			change:     "data/dev.txt",
+			pathHelper: true,
+		},
+		{
 			name:    "file that feature flags of the command select in an include that run.env selects",
 			config:  includeConfig("none", source),
 			runEnv:  `TM_TEST_TG_INCLUDE = "features"`,
@@ -988,14 +1011,26 @@ terraform {
 			if config == "" {
 				config = tgConfig
 			}
-			config = strings.NewReplacer(
-				"HELPER", filepath.ToSlash(HelperPath),
+			helper := filepath.ToSlash(HelperPath)
+			bindir := t.TempDir()
+			if tc.pathHelper {
+				const name = "tm-test-tg-path-helper"
+				helper = name
+				exe, err := os.ReadFile(HelperPath)
+				assert.NoError(t, err)
+				assert.NoError(t, os.WriteFile(filepath.Join(bindir, name+filepath.Ext(HelperPath)), exe, 0o700))
+			}
+			replacer := strings.NewReplacer(
+				"HELPER", helper,
 				"ROOTDIR", filepath.ToSlash(s.RootDir()),
-			).Replace(config)
+				"BINDIR", filepath.ToSlash(bindir),
+			)
+			config = replacer.Replace(config)
 			env := tc.runEnv
 			if env == "" {
 				env = runEnv
 			}
+			env = replacer.Replace(env)
 			layout := append([]string{
 				"s:app",
 				"f:app/terragrunt.hcl:" + config,

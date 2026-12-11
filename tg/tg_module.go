@@ -36,6 +36,14 @@ type (
 		// These represent actual data dependencies and should widen scope for dependency flags.
 		DependencyBlocks project.Paths `json:"dependency_blocks,omitempty"`
 
+		// OtherDependencyBlocks are paths from the Terragrunt dependency
+		// blocks that only some Terragrunt versions have, for example
+		// because only Terragrunt 1.1.0 and later merge the autoinclude
+		// file. They do not order the module, so that the dependencies of
+		// different versions form no cycle, but the dependency filters
+		// select them as dependencies of the module.
+		OtherDependencyBlocks project.Paths `json:"other_dependency_blocks,omitempty"`
+
 		// UndeterminedReads are the places where the module reads a file
 		// whose path cannot be determined.
 		UndeterminedReads []UndeterminedRead `json:"undetermined_reads,omitempty"`
@@ -52,8 +60,11 @@ type (
 
 		// UnresolvedDependencies are the places where a dependency of the
 		// module cannot be determined, so After, and DependencyBlocks if
-		// one is a dependency block, are incomplete. Change detection does
-		// not need them; ordering the modules does.
+		// one is a dependency block, are incomplete. A dependency block
+		// that only some Terragrunt versions have leaves
+		// OtherDependencyBlocks incomplete instead. Change detection does
+		// not need them; ordering the modules and the dependency filters
+		// do.
 		UnresolvedDependencies []UnresolvedDependency `json:"unresolved_dependencies,omitempty"`
 
 		// Env are the environment variables that the configuration of the

@@ -22,12 +22,21 @@ type DependencyGraph struct {
 	// unresolved maps the path of a stack whose Terragrunt dependency blocks
 	// are not all known to the reason.
 	unresolved map[string]string
+
+	// otherDependencies maps a stack path to the dependencies that only
+	// some Terragrunt versions have. They are in dependencies and
+	// dependents too.
+	otherDependencies map[string]map[string]struct{}
 }
 
 // NewDependencyGraph creates a new dependency graph from the given stacks.
 // It extracts ONLY data dependencies from:
 // - input.from_stack_id (Terramate native output sharing)
 // - Terragrunt dependency blocks (read directly from mod.DependencyBlocks)
+// - Terragrunt dependency blocks that only some Terragrunt versions have
+// (mod.OtherDependencyBlocks), so that the filters select and exclude what any
+// version needs. withoutOtherDependencies leaves them out, for the check for
+// cycles.
 //
 // NOTE: stack.After and stack.Before are NOT included because they contain ordering-only
 // dependencies (e.g., Terragrunt dependencies.paths) which should NOT widen scope.
@@ -37,9 +46,10 @@ func (e *Engine) NewDependencyGraph(stacks config.List[*config.SortableStack], t
 		Logger()
 
 	graph := &DependencyGraph{
-		dependencies: make(map[string][]string),
-		dependents:   make(map[string][]string),
-		unresolved:   make(map[string]string),
+		dependencies:      make(map[string][]string),
+		dependents:        make(map[string][]string),
+		unresolved:        make(map[string]string),
+		otherDependencies: make(map[string]map[string]struct{}),
 	}
 
 	rootcfg := e.Config()
@@ -149,6 +159,11 @@ func (e *Engine) NewDependencyGraph(stacks config.List[*config.SortableStack], t
 
 				graph.addDependency(modStackPath, depStackPath)
 			}
+			for _, depPath := range mod.OtherDependencyBlocks {
+				if stackPaths[depPath.String()] {
+					graph.addOtherDependency(modStackPath, depPath.String())
+				}
+			}
 		}
 	}
 
@@ -162,6 +177,8 @@ func (e *Engine) NewDependencyGraph(stacks config.List[*config.SortableStack], t
 
 // addDependency adds a dependency edge and its inverse dependent edge
 func (g *DependencyGraph) addDependency(stack, dependency string) {
+	// A dependency of all versions is no dependency of only some.
+	delete(g.otherDependencies[stack], dependency)
 	// Check if already exists to avoid duplicates
 	for _, existing := range g.dependencies[stack] {
 		if existing == dependency {
@@ -171,6 +188,43 @@ func (g *DependencyGraph) addDependency(stack, dependency string) {
 
 	g.dependencies[stack] = append(g.dependencies[stack], dependency)
 	g.dependents[dependency] = append(g.dependents[dependency], stack)
+}
+
+// addOtherDependency adds a dependency edge that only some Terragrunt
+// versions have, unless the dependency is one of all versions.
+func (g *DependencyGraph) addOtherDependency(stack, dependency string) {
+	if slices.Contains(g.dependencies[stack], dependency) {
+		return
+	}
+	g.addDependency(stack, dependency)
+	if g.otherDependencies[stack] == nil {
+		g.otherDependencies[stack] = map[string]struct{}{}
+	}
+	g.otherDependencies[stack][dependency] = struct{}{}
+}
+
+// withoutOtherDependencies returns the graph without the dependencies that
+// only some Terragrunt versions have. A filter that excludes stacks follows
+// it, so that it excludes no stack that one version needs, and a cycle in it
+// is a cycle of one version.
+func (g *DependencyGraph) withoutOtherDependencies() *DependencyGraph {
+	certain := &DependencyGraph{
+		dependencies: make(map[string][]string, len(g.dependencies)),
+		dependents:   make(map[string][]string, len(g.dependents)),
+		unresolved:   g.unresolved,
+	}
+	for stack := range g.dependencies {
+		certain.dependencies[stack] = []string{}
+		certain.dependents[stack] = []string{}
+	}
+	for stack, deps := range g.dependencies {
+		for _, dep := range deps {
+			if _, other := g.otherDependencies[stack][dep]; !other {
+				certain.addDependency(stack, dep)
+			}
+		}
+	}
+	return certain
 }
 
 // countEdges returns the total number of dependency edges
