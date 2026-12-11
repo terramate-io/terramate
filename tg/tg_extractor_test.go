@@ -3806,7 +3806,7 @@ terraform {
 				`f:app/terragrunt.hcl:` + tc.config,
 			})
 			for _, trackDependencies := range []bool{false, true} {
-				mod, _, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"),
+				mod, _, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"),
 					"terragrunt.hcl", trackDependencies)
 				if tc.wantSource != "" {
 					assert.NoError(t, err, "trackDependencies %t", trackDependencies)
