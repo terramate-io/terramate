@@ -26,6 +26,11 @@ import (
 // command that a configuration runs with run_cmd.
 const spyCommand = "tg-test-spy"
 
+// countSpyCommand is the first argument that makes the test binary act as a
+// command that appends a line to the file named by its second argument and
+// prints its last argument, so that the lines count its runs.
+const countSpyCommand = "tg-test-count-spy"
+
 // envSpyCommand is the first argument that makes the test binary act as a
 // command that prints the environment variable named by its second argument.
 const envSpyCommand = "tg-test-env-spy"
@@ -37,6 +42,21 @@ func TestMain(m *testing.M) {
 	if len(os.Args) == 4 && os.Args[1] == spyCommand {
 		// The spy leaves a marker file and prints its last argument.
 		if err := os.WriteFile(os.Args[2], nil, 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(os.Args[3])
+		os.Exit(0)
+	}
+	if len(os.Args) == 4 && os.Args[1] == countSpyCommand {
+		f, err := os.OpenFile(os.Args[2], os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err == nil {
+			_, err = fmt.Fprintln(f, "ran")
+			if closeErr := f.Close(); err == nil {
+				err = closeErr
+			}
+		}
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -6153,4 +6173,235 @@ dependency "x" {
 			return read.Reason == dep.Reason
 		}), "any change changes the module: %v", mod.UndeterminedReads)
 	}
+}
+
+// read_terragrunt_config fails on a configuration whose includes or
+// autoinclude fail to load, or that has a feature flag without default, and
+// try catches it. Terragrunt reads the files that it loads before it fails,
+// and a change to them can make the read succeed, which changes the value
+// of the try. So the module depends on them.
+func TestExtractorTracksTheFilesOfAConfigurationReadThatFails(t *testing.T) {
+	t.Parallel()
+
+	const (
+		reader = `f:app/terragrunt.hcl:locals {
+  name = try(read_terragrunt_config("../shared/cfg.hcl").locals.name, "fallback")
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+`
+		base = `f:shared/base.hcl:locals {
+  base = "b"
+}
+`
+		cfgLocals = `
+locals {
+  name = "new"
+}
+`
+		includeBase = `include "base" {
+  path = "base.hcl"
+}
+`
+		includeOther = `
+include "other" {
+  path = "other.hcl"
+}
+`
+	)
+
+	type testcase struct {
+		name          string
+		layout        []string
+		wantDependsOn []string
+	}
+
+	for _, tc := range []testcase{
+		{
+			name: "included file with a feature flag without default",
+			layout: []string{
+				`f:shared/cfg.hcl:` + includeBase + cfgLocals,
+				`f:shared/base.hcl:feature "x" {}
+`,
+			},
+			wantDependsOn: []string{"/shared/cfg.hcl", "/shared/base.hcl"},
+		},
+		{
+			name: "included file that is not valid",
+			layout: []string{
+				`f:shared/cfg.hcl:` + includeBase + includeOther + cfgLocals,
+				base,
+				`f:shared/other.hcl:locals {
+`,
+			},
+			wantDependsOn: []string{"/shared/cfg.hcl", "/shared/base.hcl", "/shared/other.hcl"},
+		},
+		{
+			name: "included file that does not exist",
+			layout: []string{
+				`f:shared/cfg.hcl:` + includeBase + includeOther + cfgLocals,
+				base,
+			},
+			wantDependsOn: []string{"/shared/cfg.hcl", "/shared/base.hcl", "/shared/other.hcl"},
+		},
+		{
+			name: "included file that includes a file",
+			layout: []string{
+				`f:shared/cfg.hcl:` + includeBase + includeOther + cfgLocals,
+				base,
+				`f:shared/other.hcl:` + includeBase,
+			},
+			wantDependsOn: []string{"/shared/cfg.hcl", "/shared/base.hcl", "/shared/other.hcl"},
+		},
+		{
+			name: "autoinclude file that is not valid",
+			layout: []string{
+				`f:shared/cfg.hcl:` + cfgLocals,
+				`f:shared/terragrunt.autoinclude.hcl:locals {
+`,
+			},
+			wantDependsOn: []string{"/shared/cfg.hcl", "/shared/terragrunt.autoinclude.hcl"},
+		},
+		{
+			name: "autoinclude file whose included file does not exist",
+			layout: []string{
+				`f:shared/cfg.hcl:` + cfgLocals,
+				`f:shared/terragrunt.autoinclude.hcl:` + includeBase + includeOther,
+				base,
+			},
+			wantDependsOn: []string{
+				"/shared/cfg.hcl", "/shared/terragrunt.autoinclude.hcl",
+				"/shared/base.hcl", "/shared/other.hcl",
+			},
+		},
+		{
+			name: "autoinclude file of an included file that is not valid",
+			layout: []string{
+				`f:shared/cfg.hcl:include "base" {
+  path = "../inc/base.hcl"
+}
+` + cfgLocals,
+				`f:inc/base.hcl:locals {
+  base = "b"
+}
+`,
+				`f:inc/terragrunt.autoinclude.hcl:locals {
+`,
+			},
+			wantDependsOn: []string{"/shared/cfg.hcl", "/inc/base.hcl", "/inc/terragrunt.autoinclude.hcl"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree(append([]string{reader}, tc.layout...))
+			mod, isModule, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
+			assert.NoError(t, err)
+			assert.IsTrue(t, isModule)
+			for _, file := range tc.wantDependsOn {
+				assert.IsTrue(t, slices.Contains(mod.DependsOn, project.NewPath(file)),
+					"the module does not depend on %s, only on %v", file, mod.DependsOn)
+			}
+		})
+	}
+}
+
+// Terragrunt 1.2.4 reads a configuration again after a command creates or
+// replaces it. Older versions evaluate the configuration more than once,
+// and their first read already finds what the command wrote.
+func TestExtractorReadsAConfigurationThatACommandWrites(t *testing.T) {
+	t.Parallel()
+
+	exe, err := os.Executable()
+	assert.NoError(t, err)
+
+	type testcase struct {
+		name       string
+		existing   bool
+		read       string
+		wantSource string
+	}
+
+	for _, tc := range []testcase{
+		{
+			name:       "configuration that a command creates",
+			read:       `can(read_terragrunt_config("cfg.hcl"))`,
+			wantSource: "https://some.etc/prj-false-true",
+		},
+		{
+			name:       "configuration that a command replaces",
+			existing:   true,
+			read:       `try(read_terragrunt_config("cfg.hcl").locals.name, "none")`,
+			wantSource: "https://some.etc/prj-old-none",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			// The spy writes an empty configuration. It runs after the
+			// first read, whose value it prints, and before the second.
+			cfg := filepath.Join(s.RootDir(), "app", "cfg.hcl")
+			layout := []string{
+				`f:app/terragrunt.hcl:locals {
+  before = ` + tc.read + `
+  create = run_cmd(` + fmt.Sprintf("%q, %q, %q", filepath.ToSlash(exe), spyCommand, filepath.ToSlash(cfg)) + `, "prj-${local.before}")
+  after  = "${local.create}-${` + tc.read + `}"
+}
+
+terraform {
+  source = "https://some.etc/${local.after}"
+}
+`,
+			}
+			if tc.existing {
+				layout = append(layout, `f:app/cfg.hcl:locals {
+  name = "old"
+}
+`)
+			}
+			s.BuildTree(layout)
+			mod, isModule, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
+			assert.NoError(t, err)
+			assert.IsTrue(t, isModule)
+			assert.EqualStrings(t, tc.wantSource, mod.Source)
+			assert.IsTrue(t, slices.Contains(mod.DependsOn, project.NewPath("/app/cfg.hcl")),
+				"the module does not depend on /app/cfg.hcl, only on %v", mod.DependsOn)
+		})
+	}
+}
+
+// The sweep runs a command without cache that the path of a read needs, as
+// Terragrunt runs it, and evaluates the for expression of the read again to
+// tell if it skipped the read. That evaluation must not run the command
+// again: Terragrunt runs it for each evaluation of the configuration, and
+// the extractor evaluates the expression once.
+func TestExtractorRunsACommandWithoutCacheOnceForASweptLoop(t *testing.T) {
+	t.Parallel()
+
+	exe, err := os.Executable()
+	assert.NoError(t, err)
+	s := sandbox.NoGit(t, true)
+	counter := filepath.Join(s.RootDir(), "counter")
+	s.BuildTree([]string{
+		`f:app/terragrunt.hcl:` + prjSource + `
+locals {
+  files = [for f in split(",", run_cmd("--terragrunt-no-cache", ` +
+			fmt.Sprintf("%q, %q, %q", filepath.ToSlash(exe), countSpyCommand, filepath.ToSlash(counter)) +
+			`, "a.txt,b.txt")) : file(f) if get_working_dir() != ""]
+}
+`,
+		`f:app/a.txt:a`,
+		`f:app/b.txt:b`,
+	})
+	mod, isModule, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
+	assert.NoError(t, err)
+	assert.IsTrue(t, isModule)
+	// The condition is not known, so the read is not determined.
+	assert.EqualInts(t, 1, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
+
+	runs, err := os.ReadFile(counter)
+	assert.NoError(t, err)
+	assert.EqualInts(t, 1, strings.Count(string(runs), "ran"), "the runs of the command")
 }

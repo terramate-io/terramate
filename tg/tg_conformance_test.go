@@ -1718,6 +1718,141 @@ terraform {
 			},
 		},
 		{
+			// try catches the failure of read_terragrunt_config on a
+			// configuration that fails to load. Terragrunt reads the files
+			// that it loads before it fails, and a change to them can make
+			// the configuration load.
+			name: "configuration read in try that fails to load its includes",
+			layout: []string{
+				`f:shared/base.hcl:locals {
+  base = "b"
+}
+`,
+				`f:shared/feature.hcl:feature "x" {}
+`,
+				`f:shared/broken.hcl:locals {
+`,
+				`f:shared/nested.hcl:include "base" {
+  path = "base.hcl"
+}
+`,
+				`f:shared/feature/cfg.hcl:include "feature" {
+  path = "../feature.hcl"
+}
+
+locals {
+  name = "new"
+}
+`,
+				`f:feature/terragrunt.hcl:locals {
+  name = try(read_terragrunt_config("../shared/feature/cfg.hcl").locals.name, "fallback")
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+`,
+				`f:shared/broken/cfg.hcl:include "base" {
+  path = "../base.hcl"
+}
+
+include "broken" {
+  path = "../broken.hcl"
+}
+
+locals {
+  name = "new"
+}
+`,
+				`f:broken/terragrunt.hcl:locals {
+  name = try(read_terragrunt_config("../shared/broken/cfg.hcl").locals.name, "fallback")
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+`,
+				`f:shared/missing/cfg.hcl:include "base" {
+  path = "../base.hcl"
+}
+
+include "missing" {
+  path = "../missing.hcl"
+}
+
+locals {
+  name = "new"
+}
+`,
+				`f:missing/terragrunt.hcl:locals {
+  name = try(read_terragrunt_config("../shared/missing/cfg.hcl").locals.name, "fallback")
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+`,
+				`f:shared/nested/cfg.hcl:include "base" {
+  path = "../base.hcl"
+}
+
+include "nested" {
+  path = "../nested.hcl"
+}
+
+locals {
+  name = "new"
+}
+`,
+				`f:nested/terragrunt.hcl:locals {
+  name = try(read_terragrunt_config("../shared/nested/cfg.hcl").locals.name, "fallback")
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+`,
+			},
+			reads: []string{
+				"/shared/feature/cfg.hcl", "/shared/broken/cfg.hcl",
+				"/shared/missing/cfg.hcl", "/shared/nested/cfg.hcl",
+			},
+		},
+		{
+			// Since 1.1.0, read_terragrunt_config also fails on an
+			// autoinclude file that fails to load. Older versions ignore
+			// the file, and read the configuration.
+			name:  "configuration read in try that fails to load its autoinclude file",
+			since: "1.2.4",
+			layout: []string{
+				`f:shared/base.hcl:locals {
+  base = "b"
+}
+`,
+				`f:shared/missing/cfg.hcl:locals {
+  name = "new"
+}
+`,
+				`f:shared/missing/terragrunt.autoinclude.hcl:include "base" {
+  path = "../base.hcl"
+}
+
+include "missing" {
+  path = "../missing.hcl"
+}
+`,
+				`f:missing/terragrunt.hcl:locals {
+  name = try(read_terragrunt_config("../shared/missing/cfg.hcl").locals.name, "fallback")
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+`,
+			},
+			reads: []string{"/shared/missing/cfg.hcl", "/shared/missing.hcl"},
+		},
+		{
 			// Before 1.2.4, Terragrunt also fails on the feature flags of an
 			// included file that is not merged.
 			name: "included file that is not merged with a feature flag without a default",

@@ -457,6 +457,16 @@ type run struct {
 	// command that the sweep did not run.
 	skippedCommands int
 
+	// rootCmdResults are the results of the commands without cache that
+	// the sweep ran to evaluate an expression, by their cache key.
+	rootCmdResults map[string]cmdResult
+
+	// replayCommands is set while the sweep evaluates the loops of an
+	// expression again, to tell if they skipped reads. A command without
+	// cache then gives the result of rootCmdResults, and does not run
+	// again: Terragrunt ran it once for the expression.
+	replayCommands bool
+
 	// cmdResults are the results of the commands that run_cmd ran for the
 	// facts with cache, by their cache key.
 	cmdResults map[string]cmdResult
@@ -668,6 +678,11 @@ type scope struct {
 
 	// loadingIncludes is set while the include blocks are evaluated.
 	loadingIncludes bool
+
+	// notLoaded are the files that the scope includes or autoincludes and
+	// that failed to load, which only a configuration that fails to load
+	// has.
+	notLoaded []string
 
 	// autoinclude evaluates the autoinclude file that is merged into the
 	// file, if there is one.
@@ -1090,6 +1105,9 @@ func (s *scope) sweepScoped(root hclsyntax.Expression) {
 // calls to reading functions are determined, and why not.
 func (s *scope) evalRoot(root hclsyntax.Expression) (bool, []string) {
 	before := s.run.unknownReads
+	outer := s.run.rootCmdResults
+	s.run.rootCmdResults = map[string]cmdResult{}
+	defer func() { s.run.rootCmdResults = outer }()
 	val, reasons, diags := s.eval(root)
 	switch {
 	case s.run.unknownReads > before:
@@ -1111,9 +1129,9 @@ func (s *scope) skippedCalls(root hclsyntax.Expression, val cty.Value) bool {
 		return false
 	}
 	vars, _, _ := s.exprVars(root)
-	outer := s.run.reasons
-	s.run.reasons = nil
-	defer func() { s.run.reasons = outer }()
+	outer, replay := s.run.reasons, s.run.replayCommands
+	s.run.reasons, s.run.replayCommands = nil, true
+	defer func() { s.run.reasons, s.run.replayCommands = outer, replay }()
 	return skipsLoopReads(root, s.evalContext(vars))
 }
 
