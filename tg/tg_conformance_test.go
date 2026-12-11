@@ -1262,7 +1262,193 @@ terraform {
 			},
 			reads: []string{"/app/cfg.txt", "/inc/data.txt", "/shared/x.txt"},
 		},
+		{
+			// Terragrunt parses an exposed include as a whole, so it fails
+			// on a part that fails, also in try. The extractor must not
+			// take such a source as one that is not known.
+			name: "source that fails in an exposed include",
+			layout: []string{
+				`f:inc/local.hcl:locals { name = file("missing.txt") }`,
+				`f:inc/inputs.hcl:inputs = { name = file("missing.txt") }`,
+				`f:inc/chained.hcl:locals {
+  a = file("missing.txt")
+  b = "x-${local.a}"
+}
+`,
+				`f:local/terragrunt.hcl:` + exposeInclude("local") + `
+terraform {
+  source = "https://some.etc/${include.root.locals.name}"
+}
+`,
+				`f:whole/terragrunt.hcl:` + exposeInclude("local") + `
+terraform {
+  source = "https://some.etc/${jsonencode(include.root)}"
+}
+`,
+				`f:inputs/terragrunt.hcl:` + exposeInclude("inputs") + `
+terraform {
+  source = "https://some.etc/${include.root.inputs.name}"
+}
+`,
+				`f:chained/terragrunt.hcl:` + exposeInclude("chained") + `
+terraform {
+  source = "https://some.etc/${include.root.locals.b}"
+}
+`,
+				`f:own-local/terragrunt.hcl:` + exposeInclude("local") + `
+locals {
+  name = include.root.locals.name
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+`,
+				`f:try/terragrunt.hcl:` + exposeInclude("local") + `
+terraform {
+  source = "https://some.etc/${try(include.root.locals.name, "fallback")}"
+}
+`,
+			},
+			fails: true,
+		},
+		{
+			// read_terragrunt_config evaluates the configuration as a
+			// whole, and fails on any part that fails.
+			name: "source that fails in a configuration read",
+			layout: []string{
+				`f:cfg/fails.hcl:locals { name = file("missing.txt") }`,
+				`f:cfg/other-fails.hcl:locals {
+  name = "ok"
+  bad  = file("missing.txt")
+}
+`,
+				`f:part/terragrunt.hcl:locals {
+  cfg = read_terragrunt_config("../cfg/fails.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.cfg.locals.name}"
+}
+`,
+				`f:other-part/terragrunt.hcl:locals {
+  cfg = read_terragrunt_config("../cfg/other-fails.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.cfg.locals.name}"
+}
+`,
+			},
+			fails: true,
+		},
+		{
+			// try catches a configuration that read_terragrunt_config
+			// fails to read, also if the part that is read does not fail.
+			name: "try of a configuration read that fails",
+			layout: []string{
+				`f:cfg/fails.hcl:locals { name = file("missing.txt") }`,
+				`f:cfg/other-fails.hcl:locals {
+  name = "ok"
+  bad  = file("missing.txt")
+}
+`,
+				`f:whole/terragrunt.hcl:locals {
+  cfg = try(read_terragrunt_config("../cfg/fails.hcl"), { locals = { name = "fallback" } })
+}
+
+terraform {
+  source = "https://some.etc/${local.cfg.locals.name}"
+}
+`,
+				`f:part/terragrunt.hcl:locals {
+  name = try(read_terragrunt_config("../cfg/other-fails.hcl").locals.name, "fallback")
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+`,
+			},
+		},
+		{
+			name: "source that fails in the default of a feature flag",
+			layout: []string{
+				`f:root.hcl:feature "name" {
+  default = file("missing.txt")
+}
+`,
+				`f:include/terragrunt.hcl:include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${feature.name.value}"
+}
+`,
+				`f:own/terragrunt.hcl:feature "name" {
+  default = file("missing.txt")
+}
+
+terraform {
+  source = "https://some.etc/${feature.name.value}"
+}
+`,
+				`f:refers/terragrunt.hcl:feature "region" {
+  default = "eu"
+}
+
+feature "module" {
+  default = "prj-${feature.region.value}"
+}
+
+terraform {
+  source = "https://some.etc/${feature.module.value}"
+}
+`,
+			},
+			fails: true,
+		},
+		{
+			// Terragrunt before 1.1.0 ignores the autoinclude files, so the
+			// extractor loads the units, as these versions do.
+			name:    "source that fails in an autoinclude file",
+			failsIn: []string{"1.2.4"},
+			layout: []string{
+				`f:inc/root.hcl:inputs = { name = "ok" }`,
+				`f:inc/terragrunt.autoinclude.hcl:inputs = { name = file("missing.txt") }`,
+				`f:cfg/cfg.hcl:inputs = { name = "ok" }`,
+				`f:cfg/terragrunt.autoinclude.hcl:inputs = { name = file("missing.txt") }`,
+				`f:include/terragrunt.hcl:include "root" {
+  path   = "../inc/root.hcl"
+  expose = true
+}
+
+terraform {
+  source = "https://some.etc/${include.root.inputs.name}"
+}
+`,
+				`f:read/terragrunt.hcl:locals {
+  cfg = read_terragrunt_config("../cfg/cfg.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.cfg.inputs.name}"
+}
+`,
+			},
+		},
 	}
+}
+
+// exposeInclude returns an include block that exposes the file inc/<name>.hcl
+// as include.root.
+func exposeInclude(name string) string {
+	return `include "root" {
+  path   = "../inc/` + name + `.hcl"
+  expose = true
+}
+`
 }
 
 // tryUnit is a unit that reads configurations in try, with fallbacks.
