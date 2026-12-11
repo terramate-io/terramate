@@ -105,8 +105,17 @@ func (read *readConfig) value() (cty.Value, []string, error) {
 		read.err = err
 		return cty.DynamicVal, nil, err
 	}
-	read.val, read.reasons = read.scope.readValue()
+	val, reasons, failed := read.scope.readValue()
 	read.evaluating = false
+	if failed {
+		// Terragrunt evaluates the configuration as a whole, and
+		// read_terragrunt_config fails if a part of it fails, so that try
+		// catches it.
+		read.err = errors.E("evaluating the Terragrunt configuration %s: %s",
+			read.path, strings.Join(reasons, "; "))
+		return cty.DynamicVal, nil, read.err
+	}
+	read.val, read.reasons = val, reasons
 	read.evaluated = true
 	return read.val, read.reasons, nil
 }
@@ -124,32 +133,39 @@ var shallowMergeLevels = map[string]int{
 
 // readValue returns the configuration of the file merged with its includes
 // and autoincludes, which is what read_terragrunt_config returns. The locals
-// are the ones of the file.
-func (s *scope) readValue() (cty.Value, []string) {
-	val, reasons := s.configValue()
-	vals, mergedReasons := s.withIncludeValues(val.AsValueMap(), nil)
-	return cty.ObjectVal(vals), unique(append(reasons, mergedReasons...))
+// are the ones of the file. It tells if a part of it failed, as evalFailing
+// does.
+func (s *scope) readValue() (cty.Value, []string, bool) {
+	val, reasons, failed := s.configValue()
+	vals, mergedReasons, mergedFailed := s.withIncludeValues(val.AsValueMap(), nil)
+	return cty.ObjectVal(vals), unique(append(reasons, mergedReasons...)), failed || mergedFailed
 }
 
 // withIncludeValues merges vals, which are the values of the file of the
 // scope, into the values of its includes, and merges the values of its
 // autoinclude into them. If names is not nil, only the attributes and blocks
-// with these names are evaluated and merged. The locals are not merged.
-func (s *scope) withIncludeValues(vals map[string]cty.Value, names map[string]struct{}) (map[string]cty.Value, []string) {
-	var reasons []string
+// with these names are evaluated and merged. The locals are not merged. It
+// tells if a value that it merges failed, as evalFailing does.
+func (s *scope) withIncludeValues(vals map[string]cty.Value, names map[string]struct{}) (map[string]cty.Value, []string, bool) {
+	var (
+		reasons []string
+		failed  bool
+	)
 	for i := len(s.includes) - 1; i >= 0; i-- {
 		inc := s.includes[i]
 		if inc.strategy == strategyNoMerge {
 			continue
 		}
-		included, includedReasons := inc.scope.topValues(names)
+		included, includedReasons, includedFailed := inc.scope.topValues(names)
 		reasons = append(reasons, includedReasons...)
-		included, includedReasons = inc.scope.withAutoincludeValues(included, names)
+		failed = failed || includedFailed
+		included, includedReasons, includedFailed = inc.scope.withAutoincludeValues(included, names)
 		reasons = append(reasons, includedReasons...)
+		failed = failed || includedFailed
 		vals = mergeValues(included, vals, inc.strategy == strategyDeep)
 	}
-	vals, autoReasons := s.withAutoincludeValues(vals, names)
-	return vals, append(reasons, autoReasons...)
+	vals, autoReasons, autoFailed := s.withAutoincludeValues(vals, names)
+	return vals, append(reasons, autoReasons...), failed || autoFailed
 }
 
 // mergeValue merges the value override of a configuration into the value
@@ -203,32 +219,34 @@ func isNull(val cty.Value) bool {
 }
 
 // configValue returns the configuration of the file as a value. The parts
-// that cannot be evaluated are not known.
-func (s *scope) configValue() (cty.Value, []string) {
+// that cannot be evaluated are not known. It tells if a part failed, as
+// evalFailing does.
+func (s *scope) configValue() (cty.Value, []string, bool) {
 	if s.configVal != nil {
-		return *s.configVal, s.configReasons
+		return *s.configVal, s.configReasons, s.configFailed
 	}
 	if s.evaluatingConfig {
-		return cty.DynamicVal, []string{s.file.path + " refers to itself"}
+		return cty.DynamicVal, []string{s.file.path + " refers to itself"}, false
 	}
 	s.evaluatingConfig = true
 	defer func() { s.evaluatingConfig = false }()
 
-	vals, reasons := s.bodyValues(s.file.body, true)
+	vals, reasons, failed := s.bodyValues(s.file.body, true)
 
 	locals := map[string]cty.Value{}
 	for name := range s.file.locals {
 		l := s.local(name)
 		locals[name] = l.val
 		reasons = append(reasons, l.reasons...)
+		failed = failed || l.failed
 	}
 	if len(locals) > 0 {
 		vals["locals"] = cty.ObjectVal(locals)
 	}
 
 	val := cty.ObjectVal(vals)
-	s.configVal, s.configReasons = &val, unique(reasons)
-	return val, s.configReasons
+	s.configVal, s.configReasons, s.configFailed = &val, unique(reasons), failed
+	return val, s.configReasons, s.configFailed
 }
 
 // configParts are the parts of a configuration that expressions refer to.
@@ -268,18 +286,23 @@ func (parts *configParts) add(path []string) {
 }
 
 // partialConfigValue returns the configuration of the file as a value that
-// only holds the given parts. No other part is evaluated.
-func (s *scope) partialConfigValue(parts *configParts) (cty.Value, []string) {
+// only holds the given parts. No other part is evaluated. It tells if one of
+// the parts failed, as evalFailing does.
+func (s *scope) partialConfigValue(parts *configParts) (cty.Value, []string, bool) {
 	if parts.all {
 		return s.configValue()
 	}
 	vals := map[string]cty.Value{}
-	var reasons []string
+	var (
+		reasons []string
+		failed  bool
+	)
 	for name := range parts.names {
 		top := s.topValue(name)
 		if top.isSet {
 			vals[name] = top.val
 			reasons = append(reasons, top.reasons...)
+			failed = failed || top.failed
 		}
 	}
 
@@ -299,10 +322,11 @@ func (s *scope) partialConfigValue(parts *configParts) (cty.Value, []string) {
 			}
 			locals[name] = l.val
 			reasons = append(reasons, l.reasons...)
+			failed = failed || l.failed
 		}
 		vals["locals"] = cty.ObjectVal(locals)
 	}
-	return cty.ObjectVal(vals), unique(reasons)
+	return cty.ObjectVal(vals), unique(reasons), failed
 }
 
 // topValue returns the value of the attribute or of the blocks of the file
@@ -311,8 +335,8 @@ func (s *scope) topValue(name string) *topValue {
 	if top, ok := s.topVals[name]; ok {
 		return top
 	}
-	vals, reasons := s.namedBodyValues(s.file.body, true, name)
-	top := &topValue{reasons: reasons}
+	vals, reasons, failed := s.namedBodyValues(s.file.body, true, name)
+	top := &topValue{reasons: reasons, failed: failed}
 	top.val, top.isSet = vals[name]
 	if s.topVals == nil {
 		s.topVals = map[string]*topValue{}
@@ -323,42 +347,52 @@ func (s *scope) topValue(name string) *topValue {
 
 // topValues returns the values of the attributes and blocks of the file with
 // the given names, or of all of them if names is nil. The locals are not
-// among them. No other part is evaluated.
-func (s *scope) topValues(names map[string]struct{}) (map[string]cty.Value, []string) {
+// among them. No other part is evaluated. It tells if one of them failed,
+// as evalFailing does.
+func (s *scope) topValues(names map[string]struct{}) (map[string]cty.Value, []string, bool) {
 	if names == nil {
 		return s.bodyValues(s.file.body, true)
 	}
 	vals := map[string]cty.Value{}
-	var reasons []string
+	var (
+		reasons []string
+		failed  bool
+	)
 	for name := range names {
 		top := s.topValue(name)
 		if top.isSet {
 			vals[name] = top.val
 			reasons = append(reasons, top.reasons...)
+			failed = failed || top.failed
 		}
 	}
-	return vals, reasons
+	return vals, reasons, failed
 }
 
 // bodyValues returns the values of the attributes and blocks of body. Blocks
 // without labels are objects, blocks with labels are objects by their first
-// label. A dependency block has outputs and inputs, which are not known.
-func (s *scope) bodyValues(body *hclsyntax.Body, top bool) (map[string]cty.Value, []string) {
+// label. A dependency block has outputs and inputs, which are not known. It
+// tells if a value failed, as evalFailing does.
+func (s *scope) bodyValues(body *hclsyntax.Body, top bool) (map[string]cty.Value, []string, bool) {
 	return s.namedBodyValues(body, top, "")
 }
 
 // namedBodyValues does what bodyValues does. If only is not empty, it only
 // evaluates the attribute or the blocks with that name.
-func (s *scope) namedBodyValues(body *hclsyntax.Body, top bool, only string) (map[string]cty.Value, []string) {
+func (s *scope) namedBodyValues(body *hclsyntax.Body, top bool, only string) (map[string]cty.Value, []string, bool) {
 	vals := map[string]cty.Value{}
-	var reasons []string
+	var (
+		reasons []string
+		failed  bool
+	)
 	for _, attr := range sortedAttrs(body) {
 		if only != "" && attr.Name != only {
 			continue
 		}
-		val, valReasons, _ := s.eval(attr.Expr)
+		val, valReasons, _, valFailed := s.evalFailing(attr.Expr)
 		vals[attr.Name] = val
 		reasons = append(reasons, valReasons...)
+		failed = failed || valFailed
 	}
 
 	blocks := map[string]map[string]cty.Value{}
@@ -369,8 +403,9 @@ func (s *scope) namedBodyValues(body *hclsyntax.Body, top bool, only string) (ma
 		if only != "" && block.Type != only {
 			continue
 		}
-		blockVals, blockReasons := s.bodyValues(block.Body, false)
+		blockVals, blockReasons, blockFailed := s.bodyValues(block.Body, false)
 		reasons = append(reasons, blockReasons...)
+		failed = failed || blockFailed
 		if top && block.Type == "dependency" {
 			blockVals["outputs"] = cty.DynamicVal
 			blockVals["inputs"] = cty.DynamicVal
@@ -393,7 +428,7 @@ func (s *scope) namedBodyValues(body *hclsyntax.Body, top bool, only string) (ma
 	for blockType, byType := range blocks {
 		vals[blockType] = cty.ObjectVal(byType)
 	}
-	return vals, reasons
+	return vals, reasons, failed
 }
 
 // featureValue returns the value of the variable feature. A feature flag has
@@ -418,7 +453,9 @@ func (s *scope) featureValue() (cty.Value, []string) {
 		reasons  []string
 	)
 	addDefaults := func(sc *scope) {
-		flagNames, flagDefaults, flagReasons := sc.featureDefaults()
+		flagNames, flagDefaults, flagReasons, flagsFailed := sc.featureDefaults()
+		// Terragrunt fails on a default that fails.
+		s.featureFailed = s.featureFailed || flagsFailed
 		for _, name := range flagNames {
 			if _, ok := defaults[name]; !ok {
 				names = append(names, name)
@@ -471,11 +508,13 @@ func (s *scope) featureValue() (cty.Value, []string) {
 }
 
 // featureDefaults returns the default values of the feature flags of the
-// file, in the order of the file.
-func (s *scope) featureDefaults() ([]string, map[string]cty.Value, []string) {
+// file, in the order of the file. It tells if a default failed, as
+// evalFailing does.
+func (s *scope) featureDefaults() ([]string, map[string]cty.Value, []string, bool) {
 	if s.evaluatingFeature {
-		// Terragrunt evaluates the defaults without the variable feature.
-		return nil, nil, []string{"the default of a feature flag refers to the variable feature"}
+		// Terragrunt evaluates the defaults without the variable feature,
+		// and fails on a default that refers to it.
+		return nil, nil, []string{"the default of a feature flag refers to the variable feature"}, true
 	}
 	s.evaluatingFeature = true
 	defer func() { s.evaluatingFeature = false }()
@@ -483,6 +522,7 @@ func (s *scope) featureDefaults() ([]string, map[string]cty.Value, []string) {
 	var (
 		names   []string
 		reasons []string
+		failed  bool
 	)
 	defaults := map[string]cty.Value{}
 	for _, block := range s.file.features {
@@ -492,9 +532,13 @@ func (s *scope) featureDefaults() ([]string, map[string]cty.Value, []string) {
 		name := block.Labels[0]
 		val := cty.DynamicVal
 		if def := attr(block, "default"); def != nil {
-			var defReasons []string
-			val, defReasons, _ = s.eval(def.Expr)
+			var (
+				defReasons []string
+				defFailed  bool
+			)
+			val, defReasons, _, defFailed = s.evalFailing(def.Expr)
 			reasons = append(reasons, defReasons...)
+			failed = failed || defFailed
 		} else {
 			reasons = append(reasons, "the feature flag "+name+" has no default")
 		}
@@ -503,7 +547,7 @@ func (s *scope) featureDefaults() ([]string, map[string]cty.Value, []string) {
 		}
 		defaults[name] = val
 	}
-	return names, defaults, reasons
+	return names, defaults, reasons, failed
 }
 
 // flagValue returns the value of a feature flag that the environment sets.

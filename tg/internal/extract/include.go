@@ -147,13 +147,14 @@ func (s *scope) includesByName() map[string]*include {
 
 // includeValue returns the value of the variable include, which gives access
 // to the exposed includes. It holds the parts that the references refs to
-// the variable name, so that nothing else of the includes is evaluated.
-func (s *scope) includeValue(refs []hcl.Traversal) (cty.Value, []string) {
+// the variable name, so that nothing else of the includes is evaluated. It
+// tells if a part failed, as evalFailing does.
+func (s *scope) includeValue(refs []hcl.Traversal) (cty.Value, []string, bool) {
 	if s.includedBy != nil {
-		return cty.DynamicVal, []string{"an included configuration has no includes"}
+		return cty.DynamicVal, []string{"an included configuration has no includes"}, false
 	}
 	if s.loadingIncludes {
-		return cty.DynamicVal, []string{"an include block cannot refer to an include"}
+		return cty.DynamicVal, []string{"an include block cannot refer to an include"}, false
 	}
 
 	byName := s.includesByName()
@@ -187,22 +188,26 @@ func (s *scope) includeValue(refs []hcl.Traversal) (cty.Value, []string) {
 
 	if isBare {
 		if !bare.expose {
-			return cty.DynamicVal, []string{"the include is not exposed"}
+			return cty.DynamicVal, []string{"the include is not exposed"}, false
 		}
 		return bare.scope.exposedValue(parts[""])
 	}
 	exposed := map[string]cty.Value{}
-	var reasons []string
+	var (
+		reasons []string
+		failed  bool
+	)
 	for name, incParts := range parts {
 		inc, ok := byName[name]
 		if !ok || !inc.expose {
 			continue
 		}
-		val, valReasons := inc.scope.exposedValue(incParts)
+		val, valReasons, valFailed := inc.scope.exposedValue(incParts)
 		exposed[name] = val
 		reasons = append(reasons, valReasons...)
+		failed = failed || valFailed
 	}
-	return cty.ObjectVal(exposed), unique(reasons)
+	return cty.ObjectVal(exposed), unique(reasons), failed
 }
 
 // attrRef is an attribute together with the scope that evaluates it.
