@@ -256,14 +256,15 @@ func TestListChangedStacks(t *testing.T) {
 			},
 		},
 		{
+			// The file whose path is not known is not tracked, as before
+			// Terramate read Terragrunt configurations itself.
 			name: "Terragrunt stack that reads a file whose path is not known: another file changed",
 			repobuilder: func(t *testing.T) repository {
 				t.Helper()
 				return terragruntStackWithUndeterminedReadRepo(t, true)
 			},
 			want: listTestResult{
-				list:    []string{"/tg-stack"},
-				changed: []string{"/tg-stack"},
+				list: []string{"/tg-stack"},
 			},
 		},
 		{
@@ -430,28 +431,6 @@ func TestListChangedStackReason(t *testing.T) {
 		strings.Contains(changed[0].Reason, "modules/module1") &&
 			strings.Contains(changed[0].Reason, "../module2"),
 		"unexpected reason %q (modules: %+v)", changed[0].Reason, repo.modules)
-}
-
-func TestListChangedTerragruntStackWithUndeterminedReadReason(t *testing.T) {
-	t.Parallel()
-	repo := terragruntStackWithUndeterminedReadRepo(t, true)
-
-	m := newManager(t, repo.Dir)
-	report, err := m.ListChanged(stack.ChangeConfig{BaseRef: defaultBranch})
-	assert.NoError(t, err, "unexpected error")
-
-	changed := report.Stacks
-	assert.EqualInts(t, 1, len(changed), "unexpected number of entries")
-	assert.EqualStrings(t, "/tg-stack", changed[0].Stack.Dir.String(), "stack dir mismatch")
-	for _, want := range []string{
-		`module "/tg-stack"`,
-		"a file whose path cannot be determined",
-		"/tg-stack/terragrunt.hcl:" + test.PosOf(t, undeterminedReadConfig, "file("),
-		"Terramate does not call AWS for get_aws_account_id",
-	} {
-		assert.IsTrue(t, strings.Contains(changed[0].Reason, want),
-			"want %q in the reason %q", want, changed[0].Reason)
-	}
 }
 
 func assertStacks(

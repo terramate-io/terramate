@@ -21,9 +21,14 @@ import (
 func TestListChangedTerragruntStacks(t *testing.T) {
 	t.Parallel()
 
-	// undeterminedRead reads a file whose path Terramate cannot determine.
+	// undeterminedRead reads a file whose path Terramate cannot determine,
+	// and a file whose path it can.
 	const undeterminedRead = `terraform {
   source = "github.com/some/repo"
+}
+
+locals {
+  shared = file("../shared.txt")
 }
 
 inputs = {
@@ -106,24 +111,32 @@ inputs = {
 			},
 		},
 		{
-			// Terramate cannot tell which file the module reads, so the file
-			// that changed may be the one.
+			// A file whose path Terramate cannot determine is not tracked,
+			// as before Terramate read Terragrunt configurations itself.
 			name: "module that reads a file whose path cannot be determined",
 			layout: []string{
+				`f:shared.txt:content`,
 				`f:a/terragrunt.hcl:` + undeterminedRead,
 				`f:b/terragrunt.hcl:` + Block("terraform",
 					Str("source", "github.com/some/repo"),
 				).String(),
 			},
 			change: "data/123456789012.txt",
+			want:   RunExpected{},
+		},
+		{
+			// The files whose paths it can determine are tracked.
+			name: "module that reads a file whose path cannot be determined and a file that changed",
+			layout: []string{
+				`f:shared.txt:content`,
+				`f:a/terragrunt.hcl:` + undeterminedRead,
+				`f:b/terragrunt.hcl:` + Block("terraform",
+					Str("source", "github.com/some/repo"),
+				).String(),
+			},
+			change: "shared.txt",
 			want: RunExpected{
 				Stdout: nljoin("a"),
-				StderrRegexes: []string{
-					`Warning: Terramate change detection cannot determine a file that a Terragrunt module reads\. Marking the module as changed`,
-					regexp.QuoteMeta(`The Terragrunt module /a reads a file whose path is not known at /a/terragrunt.hcl:` +
-						test.PosOf(t, undeterminedRead, "file(") + `: `),
-					`Terramate does not call AWS for get_aws_account_id`,
-				},
 			},
 		},
 		{

@@ -40,10 +40,6 @@ type (
 			// changedSets are the changed files of a gitBaseRef as a set.
 			changedSets map[string]cachedChangedSet
 
-			// undeterminedReads are the Terragrunt modules that were already
-			// warned about, because they read files whose paths are not known.
-			undeterminedReads map[project.Path]struct{}
-
 			// stackFiles are the Terragrunt stack files that were already
 			// warned about.
 			stackFiles map[project.Path]struct{}
@@ -860,13 +856,14 @@ func (m *Manager) tgModuleChanged(
 		}
 	}
 
-	if len(tgMod.UndeterminedReads) > 0 {
-		// Terramate does not know all the files that the module reads, so it
-		// cannot tell that the module did not change.
-		m.warnUndeterminedReads(tgMod)
-		read := tgMod.UndeterminedReads[0]
-		return true, fmt.Sprintf("module %q reads a file whose path cannot be determined (%s: %s)",
-			tgMod.Path, m.undeterminedReadPosition(read), read.Reason), nil
+	// A file whose path cannot be determined is not tracked, as before
+	// Terramate read Terragrunt configurations itself.
+	for _, read := range tgMod.UndeterminedReads {
+		log.Debug().
+			Stringer("module", tgMod.Path).
+			Str("position", m.undeterminedReadPosition(read)).
+			Str("reason", read.Reason).
+			Msg("Terragrunt module reads a file whose path cannot be determined; it is not tracked.")
 	}
 
 	return false, "", nil
@@ -954,26 +951,6 @@ func (m *Manager) unknownSourceChanged(tgMod *tg.Module) (changed bool, why stri
 		)
 	}
 	return true, fmt.Sprintf("module %q has a source that cannot be determined (%s)", tgMod.Path, tgMod.SourceUnknown)
-}
-
-// warnUndeterminedReads warns, once per module, that the Terragrunt module
-// reads files whose paths are not known.
-func (m *Manager) warnUndeterminedReads(tgMod *tg.Module) {
-	if _, ok := m.cache.undeterminedReads[tgMod.Path]; ok {
-		return
-	}
-	if m.cache.undeterminedReads == nil {
-		m.cache.undeterminedReads = map[project.Path]struct{}{}
-	}
-	m.cache.undeterminedReads[tgMod.Path] = struct{}{}
-
-	for _, read := range tgMod.UndeterminedReads {
-		printer.Stderr.WarnWithDetails(
-			"Terramate change detection cannot determine a file that a Terragrunt module reads. Marking the module as changed",
-			errors.E("The Terragrunt module %s reads a file whose path is not known at %s: %s",
-				tgMod.Path, m.undeterminedReadPosition(read), read.Reason),
-		)
-	}
 }
 
 // warnTerragruntStackFile warns, once per file, that Terramate does not read

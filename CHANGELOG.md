@@ -42,7 +42,6 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
   - Terramate makes no AWS calls, decrypts no SOPS files and runs `run_cmd()` only when it needs the result.
     A value it cannot know is an error only if an `include` or a needed `dependency` of a module uses it.
     A module whose source uses one is reported as changed, with a warning.
-  - A Terragrunt stack is reported as changed, with a warning, if Terramate cannot determine a file that its module reads.
   - A relative path in `file()` resolves against the directory of the file that contains the call, as in Terragrunt.
   - A `dependency` block that overrides an included block by name only counts with its own path.
   - A Terragrunt configuration that cannot be read is an error, unless a module includes it.
