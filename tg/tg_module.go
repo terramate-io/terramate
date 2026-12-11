@@ -62,6 +62,11 @@ type (
 		// module looks up. In another environment, the module can differ.
 		Env []string `json:"-"`
 
+		// RunsCommands tells if the configuration of the module runs
+		// commands. What they read from the environment is not known, so
+		// the module can differ in any other environment.
+		RunsCommands bool `json:"-"`
+
 		FilesProcessed map[string]struct{}
 	}
 

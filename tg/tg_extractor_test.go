@@ -2439,6 +2439,7 @@ terraform {
 	assert.EqualStrings(t, "https://some.etc/eu", mod.Source)
 	assert.EqualStrings(t, "/dev.txt", strings.Join(mod.DependsOn.Strings(), ","))
 	assert.EqualStrings(t, "TERRAGRUNT_FEATURE,TG_FEATURE,TM_TEST_TG_REGION", strings.Join(mod.Env, ","))
+	assert.IsTrue(t, !mod.RunsCommands, "the module runs no command")
 
 	mod = load(tg.Env{Vars: map[string]string{"TM_TEST_TG_REGION": "us", "TG_FEATURE": "env=prod"}})
 	assert.EqualStrings(t, "https://some.etc/us", mod.Source)
@@ -2478,6 +2479,7 @@ func TestExtractorRunsCommandsInTheEnvironmentOfTerragrunt(t *testing.T) {
 				t.Helper()
 				mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, env)
 				assert.NoError(t, err)
+				assert.IsTrue(t, mod.RunsCommands, "the module runs a command")
 				return mod.Source
 			}
 			region := func(name string) tg.Env {

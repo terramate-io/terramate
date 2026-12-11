@@ -205,6 +205,7 @@ func loadModuleWithEnv(
 		})
 	}
 	mod.Env = facts.Env
+	mod.RunsCommands = facts.RunsCommands
 	return mod, true, nil
 }
 

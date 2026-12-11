@@ -65,6 +65,11 @@ type Facts struct {
 	// Env are the environment variables that the configuration looks up.
 	// In another environment, the facts can differ.
 	Env []string
+
+	// RunsCommands tells if the configuration runs commands with run_cmd.
+	// The environment variables that a command reads are not known, so
+	// the facts can differ in any other environment.
+	RunsCommands bool
 }
 
 // ErrUndetermined is the kind of error of a value that a fact needs and
@@ -207,6 +212,7 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	facts.Reads = r.sortedReads()
 	facts.Absent = r.sortedAbsent()
 	facts.Env = sortedKeys(r.envLookups)
+	facts.RunsCommands = r.runsCommands
 	facts.Undetermined = r.undetermined
 	sort.SliceStable(facts.Undetermined, func(i, j int) bool {
 		a, b := facts.Undetermined[i].Range, facts.Undetermined[j].Range
@@ -259,6 +265,9 @@ type run struct {
 
 	// envLookups are the environment variables that were looked up.
 	envLookups map[string]struct{}
+
+	// runsCommands tells if a command ran for the facts.
+	runsCommands bool
 }
 
 // cmdResult is the result of a command that run_cmd ran.
