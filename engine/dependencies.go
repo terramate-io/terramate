@@ -19,8 +19,8 @@ type DependencyGraph struct {
 	// dependents maps a stack path to its direct dependents (what depends on it)
 	dependents map[string][]string
 
-	// unresolved maps the path of a stack whose Terragrunt dependencies are
-	// not all known to the reason.
+	// unresolved maps the path of a stack whose Terragrunt dependency blocks
+	// are not all known to the reason.
 	unresolved map[string]string
 }
 
@@ -119,9 +119,14 @@ func (e *Engine) NewDependencyGraph(stacks config.List[*config.SortableStack], t
 				continue
 			}
 
-			if len(mod.UnresolvedDependencies) > 0 {
-				dep := mod.UnresolvedDependencies[0]
-				graph.unresolved[modStackPath] = errors.E(dep.Range, dep.Reason).Error()
+			// A path of dependencies.paths only orders the stacks, so
+			// only an unknown dependency block leaves the graph
+			// incomplete.
+			for _, dep := range mod.UnresolvedDependencies {
+				if dep.DependencyBlock {
+					graph.unresolved[modStackPath] = errors.E(dep.Range, dep.Reason).Error()
+					break
+				}
 			}
 
 			// Process each dependency block path

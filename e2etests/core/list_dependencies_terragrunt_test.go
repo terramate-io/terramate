@@ -281,7 +281,8 @@ func TestListTerragruntDependenciesPathsDoNotWidenScope(t *testing.T) {
 }
 
 // A dependency that Terramate cannot determine leaves the stack out of change
-// detection's concern, but a dependency filter that needs it fails.
+// detection's concern, but a dependency filter that needs it fails. A path of
+// dependencies.paths only orders the stacks, so the filters do not need it.
 func TestListTerragruntDependencyFiltersWithUnknownDependencies(t *testing.T) {
 	t.Parallel()
 
@@ -306,6 +307,9 @@ func TestListTerragruntDependencyFiltersWithUnknownDependencies(t *testing.T) {
 				Labels("stack_a"),
 				Str("config_path", "../stack-a"),
 			),
+			Block("dependencies",
+				Expr("paths", `["../stack-${get_aws_account_id()}"]`),
+			),
 		).String(),
 		"f:stack-c/terragrunt.hcl:" + Doc(
 			Block("terraform",
@@ -326,7 +330,8 @@ func TestListTerragruntDependencyFiltersWithUnknownDependencies(t *testing.T) {
 	s.RootEntry().CreateFile("stack-b/test.txt", "change")
 	s.Git().CommitAll("change stack-b")
 
-	// The dependencies of stack-c are not needed.
+	// The dependencies of stack-c are not needed, and the unknown path of
+	// dependencies.paths of stack-b is no data dependency.
 	AssertRunResult(t, cli.Run("list", "--changed", "--include-all-dependencies"), RunExpected{
 		Stdout: nljoin("stack-a", "stack-b"),
 	})
@@ -348,5 +353,59 @@ func TestListTerragruntDependencyFiltersWithUnknownDependencies(t *testing.T) {
 	AssertRunResult(t, cli.Run("list", "--changed", "--include-all-dependencies"), RunExpected{
 		Status:      1,
 		StderrRegex: "dependencies of stack /stack-c: .*" + reason,
+	})
+}
+
+// A path of dependencies.paths that Terramate cannot determine only orders the
+// stacks. The dependency filters do not need it.
+func TestListTerragruntDependencyFiltersWithUnknownDependenciesPaths(t *testing.T) {
+	t.Parallel()
+
+	s := sandbox.New(t)
+	s.BuildTree([]string{
+		"s:stack-a",
+		"s:stack-b",
+		"s:stack-c",
+		"f:stack-a/terragrunt.hcl:" + Doc(
+			Block("terraform",
+				Str("source", "github.com/example/module"),
+			),
+		).String(),
+		"f:stack-b/terragrunt.hcl:" + Doc(
+			Block("terraform",
+				Str("source", "github.com/example/module"),
+			),
+			Block("dependency",
+				Labels("stack_a"),
+				Str("config_path", "../stack-a"),
+			),
+			Block("dependencies",
+				Expr("paths", `["../stack-${get_aws_account_id()}"]`),
+			),
+		).String(),
+		"f:stack-c/terragrunt.hcl:" + Doc(
+			Block("terraform",
+				Str("source", "github.com/example/module"),
+			),
+			Block("dependency",
+				Labels("stack_b"),
+				Str("config_path", "../stack-b"),
+			),
+		).String(),
+	})
+	s.Git().CommitAll("init stacks")
+	s.Git().Push("main")
+	s.Git().CheckoutNew("test-branch")
+
+	cli := NewCLI(t, s.RootDir())
+
+	s.RootEntry().CreateFile("stack-b/test.txt", "change")
+	s.Git().CommitAll("change stack-b")
+
+	AssertRunResult(t, cli.Run("list", "--changed", "--include-all-dependencies"), RunExpected{
+		Stdout: nljoin("stack-a", "stack-b"),
+	})
+	AssertRunResult(t, cli.Run("list", "--changed", "--include-all-dependents"), RunExpected{
+		Stdout: nljoin("stack-b", "stack-c"),
 	})
 }
