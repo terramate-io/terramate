@@ -1882,9 +1882,7 @@ func TestListChangedParsesEachModuleOnce(t *testing.T) {
 
 		assert.IsTrue(t, len(parsed) > 0, "no files parsed")
 		for path, count := range parsed {
-			if count > 1 {
-				t.Errorf("changes %v: %s parsed %d times", changes, path, count)
-			}
+			assert.IsTrue(t, count <= 1, "changes %v: %s parsed %d times", changes, path, count)
 		}
 	}
 }
