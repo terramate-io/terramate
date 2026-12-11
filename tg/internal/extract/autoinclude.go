@@ -1,0 +1,123 @@
+// Copyright 2026 Terramate GmbH
+// SPDX-License-Identifier: MPL-2.0
+
+package extract
+
+import (
+	"path/filepath"
+
+	"github.com/terramate-io/terramate/errors"
+	"github.com/zclconf/go-cty/cty"
+)
+
+// autoincludeFileName is the file that Terragrunt merges into each
+// configuration of its directory: a unit, a file that a unit includes, and a
+// file that read_terragrunt_config reads. The stack generate command writes it
+// from the autoinclude block of a unit.
+//
+// Terragrunt does so since version 1.1.0. The file is evaluated as a
+// configuration of its own, with the functions of the configuration that it
+// is merged into, and its includes are merged into it. It is merged last with
+// the shallow merge strategy, so it overrides the configuration. Its locals
+// are its own. The files that its includes include are not merged into it.
+//
+// Older versions ignore the file. Merging it anyway only adds files that the
+// module reads and dependencies, which can only make Terramate report a
+// change that these versions do not see.
+const autoincludeFileName = "terragrunt.autoinclude.hcl"
+
+// loadAutoinclude loads the autoinclude file of the directory of the file of
+// the scope. If there is none, it is recorded as absent: adding it changes
+// the configuration.
+func (s *scope) loadAutoinclude() error {
+	path := filepath.Join(filepath.Dir(s.file.path), autoincludeFileName)
+	if path == s.file.path {
+		// read_terragrunt_config reads the autoinclude file itself.
+		return nil
+	}
+	if !fileExists(path) {
+		s.run.absent[path] = struct{}{}
+		return nil
+	}
+	f, err := s.run.x.parse(path)
+	if err != nil {
+		return errors.E(err, "reading the autoinclude configuration %s", path)
+	}
+	auto := s.run.newScope(f, s.cfgPath)
+	auto.isAutoinclude = true
+	if err := auto.loadIncludes(); err != nil {
+		return err
+	}
+	s.autoinclude = auto
+	return nil
+}
+
+// mergeAutoinclude merges the autoinclude of the scope into cfg, which is
+// the configuration of the scope. The autoinclude overrides it.
+func (cfg *config) mergeAutoinclude(s *scope) {
+	if s.autoinclude != nil {
+		cfg.merge(s.autoinclude.mergedConfig(), false)
+	}
+}
+
+// withAutoincludeValues merges the values of the autoinclude of the scope
+// into vals, which are the values of the configuration of the scope.
+func (s *scope) withAutoincludeValues(vals map[string]cty.Value) (map[string]cty.Value, []string) {
+	if s.autoinclude == nil {
+		return vals, nil
+	}
+	val, reasons := s.autoinclude.readValue()
+	auto := val.AsValueMap()
+	// The locals of the autoinclude are its own.
+	delete(auto, "locals")
+	return mergeValues(vals, auto, false), reasons
+}
+
+// mergeValues merges the values override of the attributes and blocks of a
+// configuration into the values base of a configuration that it includes.
+func mergeValues(base, override map[string]cty.Value, deep bool) map[string]cty.Value {
+	vals := make(map[string]cty.Value, len(base)+len(override))
+	for name, val := range override {
+		vals[name] = val
+	}
+	for name, baseVal := range base {
+		overrideVal, ok := vals[name]
+		if !ok {
+			vals[name] = baseVal
+			continue
+		}
+		// The paths of the dependencies blocks are always joined. An
+		// attribute that is null is not set, but the inputs are a map,
+		// where null is a value like any other.
+		mergeDeep := deep || name == "dependencies"
+		vals[name] = mergeValue(baseVal, overrideVal, shallowMergeLevels[name], mergeDeep, name == "inputs")
+	}
+	return vals
+}
+
+// sweepConfig records the files that the file of the scope, its includes and
+// their autoincludes read. It returns the files that are included, which are
+// parts of the configuration.
+func (s *scope) sweepConfig() []string {
+	s.sweep()
+	scopes := []*scope{s}
+	var included []string
+	for _, inc := range s.includes {
+		included = append(included, inc.path)
+		inc.scope.sweep()
+		scopes = append(scopes, inc.scope)
+	}
+	for _, sc := range scopes {
+		auto := sc.autoinclude
+		if auto == nil {
+			continue
+		}
+		included = append(included, auto.file.path)
+		auto.sweep()
+		for _, inc := range auto.includes {
+			included = append(included, inc.path)
+			inc.scope.sweep()
+		}
+	}
+	return included
+}

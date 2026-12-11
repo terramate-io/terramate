@@ -1108,6 +1108,101 @@ locals {
 			},
 			reads: []string{"/app/fallback.txt"},
 		},
+		{
+			// Since 1.1.0, Terragrunt merges the autoinclude file of the
+			// directory of a configuration into it: of a unit, of a file
+			// that a unit includes, and of a configuration that is read.
+			// Older versions ignore the file, so the extractor reports more
+			// for them than they do.
+			name:  "autoinclude files",
+			since: "1.2.4",
+			layout: []string{
+				`f:app/terragrunt.hcl:` + prjSource + `
+dependency "db" {
+  config_path  = "../db"
+  skip_outputs = true
+}
+
+dependency "store" {
+  config_path  = "../cache"
+  skip_outputs = true
+}
+`,
+				`f:app/terragrunt.autoinclude.hcl:dependency "vpc" {
+  config_path  = "../vpc"
+  skip_outputs = true
+}
+
+dependency "store" {
+  config_path  = "../vpc"
+  skip_outputs = true
+}
+
+dependencies {
+  paths = ["../cache"]
+}
+
+locals {
+  cfg = file("cfg.txt")
+}
+`,
+				`f:app/cfg.txt:cfg`,
+				`f:over/terragrunt.hcl:` + prjSource,
+				`f:over/terragrunt.autoinclude.hcl:terraform {
+  source = "https://some.etc/auto"
+}
+`,
+				`f:no-source/terragrunt.hcl:locals {
+  name = "no-source"
+}
+`,
+				`f:no-source/terragrunt.autoinclude.hcl:terraform {
+  source = "https://some.etc/auto"
+}
+`,
+				`f:inc/root.hcl:` + prjSource,
+				`f:inc/terragrunt.autoinclude.hcl:dependency "net" {
+  config_path  = "${get_terragrunt_dir()}/../net"
+  skip_outputs = true
+}
+
+locals {
+  data = file("data.txt")
+}
+`,
+				`f:inc/data.txt:data`,
+				`f:web/terragrunt.hcl:include "root" {
+  path = "../inc/root.hcl"
+}
+`,
+				`f:shared/common.hcl:inputs = {
+  region = "eu"
+}
+`,
+				`f:shared/terragrunt.autoinclude.hcl:locals {
+  x = file("x.txt")
+}
+
+inputs = {
+  region = "auto"
+}
+`,
+				`f:shared/x.txt:x`,
+				`f:api/terragrunt.hcl:locals {
+  common = read_terragrunt_config("../shared/common.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.common.inputs.region}"
+}
+`,
+				`f:cache/terragrunt.hcl:` + prjSource,
+				`f:db/terragrunt.hcl:` + prjSource,
+				`f:net/terragrunt.hcl:` + prjSource,
+				`f:vpc/terragrunt.hcl:` + prjSource,
+			},
+			reads: []string{"/app/cfg.txt", "/inc/data.txt", "/shared/x.txt"},
+		},
 	}
 }
 

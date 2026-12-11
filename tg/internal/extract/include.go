@@ -97,6 +97,11 @@ func (s *scope) loadIncludes() error {
 		}
 		inc.scope = s.run.newScope(included, s.cfgPath)
 		inc.scope.includedBy = inc
+		if !s.isAutoinclude {
+			if err := inc.scope.loadAutoinclude(); err != nil {
+				return err
+			}
+		}
 		s.includes = append(s.includes, inc)
 	}
 	return nil
@@ -300,7 +305,8 @@ func (s *scope) ownConfig() *config {
 
 // mergedConfig returns the parts of the file merged with the parts of its
 // includes. The file overrides its includes, and an include overrides the
-// includes before it.
+// includes before it. An autoinclude overrides the file that it is merged
+// into.
 func (s *scope) mergedConfig() *config {
 	cfg := s.ownConfig()
 	for i := len(s.includes) - 1; i >= 0; i-- {
@@ -309,9 +315,11 @@ func (s *scope) mergedConfig() *config {
 			continue
 		}
 		base := inc.scope.ownConfig()
+		base.mergeAutoinclude(inc.scope)
 		base.merge(cfg, inc.strategy == strategyDeep)
 		cfg = base
 	}
+	cfg.mergeAutoinclude(s)
 	return cfg
 }
 

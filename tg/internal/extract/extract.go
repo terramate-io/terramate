@@ -40,7 +40,8 @@ type Facts struct {
 	// DependenciesPaths are the directories listed in dependencies.paths.
 	DependenciesPaths []string
 
-	// Includes are the included configuration files.
+	// Includes are the included configuration files, and the autoinclude
+	// files that are merged into the configuration.
 	Includes []string
 
 	// Reads are the files and directories that the configuration reads,
@@ -52,9 +53,10 @@ type Facts struct {
 	Undetermined []Undetermined
 
 	// Absent are the files that find_in_parent_folders looked for and did
-	// not find, in the folders below the one where it found the file. If
-	// one of them is added, it is found instead. If one of them was
-	// deleted, it was found before.
+	// not find, in the folders below the one where it found the file, and
+	// the autoinclude files that would be merged into the configuration if
+	// they existed. If one of them is added, it is found instead. If one
+	// of them was deleted, it was found before.
 	Absent []string
 
 	// UnresolvedDependencies are the dependency blocks whose paths, or
@@ -189,6 +191,9 @@ func (x *Extractor) load(cfgfile string, env Env, mergeEnvFeatures bool) (*Facts
 	if err := child.loadIncludes(); err != nil {
 		return nil, r, err
 	}
+	if err := child.loadAutoinclude(); err != nil {
+		return nil, r, err
+	}
 
 	merged := child.mergedConfig()
 	source, isModule, err := merged.resolveSource()
@@ -250,11 +255,7 @@ func (x *Extractor) load(cfgfile string, env Env, mergeEnvFeatures bool) (*Facts
 	// The facts are complete. What the sweep evaluates is only used to find
 	// the files that are read, so it runs no commands.
 	r.sweeping = true
-	child.sweep()
-	for _, inc := range child.includes {
-		facts.Includes = append(facts.Includes, inc.path)
-		inc.scope.sweep()
-	}
+	facts.Includes = child.sweepConfig()
 	// A sweep can read more configurations, which are swept in turn.
 	for i := 0; i < len(r.readConfigsToSweep); i++ {
 		r.readConfigsToSweep[i].sweep()
@@ -474,6 +475,14 @@ type scope struct {
 
 	// loadingIncludes is set while the include blocks are evaluated.
 	loadingIncludes bool
+
+	// autoinclude evaluates the autoinclude file that is merged into the
+	// file, if there is one.
+	autoinclude *scope
+
+	// isAutoinclude is set if the file is an autoinclude file. The files
+	// that it includes get no autoinclude.
+	isAutoinclude bool
 
 	locals map[string]*local
 	funcs  map[string]function.Function
