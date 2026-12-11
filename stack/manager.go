@@ -802,9 +802,9 @@ func (m *Manager) tgModuleChanged(
 		// if the module is a stack already detected as changed, just mark this as changed and
 		// move on. Fast path.
 		depTree, depTreeFound := m.root.Lookup(dep)
-		if depTreeFound && depTree.IsStack() {
-			if _, ok := stackSet[dep]; ok {
-				return true, fmt.Sprintf("module %q changed because %q changed", tgMod.Path, dep), nil
+		if depTreeFound {
+			if changed, why := stackChanged(tgMod, dep, dep, depTree, stackSet); changed {
+				return true, why, nil
 			}
 		}
 
@@ -849,8 +849,8 @@ func (m *Manager) tgModuleChanged(
 				dirs = append(dirs, target)
 				if targetTree, ok := m.root.Lookup(target); ok {
 					depTree, depTreeFound = targetTree, true
-					if _, ok := stackSet[target]; ok && depTree.IsStack() {
-						return true, fmt.Sprintf("module %q changed because %q changed", tgMod.Path, dep), nil
+					if changed, why := stackChanged(tgMod, dep, target, depTree, stackSet); changed {
+						return true, why, nil
 					}
 				}
 			}
@@ -919,6 +919,25 @@ func (m *Manager) tgModuleChanged(
 	}
 
 	return false, "", nil
+}
+
+// stackChanged tells if the module tgMod changed because it reads dep, whose
+// directory is dir, and the stack there changed, and why. A stack in
+// stackSet changed. A stack with a Terragrunt stack file changes with any
+// change, even if ListChanged has not checked it yet.
+func stackChanged(
+	tgMod *tg.Module, dep, dir project.Path, tree *config.Tree, stackSet map[project.Path]Entry,
+) (changed bool, why string) {
+	if !tree.IsStack() {
+		return false, ""
+	}
+	if _, ok := stackSet[dir]; ok {
+		return true, fmt.Sprintf("module %q changed because %q changed", tgMod.Path, dep)
+	}
+	if tree.HasTerragruntStackFile() {
+		return true, fmt.Sprintf("module %q changed because %q has a Terragrunt stack file, which Terramate does not read", tgMod.Path, dep)
+	}
+	return false, ""
 }
 
 // notDirSource returns the project path of the local source of the Terragrunt

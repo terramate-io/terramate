@@ -1169,6 +1169,13 @@ func TestListChangedTerragruntStackFiles(t *testing.T) {
 		).String(),
 		`f:modules/app/main.tf:# module`,
 	}
+	readsProd := `terraform {
+  source = "github.com/some/repo"
+}
+locals {
+  files = fileset("${get_terragrunt_dir()}/../live/prod", "*.hcl")
+}
+`
 
 	type testcase struct {
 		name   string
@@ -1205,6 +1212,53 @@ func TestListChangedTerragruntStackFiles(t *testing.T) {
 			}, units...),
 			change: "modules/app/main.tf",
 			want:   RunExpected{},
+		},
+		{
+			// A module that reads the directory of the stack changed too,
+			// whether it is checked before or after the stack.
+			name: "a module ordered before the stack with a stack file whose directory it reads",
+			layout: append([]string{
+				`s:live/prod`,
+				`f:live/prod/terragrunt.stack.hcl:` + stackFile,
+				`s:a`,
+				`f:a/terragrunt.hcl:` + readsProd,
+			}, units...),
+			change: "modules/app/main.tf",
+			want: RunExpected{
+				Stdout:        nljoin("a", "live/prod"),
+				StderrRegexes: []string{stackFileWarning},
+			},
+		},
+		{
+			name: "a module ordered after the stack with a stack file whose directory it reads",
+			layout: append([]string{
+				`s:live/prod`,
+				`f:live/prod/terragrunt.stack.hcl:` + stackFile,
+				`s:z`,
+				`f:z/terragrunt.hcl:` + readsProd,
+			}, units...),
+			change: "modules/app/main.tf",
+			want: RunExpected{
+				Stdout:        nljoin("live/prod", "z"),
+				StderrRegexes: []string{stackFileWarning},
+			},
+		},
+		{
+			name: "a module ordered before the module with a stack file whose directory it reads",
+			layout: append([]string{
+				`s:live/prod`,
+				`f:live/prod/terragrunt.stack.hcl:` + stackFile,
+				`f:live/prod/terragrunt.hcl:` + Block("terraform",
+					Str("source", "github.com/some/repo"),
+				).String(),
+				`s:a`,
+				`f:a/terragrunt.hcl:` + readsProd,
+			}, units...),
+			change: "modules/app/main.tf",
+			want: RunExpected{
+				Stdout:        nljoin("a", "live/prod"),
+				StderrRegexes: []string{stackFileWarning},
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
