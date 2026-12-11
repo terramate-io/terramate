@@ -156,9 +156,11 @@ func loadModuleWithEnv(
 	}
 
 	// A local source that is an absolute path is made relative to the module,
-	// so that it is handled like the source of a Terraform module.
-	if _, err := os.Lstat(mod.Source); err == nil && filepath.IsAbs(mod.Source) {
-		src, err := filepath.EvalSymlinks(mod.Source)
+	// so that it is handled like the source of a Terraform module. This holds
+	// for a source that does not exist too, as for a relative one: change
+	// detection then sees the files that are added or deleted there.
+	if filepath.IsAbs(mod.Source) {
+		src, err := evalExistingSymlinks(mod.Source)
 		if err != nil {
 			return nil, true, errors.E(err, "evaluating symlinks in %q", mod.Source)
 		}
@@ -166,11 +168,16 @@ func loadModuleWithEnv(
 		if err != nil {
 			return nil, true, errors.E(err, "evaluating symlinks in %q", absDir)
 		}
-		rel, err := filepath.Rel(realDir, src)
-		if err != nil {
-			return nil, true, errors.E(err, "normalizing local path %q", mod.Source)
+		if rel, err := filepath.Rel(realDir, src); err == nil {
+			mod.Source = localSource(rel)
+		} else {
+			// The source is on another volume, which is outside of the
+			// project, so change detection does not track it.
+			printer.Stderr.WarnWithDetails(
+				"Terramate change detection cannot track files outside the project. Ignoring",
+				errors.E("The source(%q) of the module %s is outside project root %q", mod.Source, mod.Path, rootdir),
+			)
 		}
-		mod.Source = localSource(rel)
 	}
 
 	dependsOn := map[project.Path]struct{}{}
@@ -411,4 +418,31 @@ func sortedUnique(paths project.Paths) project.Paths {
 	}
 	paths.Sort()
 	return slices.Compact(paths)
+}
+
+// evalExistingSymlinks returns the absolute path with the symbolic links
+// evaluated in the longest part of it that exists. The rest of the path does
+// not exist, so it has no links.
+func evalExistingSymlinks(path string) (string, error) {
+	path = filepath.Clean(path)
+	var missing []string
+	existing := path
+	for {
+		if _, err := os.Lstat(existing); err == nil {
+			break
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			// Not even the root exists, as a volume on Windows may not.
+			return path, nil
+		}
+		missing = append(missing, filepath.Base(existing))
+		existing = parent
+	}
+	real, err := filepath.EvalSymlinks(existing)
+	if err != nil {
+		return "", err
+	}
+	slices.Reverse(missing)
+	return filepath.Join(append([]string{real}, missing...)...), nil
 }
