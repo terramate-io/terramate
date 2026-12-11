@@ -665,6 +665,29 @@ locals {
 			want:   RunExpected{Stdout: nljoin("stack")},
 		},
 		{
+			// A link that loops cannot be resolved: what the module reads
+			// there is not known, so it is marked as changed.
+			name: "fileset of a symlinked directory that loops",
+			layout: []string{
+				`s:stack`,
+				`f:stack/terragrunt.hcl:` + remote + `
+locals {
+  files = fileset("${get_terragrunt_dir()}/data", "*.yaml")
+}
+`,
+				`f:other.txt:other`,
+			},
+			links:  map[string]string{"stack/data": "data"},
+			change: "other.txt",
+			want: RunExpected{
+				Stdout: nljoin("stack"),
+				StderrRegexes: []string{
+					`Terramate change detection cannot resolve a symbolic link`,
+					regexp.QuoteMeta(`/stack/data`),
+				},
+			},
+		},
+		{
 			name: "fileset of a directory linked outside of the project",
 			layout: []string{
 				`s:stack`,

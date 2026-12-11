@@ -80,6 +80,9 @@ type (
 		// gone is true if the path is a link to a directory in the project
 		// that does not exist, e.g. because its last file was deleted.
 		gone bool
+		// unresolved is true if the links of the path cannot be followed,
+		// e.g. because they loop. What is read there is not known.
+		unresolved bool
 	}
 
 	// ChangeConfig is the configuration for the ListChanged method.
@@ -837,6 +840,8 @@ func (m *Manager) tgModuleChanged(
 				return false, "", errors.E(ErrListChanged, "checking if Terragrunt module changes", err)
 			}
 			switch {
+			case r.unresolved:
+				return true, fmt.Sprintf("module %q reads %q, whose symbolic links Terramate cannot resolve", tgMod.Path, dep), nil
 			case r.gone:
 				// A link to a directory that is gone: a file deleted there
 				// is a change.
@@ -964,7 +969,7 @@ func (m *Manager) notDirSource(modDir, source string) (project.Path, bool) {
 // the path has no link. isDir is false if dep is not a directory, or is a
 // link to a directory outside of the project, which change detection does
 // not track. gone is true if dep is a link to a path in the project that
-// does not exist.
+// does not exist. unresolved is true if its links cannot be followed.
 func (m *Manager) resolveDir(dep project.Path, depAbsPath string) (resolvedDir, error) {
 	if r, ok := m.cache.dirs[dep]; ok {
 		return r, nil
@@ -1005,7 +1010,14 @@ func (m *Manager) evalDir(dep project.Path, depAbsPath string) (resolvedDir, err
 		return resolvedDir{path: project.PrjAbsPath(rootdir, target), gone: true}, nil
 	}
 	if err != nil {
-		return resolvedDir{}, errors.E(err, "evaluating symlinks in %q", depAbsPath)
+		// The links loop, or one cannot be read. Terramate cannot tell
+		// what the module reads there, nor what it read before a link
+		// changed.
+		printer.Stderr.WarnWithDetails(
+			"Terramate change detection cannot resolve a symbolic link. Marking the module as changed",
+			errors.E(err, "The path %s cannot be resolved", dep),
+		)
+		return resolvedDir{unresolved: true}, nil
 	}
 	info, err := os.Stat(resolved)
 	if err != nil {
