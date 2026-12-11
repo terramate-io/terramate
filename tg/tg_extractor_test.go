@@ -5309,3 +5309,37 @@ func TestExtractorLoadsAModuleWhoseAutoincludeFileIsNotValid(t *testing.T) {
 	assert.IsTrue(t, strings.HasPrefix(reason, reasonAutoincludeDisagree+"; Terragrunt 1.1.0 and later fail: "),
 		"unexpected reason: %s", reason)
 }
+
+func TestExtractorLoadsADeepMergedNullDependencyThatAnAutoincludeReplaces(t *testing.T) {
+	t.Parallel()
+	s := sandbox.NoGit(t, true)
+	s.BuildTree([]string{
+		`f:root.hcl:dependency "db" {
+  config_path = "../db"
+}
+`,
+		`f:app/terragrunt.hcl:` + prjSource + `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "db" {
+  config_path = null
+}
+`,
+		`f:app/terragrunt.autoinclude.hcl:dependency "db" {
+  config_path = "../db"
+}
+`,
+		`f:db/terragrunt.hcl:` + prjSource,
+	})
+	mod, isModule, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
+	assert.NoError(t, err)
+	assert.IsTrue(t, isModule)
+	assert.EqualStrings(t, "[/db]", fmt.Sprint(mod.DependencyBlocks.Strings()))
+	assert.EqualInts(t, 1, len(mod.UndeterminedReads), "undetermined reads: %v", mod.UndeterminedReads)
+	reason := mod.UndeterminedReads[0].Reason
+	assert.IsTrue(t, strings.HasPrefix(reason, reasonAutoincludeDisagree+"; Terragrunt before 1.1.0 fails: "),
+		"unexpected reason: %s", reason)
+}
