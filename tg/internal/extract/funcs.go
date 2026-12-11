@@ -502,7 +502,7 @@ func (s *scope) runCmd(params []string) (string, bool, error) {
 				}
 				return res.out, true, res.err
 			}
-			out, err := s.run.x.cmds.run(dir, params, noCache, globalCache)
+			out, err := s.run.x.cmds.run(dir, params, s.run.env.Vars, noCache, globalCache)
 			s.run.cmdResults[key] = cmdResult{out: out, err: err}
 			return out, true, err
 		}

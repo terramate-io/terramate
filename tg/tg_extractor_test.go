@@ -25,6 +25,10 @@ import (
 // command that a configuration runs with run_cmd.
 const spyCommand = "tg-test-spy"
 
+// envSpyCommand is the first argument that makes the test binary act as a
+// command that prints the environment variable named by its second argument.
+const envSpyCommand = "tg-test-env-spy"
+
 // unsetEnvVar is an environment variable that is never set.
 const unsetEnvVar = "TM_TEST_TG_EXTRACTOR_UNSET"
 
@@ -36,6 +40,10 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		fmt.Println(os.Args[3])
+		os.Exit(0)
+	}
+	if len(os.Args) == 3 && os.Args[1] == envSpyCommand {
+		fmt.Println(os.Getenv(os.Args[2]))
 		os.Exit(0)
 	}
 	// The feature flags of the environment would change what the tests
@@ -2443,6 +2451,85 @@ terraform {
 		Features: []string{"env=qa"},
 	})
 	assert.EqualStrings(t, "/qa.txt", strings.Join(mod.DependsOn.Strings(), ","))
+}
+
+func TestExtractorRunsCommandsInTheEnvironmentOfTerragrunt(t *testing.T) {
+	t.Parallel()
+
+	exe, err := os.Executable()
+	assert.NoError(t, err)
+	const envVar = "TM_TEST_TG_CMD_REGION"
+
+	for _, option := range []string{"", "--terragrunt-global-cache", "--terragrunt-no-cache"} {
+		t.Run("option "+option, func(t *testing.T) {
+			t.Parallel()
+			args := fmt.Sprintf("%q, %q, %q", filepath.ToSlash(exe), envSpyCommand, envVar)
+			if option != "" {
+				args = fmt.Sprintf("%q, %s", option, args)
+			}
+			s := sandbox.NoGit(t, true)
+			s.BuildTree([]string{
+				`f:app/terragrunt.hcl:terraform {
+  source = "https://some.etc/${run_cmd(` + args + `)}"
+}
+`,
+			})
+			load := func(env tg.Env) string {
+				t.Helper()
+				mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, env)
+				assert.NoError(t, err)
+				return mod.Source
+			}
+			region := func(name string) tg.Env {
+				return tg.Env{Vars: map[string]string{envVar: name}}
+			}
+
+			// The extractor is shared, so the results of a command are kept
+			// across the loads. A command must still see the environment
+			// of each load.
+			assert.EqualStrings(t, "https://some.etc/eu", load(region("eu")))
+			assert.EqualStrings(t, "https://some.etc/us", load(region("us")))
+			assert.EqualStrings(t, "https://some.etc/eu", load(region("eu")))
+			assert.EqualStrings(t, "https://some.etc/", load(tg.Env{}))
+		})
+	}
+}
+
+func TestExtractorExpandsTheHomeDirectoryOfTerragrunt(t *testing.T) {
+	t.Parallel()
+
+	s := sandbox.NoGit(t, true)
+	s.BuildTree([]string{
+		`f:home1/x.txt:one`,
+		`f:home2/x.txt:two`,
+		`f:app/~/z.txt:z`,
+		`f:app/terragrunt.hcl:terraform {
+  source = "https://some.etc/${trimspace(file("~/x.txt"))}/${fileexists("~/x.txt")}/${join(",", fileset("~", "*.txt"))}"
+}
+
+inputs = {
+  dir = pathexpand("~/y")
+}
+`,
+	})
+	load := func(home string) *tg.Module {
+		t.Helper()
+		env := tg.Env{Vars: map[string]string{"HOME": filepath.Join(s.RootDir(), home)}}
+		mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, env)
+		assert.NoError(t, err)
+		return mod
+	}
+
+	// OpenTofu expands ~ in the paths of its file functions, but not in
+	// the path of fileset, which stays relative to the module.
+	mod := load("home1")
+	assert.EqualStrings(t, "https://some.etc/one/true/z.txt", mod.Source)
+	assert.EqualStrings(t, "/app/~,/home1/x.txt", strings.Join(mod.DependsOn.Strings(), ","))
+	assert.IsTrue(t, slices.Contains(mod.Env, "HOME"), "HOME is not in the environment of the module: %v", mod.Env)
+
+	mod = load("home2")
+	assert.EqualStrings(t, "https://some.etc/two/true/z.txt", mod.Source)
+	assert.EqualStrings(t, "/app/~,/home2/x.txt", strings.Join(mod.DependsOn.Strings(), ","))
 }
 
 func TestExtractorRecordsTheFilesThatAreNotFound(t *testing.T) {
