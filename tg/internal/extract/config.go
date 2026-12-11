@@ -493,7 +493,9 @@ func (s *scope) namedBodyValues(body *hclsyntax.Body, top bool, only string) (ma
 // the files that it includes and merges, and its own defaults override
 // theirs. Another file has its own feature flags. Terragrunt 0.91.3 and
 // earlier evaluate another file with the feature flags of the unit over its
-// own, which the run does if it is set to.
+// own, which the run does if it is set to. These are the flags of the unit
+// with the ones of the files that it merges, which these versions take from
+// a first parse of the unit.
 func (s *scope) featureValue() (cty.Value, []string) {
 	if s.featureVal != nil && !s.run.stale(s.featureReasons) {
 		return *s.featureVal, s.featureReasons
@@ -526,19 +528,21 @@ func (s *scope) featureValue() (cty.Value, []string) {
 	}
 	unit := s.run.unit
 	other := unit != nil && s != unit && !s.isAutoinclude
-	if other && len(unit.file.features) > 0 {
-		s.run.othersUseUnitFeatures = true
-	}
-	if s.includedBy == nil {
-		for _, inc := range s.includes {
-			if inc.strategy != strategyNoMerge {
-				addDefaults(inc.scope)
-			}
+	if other {
+		if unit.loadingIncludes {
+			s.run.featureBeforeUnitIncludes = true
+		}
+		if unit.hasFeatures() {
+			s.run.othersUseUnitFeatures = true
 		}
 	}
-	addDefaults(s)
+	for _, sc := range s.featureScopes() {
+		addDefaults(sc)
+	}
 	if other && s.run.unitFeatures {
-		addDefaults(unit)
+		for _, sc := range s.run.unitFeatureScopes() {
+			addDefaults(sc)
+		}
 	}
 
 	values := map[string]cty.Value{}
@@ -573,6 +577,74 @@ func (s *scope) featureValue() (cty.Value, []string) {
 	val := cty.ObjectVal(features)
 	s.featureVal, s.featureReasons = &val, unique(reasons)
 	return val, s.featureReasons
+}
+
+// featureScopes returns the scopes whose feature flags the configuration
+// has: the files that it includes and merges, in the order of the include
+// blocks, and then its own file, whose flags win. An included file has only
+// its own.
+func (s *scope) featureScopes() []*scope {
+	var scopes []*scope
+	if s.includedBy == nil {
+		for _, inc := range s.includes {
+			if inc.strategy != strategyNoMerge {
+				scopes = append(scopes, inc.scope)
+			}
+		}
+	}
+	return append(scopes, s)
+}
+
+// unitFeatureScopes returns the scopes whose feature flags Terragrunt 0.91.3
+// and earlier take as the ones of the unit: the ones of the first parse of
+// the unit if the run has them, and otherwise the ones of the unit, which
+// are the same if no file evaluates the variable feature before the includes
+// of the unit are loaded.
+func (r *run) unitFeatureScopes() []*scope {
+	if r.firstParseIncludes == nil {
+		return r.unit.featureScopes()
+	}
+	if r.firstParseScopes == nil {
+		for _, inc := range r.firstParseIncludes {
+			f, err := r.x.parse(inc.path)
+			if err != nil {
+				// The first parse loaded the file.
+				continue
+			}
+			r.read(inc.path)
+			sc := r.newScope(f, r.unit.cfgPath)
+			sc.includedBy = &include{name: inc.name, path: inc.path, strategy: inc.strategy, scope: sc}
+			r.firstParseScopes = append(r.firstParseScopes, sc)
+		}
+		r.firstParseScopes = append(r.firstParseScopes, r.unit)
+	}
+	return r.firstParseScopes
+}
+
+// mergedIncludes returns the includes that the configuration merges, in the
+// order of the include blocks.
+func (s *scope) mergedIncludes() []include {
+	var includes []include
+	for _, inc := range s.includes {
+		if inc.strategy != strategyNoMerge {
+			includes = append(includes, include{name: inc.name, path: inc.path, strategy: inc.strategy})
+		}
+	}
+	if includes == nil {
+		includes = []include{}
+	}
+	return includes
+}
+
+// hasFeatures tells if the configuration has feature flags, its own or the
+// ones of a file that it includes and merges.
+func (s *scope) hasFeatures() bool {
+	for _, sc := range s.featureScopes() {
+		if len(sc.file.features) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // checkFeatureDefaults fails if a feature flag of the configuration, or of a

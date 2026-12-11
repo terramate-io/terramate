@@ -660,6 +660,200 @@ terraform {
 			},
 		},
 		{
+			// The feature flags of the unit that Terragrunt 0.91.3 and
+			// earlier take for the other files are the ones of the unit
+			// with the ones of the files that it merges: its own win, and
+			// the ones of a later include win over the ones of an earlier
+			// one. The ones of an include that is not merged do not count.
+			name: "feature flags that the unit merges in included and read files",
+			layout: []string{
+				`f:x-a.tfvars:`,
+				`f:x-b.tfvars:`,
+				`f:x-u.tfvars:`,
+				`f:x-v.tfvars:`,
+				`f:x-none.tfvars:`,
+				`f:flags.hcl:feature "x" {
+  default = "u"
+}
+`,
+				`f:root.hcl:feature "x" {
+  default = "a"
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../../x-${feature.x.value}.tfvars"]
+  }
+}
+`,
+				`f:no-flag.hcl:terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../../x-${try(feature.x.value, "none")}.tfvars"]
+  }
+}
+`,
+				`f:other.hcl:feature "x" {
+  default = "b"
+}
+
+locals {
+  x = feature.x.value
+}
+`,
+				`f:units/second-include/terragrunt.hcl:include "flags" {
+  path = "../../flags.hcl"
+}
+
+include "root" {
+  path = "../../no-flag.hcl"
+}
+`,
+				`f:units/first-include/terragrunt.hcl:include "root" {
+  path = "../../no-flag.hcl"
+}
+
+include "flags" {
+  path = "../../flags.hcl"
+}
+`,
+				`f:units/later-include-wins/terragrunt.hcl:include "root" {
+  path = "../../root.hcl"
+}
+
+include "flags" {
+  path = "../../flags.hcl"
+}
+`,
+				`f:units/own-wins/terragrunt.hcl:include "flags" {
+  path = "../../flags.hcl"
+}
+
+include "root" {
+  path = "../../root.hcl"
+}
+
+feature "x" {
+  default = "v"
+}
+`,
+				`f:units/read/terragrunt.hcl:include "flags" {
+  path = "../../flags.hcl"
+}
+
+locals {
+  other = read_terragrunt_config("../../other.hcl")
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../../x-${local.other.locals.x}.tfvars"]
+  }
+}
+`,
+				`f:units/deep-read/terragrunt.hcl:include "flags" {
+  path           = "../../flags.hcl"
+  merge_strategy = "deep"
+}
+
+locals {
+  other = read_terragrunt_config("../../other.hcl")
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../../x-${local.other.locals.x}.tfvars"]
+  }
+}
+`,
+				`f:units/not-merged/terragrunt.hcl:include "flags" {
+  path           = "../../flags.hcl"
+  merge_strategy = "no_merge"
+}
+
+locals {
+  other = read_terragrunt_config("../../other.hcl")
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../../x-${local.other.locals.x}.tfvars"]
+  }
+}
+`,
+			},
+		},
+		{
+			// Terragrunt 0.91.3 and earlier take the feature flags of the
+			// unit from a first parse of it, so a file that an include
+			// block reads has the flags of the includes that follow too.
+			name: "feature flags that the unit merges in a file that an include block reads",
+			layout: []string{
+				`f:x-b.tfvars:`,
+				`f:x-u.tfvars:`,
+				`f:flags.hcl:feature "x" {
+  default = "u"
+}
+`,
+				`f:path.hcl:feature "x" {
+  default = "b"
+}
+
+locals {
+  path = "${get_repo_root()}/root-${feature.x.value}.hcl"
+}
+`,
+				`f:root-b.hcl:terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../../x-b.tfvars"]
+  }
+}
+`,
+				`f:root-u.hcl:terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../../x-u.tfvars"]
+  }
+}
+`,
+				`f:units/flags-first/terragrunt.hcl:include "flags" {
+  path = "../../flags.hcl"
+}
+
+include "root" {
+  path = read_terragrunt_config("../../path.hcl").locals.path
+}
+`,
+				`f:units/flags-last/terragrunt.hcl:include "root" {
+  path = read_terragrunt_config("../../path.hcl").locals.path
+}
+
+include "flags" {
+  path = "../../flags.hcl"
+}
+`,
+			},
+		},
+		{
 			// Terragrunt before 1.2.4 panics or fails on an include that
 			// deep merges a feature flag of the unit. Terragrunt 1.2.4
 			// evaluates the included file with its own feature flags.

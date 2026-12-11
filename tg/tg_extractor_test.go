@@ -6535,3 +6535,92 @@ feature "x" {
 	}
 	assert.EqualInts(t, 0, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
 }
+
+// The feature flags of the unit that Terragrunt 0.91.3 and earlier take for
+// a file that it includes or reads are also the ones of the files that the
+// unit merges, which they take from a first parse of the unit, so a file
+// that an include block reads has the flags of a later include too. The
+// module depends on the var files of all versions.
+func TestExtractorTracksTheFeatureFlagsThatTheUnitMerges(t *testing.T) {
+	t.Parallel()
+
+	s := sandbox.New(t)
+	s.BuildTree([]string{
+		`f:x-b.tfvars:`,
+		`f:x-u.tfvars:`,
+		`f:flags.hcl:feature "x" {
+  default = "u"
+}
+`,
+		`f:other.hcl:feature "x" {
+  default = "b"
+}
+
+locals {
+  x = feature.x.value
+}
+`,
+		`f:path.hcl:feature "x" {
+  default = "b"
+}
+
+locals {
+  path = "${get_repo_root()}/root-${feature.x.value}.hcl"
+}
+`,
+		`f:root-b.hcl:terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../x-b.tfvars"]
+  }
+}
+`,
+		`f:root-u.hcl:terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../x-u.tfvars"]
+  }
+}
+`,
+		`f:read/terragrunt.hcl:include "flags" {
+  path = find_in_parent_folders("flags.hcl")
+}
+
+locals {
+  other = read_terragrunt_config(find_in_parent_folders("other.hcl"))
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/../x-${local.other.locals.x}.tfvars"]
+  }
+}
+`,
+		`f:include-path/terragrunt.hcl:include "root" {
+  path = read_terragrunt_config(find_in_parent_folders("path.hcl")).locals.path
+}
+
+include "flags" {
+  path = find_in_parent_folders("flags.hcl")
+}
+`,
+	})
+	for _, dir := range []string{"/read", "/include-path"} {
+		mod, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath(dir), "terragrunt.hcl", true)
+		assert.NoError(t, err)
+		assert.IsTrue(t, isModule)
+		assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
+		for _, file := range []string{"/x-b.tfvars", "/x-u.tfvars"} {
+			assert.IsTrue(t, slices.Contains(mod.DependsOn, project.NewPath(file)),
+				"%s: the module does not depend on %s, only on %v", dir, file, mod.DependsOn)
+		}
+		assert.EqualInts(t, 0, len(mod.UndeterminedReads), "%s: undetermined reads: %+v", dir, mod.UndeterminedReads)
+	}
+}
