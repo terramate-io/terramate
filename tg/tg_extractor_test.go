@@ -2056,6 +2056,20 @@ func TestExtractorReportsWhyAFactIsNotKnown(t *testing.T) {
 			wantReason: "cannot determine terraform.source: the outputs and inputs of a dependency are not known to Terramate",
 		},
 		{
+			// Terragrunt evaluates the include blocks before the feature
+			// flags.
+			name: "include path that depends on a feature flag",
+			config: `feature "root" {
+  default = "root.hcl"
+}
+
+include "root" {
+  path = find_in_parent_folders(feature.root.value)
+}
+` + prjSource,
+			wantReason: "an include block cannot refer to the variable feature",
+		},
+		{
 			name: "source that depends on a feature flag without default",
 			config: `feature "module" {}
 

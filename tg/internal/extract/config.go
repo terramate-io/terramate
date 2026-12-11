@@ -361,6 +361,12 @@ func (s *scope) featureValue() (cty.Value, []string) {
 	if s.featureVal != nil {
 		return *s.featureVal, s.featureReasons
 	}
+	if s.loadingIncludes {
+		// Terragrunt evaluates the include blocks before the feature flags.
+		// The value is not cached: the flags of the included files are
+		// not loaded yet.
+		return cty.DynamicVal, []string{"an include block cannot refer to the variable feature"}
+	}
 
 	var (
 		names    []string
@@ -377,7 +383,7 @@ func (s *scope) featureValue() (cty.Value, []string) {
 		}
 		reasons = append(reasons, flagReasons...)
 	}
-	if s.includedBy == nil && !s.loadingIncludes {
+	if s.includedBy == nil {
 		for _, inc := range s.includes {
 			if inc.strategy != strategyNoMerge {
 				addDefaults(inc.scope)
