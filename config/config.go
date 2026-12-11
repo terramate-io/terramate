@@ -550,12 +550,14 @@ func (tree *Tree) setsRunEnv(names map[string]struct{}) bool {
 
 // resolveTerragruntModule sets the module that TerragruntModule returns.
 func (tree *Tree) resolveTerragruntModule() {
+	partOfModule := false
 	if mod := tree.terragruntModule; mod != nil {
 		tree.tgModule = mod
 	} else {
 		// The configuration failed to load, or it is not a module. An
 		// error is ignored if another module includes the file: it is a
-		// part of that module and not a module of its own.
+		// part of that module and not a module of its own, unless the
+		// environment of its stack makes it one.
 		tgFile := filepath.Join(tree.HostDir(), tree.TgRootFile)
 		root := tree.Root()
 		root.tgmu.Lock()
@@ -565,14 +567,19 @@ func (tree *Tree) resolveTerragruntModule() {
 			delete(root.tgTransientErrs, tgFile)
 		}
 		root.tgmu.Unlock()
-		if failed && included {
-			return
+		partOfModule = failed && included
+		if !partOfModule {
+			tree.tgModuleErr = ferr
 		}
-		tree.tgModuleErr = ferr
 	}
 
 	tree.loadTerragruntModuleInEnv()
 
+	if partOfModule && tree.tgModule == nil {
+		// It is still only a part of the module that includes it.
+		tree.tgModuleErr = nil
+		return
+	}
 	if tree.tgModule == nil && tree.tgModuleErr == nil && !tree.tgWarned {
 		warnIncompleteRootModule(filepath.Join(tree.HostDir(), tree.TgRootFile))
 	}

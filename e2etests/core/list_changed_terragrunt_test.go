@@ -421,6 +421,31 @@ terraform {
 }
 `
 
+	// includedConfig is a configuration that finds no file in the
+	// environment of Terramate, and that another module includes.
+	const includedConfig = `
+locals {
+  cfg  = read_terragrunt_config("${get_terragrunt_dir()}/${get_env("TM_TEST_TG_DATA", "dev")}.hcl")
+  data = file("${get_terragrunt_dir()}/../data/${local.cfg.locals.name}.txt")
+}
+
+terraform {
+  source = "github.com/some/repo//${local.cfg.locals.name}"
+}
+`
+	includedFiles := []string{
+		// The configuration of app finds no file in the
+		// environment of Terramate, but other finds one.
+		`f:app/prod.hcl:locals { name = "prod" }`,
+		"s:other",
+		`f:other/terragrunt.hcl:include "app" {
+  path = "../app/terragrunt.hcl"
+}
+`,
+		`f:other/dev.hcl:locals { name = "dev" }`,
+		`f:other/prod.hcl:locals { name = "prod" }`,
+	}
+
 	for _, tc := range []struct {
 		name    string
 		config  string
@@ -428,6 +453,9 @@ terraform {
 		change  string
 		command []string
 		want    []string
+
+		// files are more files of the repository.
+		files []string
 
 		// warns tells if the module is reported as an incomplete root
 		// module.
@@ -500,6 +528,21 @@ terraform {
 			warns:  true,
 		},
 		{
+			name:   "module that another module includes, that only run.env makes a module",
+			config: includedConfig,
+			files:  includedFiles,
+			change: "data/prod.txt",
+			want:   []string{"app", "other"},
+		},
+		{
+			name:   "file that another module includes, that run.env makes no module",
+			config: includedConfig,
+			files:  includedFiles,
+			runEnv: `TM_TEST_TG_DATA = "dev"`,
+			change: "data/dev.txt",
+			want:   []string{"other"},
+		},
+		{
 			name:   "file that a command selects with a variable of run.env",
 			config: commandConfig,
 			change: "data/prod.txt",
@@ -542,7 +585,7 @@ terraform {
 			if env == "" {
 				env = runEnv
 			}
-			s.BuildTree([]string{
+			layout := append([]string{
 				"s:app",
 				"f:app/terragrunt.hcl:" + config,
 				"f:data/dev.txt:dev",
@@ -570,7 +613,8 @@ inputs = {
   }
 }
 `,
-			})
+			}, tc.files...)
+			s.BuildTree(layout)
 			s.Git().CommitAll("init")
 			s.Git().Push("main")
 			s.Git().CheckoutNew("change")
