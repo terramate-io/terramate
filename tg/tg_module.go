@@ -47,6 +47,11 @@ type (
 		// whose path cannot be determined.
 		UndeterminedReads []UndeterminedRead `json:"undetermined_reads,omitempty"`
 
+		// Absent are files that the module looks for and that do not exist.
+		// A change that adds one, or that deleted one, changes the file
+		// that the module reads.
+		Absent project.Paths `json:"absent,omitempty"`
+
 		FilesProcessed map[string]struct{}
 	}
 

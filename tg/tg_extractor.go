@@ -148,6 +148,14 @@ func loadModuleWithExtractor(rootdir string, dir project.Path, fname string, tra
 	mod.After = sortedUnique(mod.After)
 	mod.DependencyBlocks = sortedUnique(mod.DependencyBlocks)
 
+	// A file outside of the project is in no change, so it is left out
+	// without a warning.
+	for _, file := range facts.Absent {
+		if inProject(rootdir, file) {
+			mod.Absent = append(mod.Absent, project.PrjAbsPath(rootdir, file))
+		}
+	}
+
 	for _, read := range facts.Undetermined {
 		mod.UndeterminedReads = append(mod.UndeterminedReads, UndeterminedRead{
 			Range:  read.Range,

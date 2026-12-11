@@ -1969,6 +1969,53 @@ dependency "b" {
 	}
 }
 
+func TestExtractorRecordsTheFilesThatAreNotFound(t *testing.T) {
+	t.Parallel()
+	s := sandbox.New(t)
+	s.BuildTree([]string{
+		`f:root.hcl:locals {}`,
+		`f:a/region.hcl:locals {}`,
+		`f:a/terragrunt.hcl.json:{}`,
+		`f:a/b/c/terragrunt.hcl:include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+terraform {
+  source = "https://some.etc/prj"
+}
+
+locals {
+  env    = try(read_terragrunt_config(find_in_parent_folders("env.hcl")), null)
+  region = read_terragrunt_config(find_in_parent_folders("region.hcl"))
+  parent = find_in_parent_folders()
+}
+`,
+	})
+
+	modules, err := tg.ScanModulesWithExtractor(s.RootDir(), project.NewPath("/"), true)
+	assert.NoError(t, err)
+	assert.EqualInts(t, 1, len(modules))
+
+	// The files in the folders that find_in_parent_folders looks at before
+	// it finds one, or up to the root of the project if it finds none.
+	// Without a name, it looks for both names of a configuration file.
+	want := paths(
+		"/a/b/env.hcl",
+		"/a/b/region.hcl",
+		"/a/b/root.hcl",
+		"/a/b/terragrunt.hcl",
+		"/a/b/terragrunt.hcl.json",
+		"/a/env.hcl",
+		"/a/root.hcl",
+		"/a/terragrunt.hcl",
+		"/env.hcl",
+	)
+	assert.EqualStrings(t, strings.Join(want.Strings(), "\n"), strings.Join(modules[0].Absent.Strings(), "\n"))
+	assert.EqualStrings(t,
+		strings.Join(paths("/a/region.hcl", "/a/terragrunt.hcl.json", "/root.hcl").Strings(), "\n"),
+		strings.Join(modules[0].DependsOn.Strings(), "\n"))
+}
+
 func TestExtractorReportsWhereAReadIsNotDetermined(t *testing.T) {
 	t.Parallel()
 	s := sandbox.New(t)
