@@ -31,7 +31,8 @@ type Facts struct {
 	IsModule bool
 
 	// Source is the terraform source of the module, as it is written in the
-	// configuration.
+	// configuration, unless TG_SOURCE or TG_SOURCE_MAP redirect it. A local
+	// source that they set is an absolute path.
 	Source string
 
 	// Dependencies are the directories of the enabled dependency blocks.
@@ -219,6 +220,7 @@ func (x *Extractor) load(cfgfile string, env Env, mergeEnvFeatures bool) (*Facts
 	}
 
 	basedir := filepath.Dir(cfgfile)
+	facts.Source = r.redirectSource(source, basedir, merged)
 	for _, name := range merged.dependencyNames {
 		dep := merged.dependency[name]
 		dir, enabled, warn, err := dep.resolve(name, basedir)
