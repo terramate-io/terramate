@@ -468,12 +468,25 @@ func TestListTerragruntDependencyFiltersTakeTheDependenciesOfEachVersion(t *test
 	s.RootEntry().CreateFile("consumer/test.txt", "change")
 	s.Git().CommitAll("change consumer")
 
-	// Stack old is a dependency of the consumer only for the older
-	// versions, so it is not excluded with the dependencies: a filter
-	// selects a stack that one version needs, and excludes no stack that
-	// another version needs.
+	// Stack old is a dependency of the consumer for the older versions,
+	// which ignore the autoinclude file, and new for the newer ones. The
+	// filters exclude the dependencies of every version, so old is
+	// excluded as when Terramate read only the older versions.
 	AssertRunResult(t, cli.Run("list", "--changed", "--exclude-all-dependencies"), RunExpected{
-		Stdout: nljoin("consumer", "old"),
+		Stdout: nljoin("consumer"),
+	})
+	AssertRunResult(t, cli.Run("list", "--changed", "--exclude-all-dependents"), RunExpected{
+		Stdout: nljoin("old"),
+	})
+
+	s.RootEntry().CreateFile("new/test.txt", "change")
+	s.Git().CommitAll("change new")
+
+	AssertRunResult(t, cli.Run("list", "--changed", "--exclude-all-dependencies"), RunExpected{
+		Stdout: nljoin("consumer"),
+	})
+	AssertRunResult(t, cli.Run("list", "--changed", "--exclude-all-dependents"), RunExpected{
+		Stdout: nljoin("new", "old"),
 	})
 
 	s.Git().Checkout("main")

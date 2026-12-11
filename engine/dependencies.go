@@ -34,8 +34,9 @@ type DependencyGraph struct {
 // - input.from_stack_id (Terramate native output sharing)
 // - Terragrunt dependency blocks (read directly from mod.DependencyBlocks)
 // - Terragrunt dependency blocks that only some Terragrunt versions have
-// (mod.OtherDependencyBlocks), so that the filters select what any version
-// needs. withoutOtherDependencies leaves them out.
+// (mod.OtherDependencyBlocks), so that the filters select and exclude what any
+// version needs. withoutOtherDependencies leaves them out, for the check for
+// cycles.
 //
 // NOTE: stack.After and stack.Before are NOT included because they contain ordering-only
 // dependencies (e.g., Terragrunt dependencies.paths) which should NOT widen scope.

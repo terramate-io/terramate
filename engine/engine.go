@@ -493,8 +493,12 @@ func (e *Engine) ApplyDependencyFilters(opts DependencyFilters, stacks config.Li
 		return nil, errors.E(err, "building dependency graph")
 	}
 
-	// The filters that exclude stacks follow only the dependencies of all
-	// Terragrunt versions, and so does the check for cycles.
+	// The check for cycles follows only the dependencies of all Terragrunt
+	// versions: mixing the dependencies of versions is no cycle that any
+	// version runs into. The filters follow the dependencies of every
+	// version: a stack that any version depends on is selected with the
+	// dependencies, and excluded with them, as when only one version was
+	// supported.
 	certain := graph.withoutOtherDependencies()
 
 	// Check for cycles and warn
@@ -641,7 +645,7 @@ func (e *Engine) ApplyDependencyFilters(opts DependencyFilters, stacks config.Li
 
 	if opts.ExcludeAllDependencies {
 		logger.Debug().Msg("applying exclude-all-dependencies filter")
-		deps, err := allDependencies(certain, currentResultPaths)
+		deps, err := allDependencies(graph, currentResultPaths)
 		if err != nil {
 			return nil, err
 		}
@@ -651,7 +655,7 @@ func (e *Engine) ApplyDependencyFilters(opts DependencyFilters, stacks config.Li
 	}
 	if opts.ExcludeAllDependents {
 		logger.Debug().Msg("applying exclude-all-dependents filter")
-		deps, err := dependents(certain.GetAllDependentsForStacks, currentResultPaths)
+		deps, err := dependents(graph.GetAllDependentsForStacks, currentResultPaths)
 		if err != nil {
 			return nil, err
 		}
