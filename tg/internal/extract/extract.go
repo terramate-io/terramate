@@ -79,6 +79,12 @@ type Facts struct {
 	// in them changes the module.
 	OtherDependencies []string
 
+	// OtherUnresolvedDependencies are the dependency blocks that only
+	// other Terragrunt versions have and whose paths, or whether they are
+	// enabled, could not be determined. Their dependencies are missing from
+	// OtherDependencies.
+	OtherUnresolvedDependencies []Undetermined
+
 	// UnresolvedDependenciesPaths are the dependencies blocks whose paths
 	// could not be determined. Their paths are missing from
 	// DependenciesPaths; the other facts are complete.
