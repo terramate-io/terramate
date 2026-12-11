@@ -581,6 +581,33 @@ inputs = {
 			},
 		},
 		{
+			// The variable of the for expression hides local, so the first
+			// argument of try fails and the second one reads the file.
+			name: "module depends on the fallback of try whose argument refers to a for variable named like a configuration variable",
+			layout: []string{
+				`f:abc/fallback.txt:fallback`,
+				`f:abc/terragrunt.hcl:` + prjSource + `
+locals {
+  name = "a"
+}
+
+inputs = {
+  docs = [for local in [1] : try(local.name, file("fallback.txt"))]
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+						DependsOn:  paths("/abc/fallback.txt"),
+					},
+				},
+			},
+		},
+		{
 			name: "module depends on the files that a configuration it reads depends on",
 			layout: []string{
 				`f:data.txt:data`,
@@ -2644,6 +2671,20 @@ inputs = {
 			wantReason:       reasonNoCommand,
 		},
 		{
+			// The variable of the for expression hides local, so the local
+			// is not evaluated.
+			name: "command of a local that the variable of a for expression in the source hides",
+			config: `locals {
+  unused = %[1]s
+}
+
+terraform {
+  source = "https://some.etc/${[for local in ["prj"] : local][0]}"
+}
+`,
+			wantRan: []bool{false},
+		},
+		{
 			name:  "command in a variable that a template passes to try before a read",
 			files: []string{`f:mod/try.tftpl:${try(name, file("fallback.txt"))}`},
 			config: prjSource + `
@@ -2655,6 +2696,36 @@ inputs = {
 			wantDependsOn:    []string{"/mod/try.tftpl"},
 			wantUndetermined: 1,
 			wantReason:       reasonNoCommand,
+		},
+		{
+			name: "command in a for expression whose variable hides a configuration variable",
+			config: prjSource + `
+locals {
+  unused = %[1]s
+}
+
+inputs = {
+  docs = [for local in [1] : try(local.unused, file("fallback.txt"))]
+}
+`,
+			wantRan:       []bool{false},
+			wantDependsOn: []string{"/mod/fallback.txt"},
+		},
+		{
+			// The collection of a for expression is evaluated outside of the
+			// scope of its variables, even if they are named like variables of
+			// the configuration.
+			name: "command in the body of a for expression whose collection lists files",
+			config: prjSource + `
+locals {
+  dir = get_terragrunt_dir()
+}
+
+inputs = {
+  docs = [for local in fileset(local.dir, "*.hcl") : %[1]s]
+}
+`,
+			wantRan: []bool{false},
 		},
 		{
 			name: "command with the options of Terragrunt",

@@ -825,6 +825,23 @@ terraform {
 			},
 			reads: []string{"/own/application.hcl", "/application.hcl"},
 		},
+		{
+			// The variable of the for expression hides local, so the first
+			// argument of try fails and Terragrunt reads the fallback. Before
+			// 1.2.4, Terragrunt does not report the files that file reads.
+			name:  "try in a for expression whose variable is named like a configuration variable",
+			since: "1.2.4",
+			layout: []string{
+				`f:app/fallback.txt:fallback`,
+				`f:app/terragrunt.hcl:` + prjSource + `
+locals {
+  name = "a"
+  docs = [for local in [1] : try(local.name, file("fallback.txt"))]
+}
+`,
+			},
+			reads: []string{"/app/fallback.txt"},
+		},
 	}
 }
 

@@ -666,13 +666,19 @@ func (s *scope) sweepCall(rc readCall) {
 
 // notEvaluated tells if Terragrunt does not evaluate the argument of a call
 // of try that holds a call: an argument before it succeeds with a value that
-// is known. If Terramate cannot tell, the argument may be evaluated.
+// is known. If Terramate cannot tell, the argument may be evaluated. An
+// argument that refers to a variable of a for expression around the call of
+// try cannot be evaluated on its own, even if the variable is named like a
+// variable of the configuration.
 func (s *scope) notEvaluated(tries []tryArg) bool {
 	for _, t := range tries {
 		if strings.TrimPrefix(t.call.Name, corePrefix) != funcTry {
 			continue
 		}
 		for _, arg := range t.call.Args[:t.arg] {
+			if isScoped(arg, t.call, t.fors) {
+				continue
+			}
 			val, _, diags := s.eval(arg)
 			if !diags.HasErrors() && val.IsWhollyKnown() {
 				return true
