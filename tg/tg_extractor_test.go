@@ -3652,7 +3652,7 @@ dependency "vpc" {
 				`f:app/terragrunt.hcl:` + prjSource + tc.config,
 			})
 			for _, trackDependencies := range []bool{false, true} {
-				_, _, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"),
+				_, _, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"),
 					"terragrunt.hcl", trackDependencies)
 				assert.IsTrue(t, err != nil && strings.Contains(err.Error(), "missing.txt"),
 					"trackDependencies %t: want an error that names missing.txt, got %v", trackDependencies, err)
