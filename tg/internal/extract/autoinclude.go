@@ -69,31 +69,33 @@ func (cfg *config) mergeAutoinclude(s *scope) {
 // configuration of the scope. If names is not nil, only the attributes and
 // blocks with these names are evaluated and merged, so that a command in
 // another part does not run. The locals of the autoinclude are its own, so
-// they are not merged.
-func (s *scope) withAutoincludeValues(vals map[string]cty.Value, names map[string]struct{}) (map[string]cty.Value, []string) {
+// they are not merged. It tells if a value of the autoinclude failed, as
+// evalFailing does.
+func (s *scope) withAutoincludeValues(vals map[string]cty.Value, names map[string]struct{}) (map[string]cty.Value, []string, bool) {
 	auto := s.autoinclude
 	if auto == nil {
-		return vals, nil
+		return vals, nil, false
 	}
-	autoVals, reasons := auto.topValues(names)
-	autoVals, includedReasons := auto.withIncludeValues(autoVals, names)
-	return mergeValues(vals, autoVals, false), unique(append(reasons, includedReasons...))
+	autoVals, reasons, failed := auto.topValues(names)
+	autoVals, includedReasons, includedFailed := auto.withIncludeValues(autoVals, names)
+	return mergeValues(vals, autoVals, false), unique(append(reasons, includedReasons...)), failed || includedFailed
 }
 
 // exposedValue returns the configuration of the file of the scope as an
 // include exposes it, with only the given parts. The autoinclude of the
-// file is merged into it, as Terragrunt 1.1.0 and later do.
-func (s *scope) exposedValue(parts *configParts) (cty.Value, []string) {
-	val, reasons := s.partialConfigValue(parts)
+// file is merged into it, as Terragrunt 1.1.0 and later do. It tells if a
+// part failed, as evalFailing does.
+func (s *scope) exposedValue(parts *configParts) (cty.Value, []string, bool) {
+	val, reasons, failed := s.partialConfigValue(parts)
 	if s.autoinclude == nil || !val.IsKnown() {
-		return val, reasons
+		return val, reasons, failed
 	}
 	var names map[string]struct{}
 	if !parts.all {
 		names = parts.names
 	}
-	vals, autoReasons := s.withAutoincludeValues(val.AsValueMap(), names)
-	return cty.ObjectVal(vals), unique(append(reasons, autoReasons...))
+	vals, autoReasons, autoFailed := s.withAutoincludeValues(val.AsValueMap(), names)
+	return cty.ObjectVal(vals), unique(append(reasons, autoReasons...)), failed || autoFailed
 }
 
 // mergeValues merges the values override of the attributes and blocks of a
