@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -409,6 +410,14 @@ type run struct {
 	// configuration are swept.
 	sweeping bool
 
+	// sweepCommands is set while the sweep determines a read whose path
+	// needs the output of a command, which the sweep then runs.
+	sweepCommands bool
+
+	// skippedCommands counts the evaluations whose value depends on a
+	// command that the sweep did not run.
+	skippedCommands int
+
 	// cmdResults are the results of the commands that run_cmd ran for the
 	// facts with cache, by their cache key.
 	cmdResults map[string]cmdResult
@@ -533,6 +542,31 @@ func failure(err error) error {
 func (r *run) addUndeterminedErr(err error) {
 	u := undeterminedOf(err)
 	r.addUndetermined(u.Range, []string{u.Reason})
+}
+
+// stale tells if a value that is kept, whose value is not known for the
+// given reasons, must be evaluated again: it depends on a command that the
+// sweep did not run, and the sweep now runs commands.
+func (r *run) stale(reasons []string) bool {
+	return r.sweepCommands && slices.Contains(reasons, reasonNoCommand)
+}
+
+// sweepRead records the paths of a read at rng with determine, which tells
+// if it determined them, and why not. The sweep runs no commands, but if a
+// path needs the output of one, determine runs again with the commands run,
+// as Terragrunt runs them. If the paths are still not known, the read is
+// undetermined.
+func (r *run) sweepRead(rng hcl.Range, determine func() (bool, []string)) {
+	skipped := r.skippedCommands
+	ok, reasons := determine()
+	if !ok && !r.sweepCommands && r.skippedCommands > skipped {
+		r.sweepCommands = true
+		ok, reasons = determine()
+		r.sweepCommands = false
+	}
+	if !ok {
+		r.addUndetermined(rng, reasons)
+	}
 }
 
 func (r *run) addUndetermined(rng hcl.Range, reasons []string) {
@@ -742,6 +776,9 @@ func (s *scope) evalFailing(expr hclsyntax.Expression) (cty.Value, []string, hcl
 	s.run.reasons = outer
 
 	reasons = append(reasons, recorded...)
+	if slices.Contains(reasons, reasonNoCommand) {
+		s.run.skippedCommands++
+	}
 	if diags.HasErrors() {
 		reasons = append(reasons, diagReason(diags))
 		return cty.DynamicVal, unique(reasons), diags, true
@@ -763,7 +800,9 @@ func (s *scope) local(name string) *local {
 				failed:  true,
 			}
 		}
-		return l
+		if !s.run.stale(l.reasons) {
+			return l
+		}
 	}
 	attr, ok := s.file.locals[name]
 	if !ok {
@@ -899,23 +938,23 @@ func (s *scope) sweep() {
 // The function is not called.
 func (s *scope) sweepCall(rc readCall) {
 	call := rc.call
-	numPathArgs := min(pathArgs(call.Name), len(call.Args))
-	args := make([]cty.Value, numPathArgs)
-	var reasons []string
-	for i := range args {
-		val, rs, diags := s.eval(call.Args[i])
-		if diags.HasErrors() && failedInTrackedFunction(diags) && caught(rc.tries) {
-			// The path is no file, as find_in_parent_folders found none.
-			// Terragrunt does not call the function then, and try or can
-			// catch the error.
-			return
+	s.run.sweepRead(call.Range(), func() (bool, []string) {
+		numPathArgs := min(pathArgs(call.Name), len(call.Args))
+		args := make([]cty.Value, numPathArgs)
+		var reasons []string
+		for i := range args {
+			val, rs, diags := s.eval(call.Args[i])
+			if diags.HasErrors() && failedInTrackedFunction(diags) && caught(rc.tries) {
+				// The path is no file, as find_in_parent_folders found
+				// none. Terragrunt does not call the function then, and
+				// try or can catch the error.
+				return true, nil
+			}
+			args[i] = val
+			reasons = append(reasons, rs...)
 		}
-		args[i] = val
-		reasons = append(reasons, rs...)
-	}
-	if !s.record(call.Name, args) {
-		s.run.addUndetermined(call.Range(), reasons)
-	}
+		return s.record(call.Name, args), reasons
+	})
 }
 
 // notEvaluated tells if Terragrunt does not evaluate the argument of a call
@@ -958,18 +997,27 @@ func caught(tries []tryArg) bool {
 // expanded into the arguments of the function. The function is only called
 // if that argument is known.
 func (s *scope) sweepExpandedCall(call *hclsyntax.FunctionCallExpr) {
-	val, reasons, _ := s.eval(call.Args[len(call.Args)-1])
-	if !val.IsKnown() {
-		s.run.addUndetermined(call.Range(), reasons)
-		return
-	}
-	s.sweepRoot(call, false)
+	s.run.sweepRead(call.Range(), func() (bool, []string) {
+		val, reasons, _ := s.eval(call.Args[len(call.Args)-1])
+		if !val.IsKnown() {
+			return false, reasons
+		}
+		return s.evalRoot(call, false)
+	})
 }
 
 // sweepRoot evaluates an expression whose calls to reading functions cannot
 // be evaluated on their own. The functions record the paths when they are
 // called. nested tells if a call is in a for expression inside of root.
 func (s *scope) sweepRoot(root hclsyntax.Expression, nested bool) {
+	s.run.sweepRead(root.Range(), func() (bool, []string) {
+		return s.evalRoot(root, nested)
+	})
+}
+
+// evalRoot evaluates root as sweepRoot does, and tells if the paths of its
+// calls to reading functions are determined, and why not.
+func (s *scope) evalRoot(root hclsyntax.Expression, nested bool) (bool, []string) {
 	before := s.run.unknownReads
 	val, reasons, diags := s.eval(root)
 	switch {
@@ -977,9 +1025,9 @@ func (s *scope) sweepRoot(root hclsyntax.Expression, nested bool) {
 	case diags.HasErrors() && !failedInTrackedFunction(diags):
 	case skippedCalls(root, val, nested):
 	default:
-		return
+		return true, nil
 	}
-	s.run.addUndetermined(root.Range(), reasons)
+	return false, reasons
 }
 
 // skippedCalls tells if the for expression root may not have called the

@@ -4690,8 +4690,6 @@ func TestExtractorRunsCommandsOnlyWhenNeeded(t *testing.T) {
 		wantReason string
 	}
 
-	const reasonNoCommand = "Terramate does not run commands that no fact needs"
-
 	const includeRoot = `include "root" {
   path   = find_in_parent_folders("root.hcl")
   expose = true
@@ -4725,16 +4723,125 @@ inputs = {
 			wantRan: []bool{false, false},
 		},
 		{
-			// The read is not determined instead.
+			// Terragrunt runs the command, so the path is known.
 			name: "command that the path of a read file depends on",
 			config: prjSource + `
 inputs = {
   doc = try(file("${%[1]s}.txt"), "")
 }
 `,
-			wantRan:          []bool{false},
-			wantUndetermined: 1,
-			wantReason:       reasonNoCommand,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/mod/prj.txt"},
+		},
+		{
+			name:  "command of a local that the path of a read file depends on",
+			files: []string{`f:data/prj.txt:prj`},
+			config: prjSource + `
+locals {
+  name = %[1]s
+  data = file("../data/${local.name}.txt")
+}
+`,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/data/prj.txt"},
+		},
+		{
+			name: "commands of locals that the paths of the other reading functions depend on",
+			files: []string{
+				`f:cfg/prj.hcl:locals {}`,
+				`f:vars/prj.tfvars:x = 1`,
+				`f:prj.hcl:locals {}`,
+			},
+			config: prjSource + `
+locals {
+  name   = %[1]s
+  global = %[2]s
+  cfg    = read_terragrunt_config("../cfg/${local.name}.hcl")
+  vars   = read_tfvars_file("../vars/${local.name}.tfvars")
+  root   = find_in_parent_folders("${local.global}.hcl")
+}
+`,
+			wantRan:       []bool{true, true},
+			wantDependsOn: []string{"/cfg/prj.hcl", "/vars/prj.tfvars", "/prj.hcl"},
+		},
+		{
+			name:  "command that the collection of a for expression that reads files depends on",
+			files: []string{`f:data/prj.txt:prj`},
+			config: prjSource + `
+locals {
+  files = [for name in split(",", %[1]s) : file("../data/${name}.txt")]
+}
+`,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/data/prj.txt"},
+		},
+		{
+			name:  "command that the collection of a template loop that reads files depends on",
+			files: []string{`f:data/prj.txt:prj`},
+			config: prjSource + `
+locals {
+  files = "%%{ for name in [%[1]s] }${file("../data/${name}.txt")}%%{ endfor }"
+}
+`,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/data/prj.txt"},
+		},
+		{
+			name:  "command that the condition of a for expression that reads files depends on",
+			files: []string{`f:data/prj.txt:prj`},
+			config: prjSource + `
+locals {
+  files = [for name in ["prj"] : file("../data/${name}.txt") if %[1]s == "prj"]
+}
+`,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/data/prj.txt"},
+		},
+		{
+			name:  "command of an include that the path of a read file of the include depends on",
+			files: []string{`f:data/prj.txt:prj`},
+			root: `locals {
+  name = %[1]s
+  data = file("${get_parent_terragrunt_dir()}/data/${local.name}.txt")
+}
+`,
+			config: prjSource + `
+include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+`,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/root.hcl", "/data/prj.txt"},
+		},
+		{
+			name:  "command of a configuration that is read that the path of a read file of it depends on",
+			files: []string{`f:data/prj.txt:prj`},
+			root: `locals {
+  name = %[1]s
+  data = file("${get_terragrunt_dir()}/data/${local.name}.txt")
+}
+`,
+			config: prjSource + `
+locals {
+  root = read_terragrunt_config(find_in_parent_folders("root.hcl"))
+}
+`,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/root.hcl", "/data/prj.txt"},
+		},
+		{
+			// The read is determined, so the other command does not run.
+			name:  "command of a local that the path of a read file depends on and another command",
+			files: []string{`f:data/prj.txt:prj`},
+			config: prjSource + `
+locals {
+  name  = %[1]s
+  other = %[2]s
+  data  = file("../data/${local.name}.txt")
+}
+`,
+			wantRan:       []bool{true, false},
+			wantDependsOn: []string{"/data/prj.txt"},
 		},
 		{
 			// The output of the command is known once a fact needs it.
@@ -4790,16 +4897,15 @@ inputs = {
 			wantDependsOn: []string{"/mod/a.txt"},
 		},
 		{
-			// try stops at an argument that is not known, so the read is not
-			// determined.
+			// try stops at an argument that is not known, so the command
+			// runs to determine the read, which try then does not call.
 			name: "command in an argument of try before a read in a for expression",
 			config: prjSource + `
 inputs = {
   docs = [for name in ["a"] : try(%[1]s, file("${name}.txt"))]
 }
 `,
-			wantRan:          []bool{false},
-			wantUndetermined: 1,
+			wantRan: []bool{true},
 		},
 		{
 			name:  "command in a variable of a template that the template does not use",
@@ -4820,10 +4926,8 @@ inputs = {
   doc = templatefile("name.tftpl", { name = %[1]s })
 }
 `,
-			wantRan:          []bool{false},
-			wantDependsOn:    []string{"/mod/name.tftpl"},
-			wantUndetermined: 1,
-			wantReason:       reasonNoCommand,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/mod/name.tftpl", "/mod/prj.txt"},
 		},
 		{
 			// The variable of the for expression hides local, so the local
@@ -4847,10 +4951,8 @@ inputs = {
   doc = templatefile("try.tftpl", { name = %[1]s })
 }
 `,
-			wantRan:          []bool{false},
-			wantDependsOn:    []string{"/mod/try.tftpl"},
-			wantUndetermined: 1,
-			wantReason:       reasonNoCommand,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/mod/try.tftpl"},
 		},
 		{
 			name: "command in a for expression whose variable hides a configuration variable",
@@ -5057,7 +5159,7 @@ inputs = {
 			wantDependsOn: []string{"/root.hcl", "/fallback.txt"},
 		},
 		{
-			// The files that the included file reads are not known.
+			// The included file is read, so the command runs.
 			name: "command in the include of a configuration that is read and that no fact depends on",
 			files: []string{
 				`f:other/unit.hcl:include {
@@ -5074,10 +5176,8 @@ inputs = {
   other = read_terragrunt_config("../other/unit.hcl")
 }
 `,
-			wantRan:          []bool{false},
-			wantDependsOn:    []string{"/other/unit.hcl"},
-			wantUndetermined: 1,
-			wantReason:       reasonNoCommand,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/other/unit.hcl", "/other/prj.hcl", "/other/data.txt"},
 		},
 		{
 			// A configuration that is read is evaluated as a whole.
@@ -5113,9 +5213,8 @@ inputs = {
   doc = file("${%[4]s}.txt")
 }
 `,
-			wantRan:          []bool{false, false, true},
-			wantUndetermined: 1,
-			wantReason:       reasonNoCommand,
+			wantRan:       []bool{false, false, true},
+			wantDependsOn: []string{"/mod/prj.txt"},
 		},
 		{
 			name: "command with cache that the path of a read file depends on and that a fact ran with and without cache",

@@ -627,6 +627,27 @@ terraform {
 			},
 		},
 		{
+			// Terragrunt runs the commands, also where no fact needs them.
+			name: "reads whose paths need the output of commands",
+			layout: []string{
+				`f:data/prod.txt:prod`,
+				`f:cfg/prod.hcl:locals {}`,
+				`f:vars/prod.tfvars:x = 1`,
+				`f:prod.hcl:locals {}`,
+				`f:app/terragrunt.hcl:` + prjSource + `
+locals {
+  name  = run_cmd("--terragrunt-quiet", "echo", "prod")
+  data  = file("../data/${local.name}.txt")
+  cfg   = read_terragrunt_config("../cfg/${local.name}.hcl")
+  vars  = read_tfvars_file("../vars/${local.name}.tfvars")
+  root  = find_in_parent_folders("${local.name}.hcl")
+  files = [for name in split(",", run_cmd("--terragrunt-quiet", "echo", "prod")) : file("../data/${name}.txt")]
+}
+`,
+			},
+			reads: []string{"/cfg/prod.hcl", "/vars/prod.tfvars"},
+		},
+		{
 			name: "values of functions",
 			layout: []string{
 				`f:env/app/terragrunt.hcl:feature "tier" {

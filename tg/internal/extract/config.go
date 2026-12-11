@@ -57,6 +57,11 @@ func (r *run) readConfig(path string) *readConfig {
 		read.err = err
 		return read
 	}
+	// The included files are read too, so the commands that their paths
+	// need run, also in the sweep.
+	sweepCommands := r.sweepCommands
+	r.sweepCommands = true
+	defer func() { r.sweepCommands = sweepCommands }()
 	s := r.newScope(f, path)
 	if err := s.loadIncludes(); err != nil {
 		read.err = err
@@ -92,7 +97,7 @@ func (read *readConfig) value() (cty.Value, []string, error) {
 	switch {
 	case read.err != nil:
 		return cty.DynamicVal, nil, read.err
-	case read.evaluated:
+	case read.evaluated && !read.run.stale(read.reasons):
 		return read.val, read.reasons, nil
 	case read.evaluating || read.scope == nil || read.path == read.run.original:
 		// The configuration reads itself, directly or through other
@@ -225,7 +230,7 @@ func isNull(val cty.Value) bool {
 // that cannot be evaluated are not known. It tells if a part failed, as
 // evalFailing does.
 func (s *scope) configValue() (cty.Value, []string, bool) {
-	if s.configVal != nil {
+	if s.configVal != nil && !s.run.stale(s.configReasons) {
 		return *s.configVal, s.configReasons, s.configFailed
 	}
 	if s.evaluatingConfig {
@@ -335,7 +340,7 @@ func (s *scope) partialConfigValue(parts *configParts) (cty.Value, []string, boo
 // topValue returns the value of the attribute or of the blocks of the file
 // with the given name. It is evaluated once.
 func (s *scope) topValue(name string) *topValue {
-	if top, ok := s.topVals[name]; ok {
+	if top, ok := s.topVals[name]; ok && !s.run.stale(top.reasons) {
 		return top
 	}
 	vals, reasons, failed := s.namedBodyValues(s.file.body, true, name)
@@ -440,7 +445,7 @@ func (s *scope) namedBodyValues(body *hclsyntax.Body, top bool, only string) (ma
 // the files that it includes and merges, and its own defaults override
 // theirs.
 func (s *scope) featureValue() (cty.Value, []string) {
-	if s.featureVal != nil {
+	if s.featureVal != nil && !s.run.stale(s.featureReasons) {
 		return *s.featureVal, s.featureReasons
 	}
 	if s.loadingIncludes {
@@ -449,6 +454,8 @@ func (s *scope) featureValue() (cty.Value, []string) {
 		// not loaded yet.
 		return cty.DynamicVal, []string{"an include block cannot refer to the variable feature"}
 	}
+	// A value that is evaluated again fails only if it fails again.
+	s.featureFailed = false
 
 	var (
 		names    []string
