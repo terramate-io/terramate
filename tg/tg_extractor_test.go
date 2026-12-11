@@ -4314,7 +4314,7 @@ func TestExtractorLoadsAModuleWhoseAutoincludeFileIsNotValid(t *testing.T) {
   x =
 `,
 	})
-	mod, isModule, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
+	mod, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
 	assert.NoError(t, err)
 	assert.IsTrue(t, isModule)
 	assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
