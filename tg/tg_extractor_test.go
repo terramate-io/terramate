@@ -6297,7 +6297,7 @@ include "other" {
 			t.Parallel()
 			s := sandbox.NoGit(t, true)
 			s.BuildTree(append([]string{reader}, tc.layout...))
-			mod, isModule, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
+			mod, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
 			assert.NoError(t, err)
 			assert.IsTrue(t, isModule)
 			for _, file := range tc.wantDependsOn {
@@ -6362,7 +6362,7 @@ terraform {
 `)
 			}
 			s.BuildTree(layout)
-			mod, isModule, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
+			mod, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
 			assert.NoError(t, err)
 			assert.IsTrue(t, isModule)
 			assert.EqualStrings(t, tc.wantSource, mod.Source)
@@ -6395,7 +6395,7 @@ locals {
 		`f:app/a.txt:a`,
 		`f:app/b.txt:b`,
 	})
-	mod, isModule, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
+	mod, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
 	assert.NoError(t, err)
 	assert.IsTrue(t, isModule)
 	// The condition is not known, so the read is not determined.
