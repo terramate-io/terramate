@@ -568,7 +568,9 @@ func TestListChangedTerragruntStacksReadingSymlinkedDirectories(t *testing.T) {
 		// outsideLink is a link to a directory outside of the project.
 		outsideLink string
 		change      string
-		want        RunExpected
+		// remove is a directory to delete, instead of a file to change.
+		remove string
+		want   RunExpected
 	}
 
 	const remote = `terraform {
@@ -605,6 +607,40 @@ locals {
 			},
 			links:  map[string]string{"stack/data": "../shared/data"},
 			change: "shared/other/y.yaml",
+			want:   RunExpected{},
+		},
+		{
+			// Deleting the last file of the target deletes the directory in
+			// a checkout, and the link then points to nothing.
+			name: "fileset of a symlinked directory whose last file was deleted",
+			layout: []string{
+				`s:stack`,
+				`f:stack/terragrunt.hcl:` + remote + `
+locals {
+  files = fileset("${get_terragrunt_dir()}/data", "*.yaml")
+}
+`,
+				`f:shared/data/x.yaml:x: 1`,
+				`f:shared/other/y.yaml:y: 1`,
+			},
+			links:  map[string]string{"stack/data": "../shared/data"},
+			remove: "shared/data",
+			want:   RunExpected{Stdout: nljoin("stack")},
+		},
+		{
+			name: "fileset of a symlinked directory that is gone and a directory deleted elsewhere",
+			layout: []string{
+				`s:stack`,
+				`f:stack/terragrunt.hcl:` + remote + `
+locals {
+  files = fileset("${get_terragrunt_dir()}/data", "*.yaml")
+}
+`,
+				`f:shared/other/y.yaml:y: 1`,
+				`f:shared/keep.txt:keep`,
+			},
+			links:  map[string]string{"stack/data": "../shared/data"},
+			remove: "shared/other",
 			want:   RunExpected{},
 		},
 		{
@@ -665,7 +701,11 @@ locals {
 			s.Git().CommitAll("create the stacks")
 			s.Git().Push("main")
 			s.Git().CheckoutNew("change")
-			test.WriteFile(t, s.RootDir(), tc.change, "# changed")
+			if tc.remove != "" {
+				assert.NoError(t, os.RemoveAll(filepath.Join(s.RootDir(), tc.remove)))
+			} else {
+				test.WriteFile(t, s.RootDir(), tc.change, "# changed")
+			}
 			s.Git().CommitAll("change a file")
 
 			cli := NewCLI(t, s.RootDir(), envWithoutAWSCredentials(t)...)

@@ -77,6 +77,9 @@ type (
 	resolvedDir struct {
 		path  project.Path
 		isDir bool
+		// gone is true if the path is a link to a directory in the project
+		// that does not exist, e.g. because its last file was deleted.
+		gone bool
 	}
 
 	// ChangeConfig is the configuration for the ListChanged method.
@@ -827,15 +830,22 @@ func (m *Manager) tgModuleChanged(
 		// link at the path of the target, so the files of the target are
 		// checked too.
 		dirs := []project.Path{dep}
+		gone := missing
 		if !missing {
-			target, isDir, err := m.resolveDir(dep, depAbsPath)
+			r, err := m.resolveDir(dep, depAbsPath)
 			if err != nil {
 				return false, "", errors.E(ErrListChanged, "checking if Terragrunt module changes", err)
 			}
-			if !isDir {
+			switch {
+			case r.gone:
+				// A link to a directory that is gone: a file deleted there
+				// is a change.
+				dirs = append(dirs, r.path)
+				gone = true
+			case !r.isDir:
 				continue
-			}
-			if target != dep {
+			case r.path != dep:
+				target := r.path
 				dirs = append(dirs, target)
 				if targetTree, ok := m.root.Lookup(target); ok {
 					depTree, depTreeFound = targetTree, true
@@ -847,7 +857,8 @@ func (m *Manager) tgModuleChanged(
 		}
 
 		// The dep is a directory, or it is gone. If it is gone, it was a
-		// directory if a file in it changed: its last file was deleted.
+		// directory if a file in it changed: its last file was deleted. The
+		// same holds for the target of a link that is gone.
 		for _, file := range changedFiles {
 			for _, dir := range dirs {
 				if file.HasDirPrefix(dir.String()) {
@@ -855,7 +866,7 @@ func (m *Manager) tgModuleChanged(
 				}
 			}
 		}
-		if missing {
+		if gone {
 			continue
 		}
 
@@ -933,27 +944,46 @@ func (m *Manager) notDirSource(modDir, source string) (project.Path, bool) {
 // depAbsPath, resolves to when its symbolic links are followed. It is dep if
 // the path has no link. isDir is false if dep is not a directory, or is a
 // link to a directory outside of the project, which change detection does
-// not track.
-func (m *Manager) resolveDir(dep project.Path, depAbsPath string) (target project.Path, isDir bool, err error) {
+// not track. gone is true if dep is a link to a path in the project that
+// does not exist.
+func (m *Manager) resolveDir(dep project.Path, depAbsPath string) (resolvedDir, error) {
 	if r, ok := m.cache.dirs[dep]; ok {
-		return r.path, r.isDir, nil
+		return r, nil
 	}
 	r, err := m.evalDir(dep, depAbsPath)
 	if err != nil {
-		return project.Path{}, false, err
+		return resolvedDir{}, err
 	}
 	if m.cache.dirs == nil {
 		m.cache.dirs = map[project.Path]resolvedDir{}
 	}
 	m.cache.dirs[dep] = r
-	return r.path, r.isDir, nil
+	return r, nil
 }
 
 func (m *Manager) evalDir(dep project.Path, depAbsPath string) (resolvedDir, error) {
+	rootdir := m.cache.realRootDir
+	if rootdir == "" {
+		var err error
+		rootdir, err = filepath.EvalSymlinks(m.root.HostDir())
+		if err != nil {
+			return resolvedDir{}, errors.E(err, "evaluating symlinks in %q", m.root.HostDir())
+		}
+		m.cache.realRootDir = rootdir
+	}
+	inProject := func(path string) bool {
+		return path == rootdir || strings.HasPrefix(path, rootdir+string(filepath.Separator))
+	}
+
 	resolved, err := filepath.EvalSymlinks(depAbsPath)
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		// A link to nothing.
-		return resolvedDir{}, nil
+		// A link to nothing. Its target is gone, e.g. a directory whose
+		// last file was deleted, and a file deleted there is a change.
+		target, ok := danglingTarget(depAbsPath)
+		if !ok || !inProject(target) {
+			return resolvedDir{}, nil
+		}
+		return resolvedDir{path: project.PrjAbsPath(rootdir, target), gone: true}, nil
 	}
 	if err != nil {
 		return resolvedDir{}, errors.E(err, "evaluating symlinks in %q", depAbsPath)
@@ -966,15 +996,7 @@ func (m *Manager) evalDir(dep project.Path, depAbsPath string) (resolvedDir, err
 		return resolvedDir{}, nil
 	}
 
-	rootdir := m.cache.realRootDir
-	if rootdir == "" {
-		rootdir, err = filepath.EvalSymlinks(m.root.HostDir())
-		if err != nil {
-			return resolvedDir{}, errors.E(err, "evaluating symlinks in %q", m.root.HostDir())
-		}
-		m.cache.realRootDir = rootdir
-	}
-	if resolved != rootdir && !strings.HasPrefix(resolved, rootdir+string(filepath.Separator)) {
+	if !inProject(resolved) {
 		printer.Stderr.WarnWithDetails(
 			"Terramate change detection cannot track files outside the project. Ignoring",
 			errors.E("The directory %s links to %q, which is outside project root %q", dep, resolved, rootdir),
@@ -982,6 +1004,34 @@ func (m *Manager) evalDir(dep project.Path, depAbsPath string) (resolvedDir, err
 		return resolvedDir{}, nil
 	}
 	return resolvedDir{path: project.PrjAbsPath(rootdir, resolved), isDir: true}, nil
+}
+
+// danglingTarget returns the path that the link at path points to, whose
+// target does not exist, with the links of its existing part followed. It
+// returns false if path is no link.
+func danglingTarget(path string) (string, bool) {
+	link, err := os.Readlink(path)
+	if err != nil {
+		return "", false
+	}
+	if !filepath.IsAbs(link) {
+		link = filepath.Join(filepath.Dir(path), link)
+	}
+	// Follow the links of the part of the target that exists: the rest
+	// does not exist, so it has no links.
+	existing, rest := filepath.Clean(link), ""
+	for {
+		resolved, err := filepath.EvalSymlinks(existing)
+		if err == nil {
+			return filepath.Join(resolved, rest), true
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			return "", false
+		}
+		rest = filepath.Join(filepath.Base(existing), rest)
+		existing = parent
+	}
 }
 
 // notDirSourceChanged tells why the Terragrunt module, whose local source src
