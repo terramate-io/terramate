@@ -174,7 +174,7 @@ func (c *readCollector) Enter(node hclsyntax.Node) hcl.Diagnostics {
 		if !isTrackedFunc(node.Name) {
 			break
 		}
-		read := readCall{call: node, root: c.attr, scoped: usesScopedVariable(node)}
+		read := readCall{call: node, root: c.attr, scoped: usesScopedVariable(node, c.fors)}
 		if read.scoped && len(c.fors) > 0 {
 			// The variable is most likely the one of a for expression.
 			read.root = c.fors[0]
@@ -194,12 +194,20 @@ func (c *readCollector) Exit(node hclsyntax.Node) hcl.Diagnostics {
 }
 
 // usesScopedVariable tells if the path of the call depends on a variable that
-// is not one of the variables of a configuration.
-func usesScopedVariable(call *hclsyntax.FunctionCallExpr) bool {
+// is not one of the variables of a configuration. A variable of one of the
+// for expressions around the call is scoped, even if it has the name of a
+// variable of the configuration.
+func usesScopedVariable(call *hclsyntax.FunctionCallExpr, fors []*hclsyntax.ForExpr) bool {
 	for i := 0; i < len(call.Args) && i < pathArgs(call.Name); i++ {
 		for _, traversal := range call.Args[i].Variables() {
-			if _, ok := knownRoots[traversal.RootName()]; !ok {
+			root := traversal.RootName()
+			if _, ok := knownRoots[root]; !ok {
 				return true
+			}
+			for _, expr := range fors {
+				if root == expr.KeyVar || root == expr.ValVar {
+					return true
+				}
 			}
 		}
 	}

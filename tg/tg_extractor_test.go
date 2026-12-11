@@ -389,6 +389,33 @@ inputs = {
 			},
 		},
 		{
+			name: "module depends on the files read through a for variable named like a configuration variable",
+			layout: []string{
+				`f:abc/a.txt:a`,
+				`f:abc/b.txt:b`,
+				`f:abc/terragrunt.hcl:` + prjSource + `
+locals {
+  unused = "c.txt"
+}
+
+inputs = {
+  docs  = [for local in ["a.txt"] : file(local)]
+  other = [for k, include in { b = "b.txt" } : file(include)]
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+						DependsOn:  paths("/abc/a.txt", "/abc/b.txt"),
+					},
+				},
+			},
+		},
+		{
 			name: "module depends on the files that a configuration it reads depends on",
 			layout: []string{
 				`f:data.txt:data`,
