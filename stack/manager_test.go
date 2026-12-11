@@ -15,6 +15,7 @@ import (
 	"github.com/terramate-io/terramate/stack"
 	"github.com/terramate-io/terramate/test"
 	. "github.com/terramate-io/terramate/test/hclwrite/hclutils"
+	"github.com/terramate-io/terramate/tf"
 )
 
 type repository struct {
@@ -1847,5 +1848,41 @@ func TestListChangedLocalModules(t *testing.T) {
 			assert.NoError(t, err)
 			assertChangedStacks(t, tc.want, report.Stacks)
 		})
+	}
+}
+
+func TestListChangedParsesEachModuleOnce(t *testing.T) {
+	// Not parallel: it replaces the package-level parse function.
+	base := sharedModulesLayout()
+	for name, content := range twoPathsLayout() {
+		base["two/"+name] = content
+	}
+
+	parsed := map[string]int{}
+	restore := stack.SetParseModules(func(path string) ([]tf.Module, error) {
+		parsed[path]++
+		return tf.ParseModules(path)
+	})
+	defer restore()
+
+	for _, changes := range []map[string]string{
+		{"docs/README.md": "# docs changed"},
+		{"modules/leaf/main.tf": "# leaf changed"},
+		{"two/modules/shared/main.tf": "# shared changed"},
+	} {
+		repodir := localModulesRepo(t, base, changes)
+		m := newManager(t, repodir)
+
+		clear(parsed)
+
+		_, err := m.ListChanged(stack.ChangeConfig{BaseRef: defaultBranch})
+		assert.NoError(t, err)
+
+		assert.IsTrue(t, len(parsed) > 0, "no files parsed")
+		for path, count := range parsed {
+			if count > 1 {
+				t.Errorf("changes %v: %s parsed %d times", changes, path, count)
+			}
+		}
 	}
 }

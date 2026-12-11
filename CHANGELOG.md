@@ -20,6 +20,13 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
 - Backward compatibility in versions `0.0.z` is **not guaranteed** when `z` is increased.
 - Backward compatibility in versions `0.y.z` is **not guaranteed** when `y` is increased.
 
+## Unreleased
+
+### Fixed
+
+- Fix change detection missing a changed local Terraform module when two modules call different modules with the same relative source, e.g. `../common`.
+- Fix change detection parsing a local Terraform module again for every stack that uses it. Each module is now checked once per command.
+
 ## 0.17.4
 
 ### Fixed

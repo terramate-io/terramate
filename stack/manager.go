@@ -64,7 +64,23 @@ type (
 		Stack  *config.Stack
 		Reason string // Reason why this entry was returned.
 	}
+
+	// moduleChangeCache holds the result of checking each local module, by
+	// its absolute path, during a single ListChanged call. Without it, a
+	// module shared by many stacks is parsed again for every stack.
+	moduleChangeCache map[string]moduleChange
+
+	// moduleChange is the result of checking a local module for changes.
+	moduleChange struct {
+		changed bool
+		// childReason is the reason of the nested module call that changed.
+		// It is empty if the module itself has changed files.
+		childReason string
+	}
 )
+
+// parseModules is a variable so tests can count how often files are parsed.
+var parseModules = tf.ParseModules
 
 // List errors
 const (
@@ -279,6 +295,8 @@ func (m *Manager) ListChanged(cfg ChangeConfig) (*Report, error) {
 		return nil, err
 	}
 
+	modCache := moduleChangeCache{}
+
 rangeStacks:
 	for _, stackEntry := range allstacks {
 		stack := stackEntry.Stack
@@ -311,13 +329,13 @@ rangeStacks:
 
 			tfpath := filepath.Join(stack.HostDir(m.root), fname)
 
-			modules, err := tf.ParseModules(tfpath)
+			modules, err := parseModules(tfpath)
 			if err != nil {
 				return errors.E(ErrListChanged, "parsing modules", err)
 			}
 
 			for _, mod := range modules {
-				changed, why, err := m.tfModuleChanged(mod, stack.HostDir(m.root), cfg.BaseRef, make(map[string]bool))
+				changed, why, err := m.tfModuleChanged(mod, stack.HostDir(m.root), cfg.BaseRef, modCache)
 				if err != nil {
 					return errors.E(ErrListChanged, err, "checking module %q", mod.Source)
 				}
@@ -364,7 +382,7 @@ rangeStacks:
 			// terragrunt module is not a root module
 			continue
 		}
-		changed, why, err := m.tgModuleChanged(stack, tgMod, cfg.BaseRef, stackSet)
+		changed, why, err := m.tgModuleChanged(stack, tgMod, cfg.BaseRef, stackSet, modCache)
 		if err != nil {
 			return nil, errors.E(ErrListChanged, err, "checking if Terragrunt module changes")
 		}
@@ -561,16 +579,30 @@ func (m *Manager) filesApply(dir project.Path, apply func(fname string) error) (
 }
 
 // tfModuleChanged recursively check if the Terraform module mod or any of the modules it
-// uses has changed. All .tf files of the module are parsed and this function is
-// called recursively. The visited keep track of the modules already parsed to
-// avoid infinite loops.
+// uses has changed. All .tf files of the module are parsed and the nested
+// module calls are checked recursively. Results are memoized in cache.
 func (m *Manager) tfModuleChanged(
-	mod tf.Module, basedir string, gitBaseRef string, visited map[string]bool,
+	mod tf.Module, basedir string, gitBaseRef string, cache moduleChangeCache,
 ) (changed bool, why string, err error) {
+	res, _, err := m.checkTFModule(mod, basedir, gitBaseRef, map[string]bool{}, cache)
+	if err != nil {
+		return false, "", err
+	}
+	return res.changed, res.reason(mod.Source), nil
+}
+
+// checkTFModule implements tfModuleChanged. The visited set holds the
+// absolute paths of the modules entered in the current traversal and guards
+// against cycles. It returns complete=false if the guard skipped a module in
+// this subtree: the result then depends on where the traversal started and
+// is not cached.
+func (m *Manager) checkTFModule(
+	mod tf.Module, basedir string, gitBaseRef string, visited map[string]bool, cache moduleChangeCache,
+) (res moduleChange, complete bool, err error) {
 	if !mod.IsLocal() {
 		// if the source is a remote path (URL, VCS path, S3 bucket, etc) then
 		// we assume it's not changed.
-		return false, "", nil
+		return moduleChange{}, true, nil
 	}
 
 	modAbsPath := filepath.Join(basedir, mod.Source)
@@ -580,13 +612,19 @@ func (m *Manager) tfModuleChanged(
 			"module at %q references path %s (abspath %s) outside of the project root",
 			basedir, mod.Source, modAbsPath,
 		))
-		return false, "", nil
+		return moduleChange{}, true, nil
+	}
+
+	if cached, ok := cache[modAbsPath]; ok {
+		return cached, true, nil
 	}
 
 	// The key is the absolute path because the same relative source can
 	// refer to different modules depending on the caller.
 	if visited[modAbsPath] {
-		return false, "", nil
+		// A module visited before in this traversal is either unchanged or
+		// still being checked (a cycle). Either way it adds nothing here.
+		return moduleChange{}, false, nil
 	}
 
 	modPath := project.PrjAbsPath(m.root.HostDir(), modAbsPath)
@@ -596,44 +634,49 @@ func (m *Manager) tfModuleChanged(
 	// TODO(i4k): resolve symlinks
 
 	if err != nil || !st.IsDir() {
-		return false, "", errors.E("\"source\" path %q is not a directory", modAbsPath)
+		return moduleChange{}, false, errors.E("\"source\" path %q is not a directory", modAbsPath)
 	}
 
 	changedFiles, err := m.changedFiles(gitBaseRef)
 	if err != nil {
-		return false, "", err
+		return moduleChange{}, false, err
 	}
 	for _, changedFile := range changedFiles {
 		if changedFile.HasDirPrefix(modPath.String()) {
-			return true, fmt.Sprintf("module %q has unmerged changes", mod.Source), nil
+			res = moduleChange{changed: true}
+			cache[modAbsPath] = res
+			return res, true, nil
 		}
 	}
 
 	visited[modAbsPath] = true
+	complete = true
 
 	err = m.filesApply(modPath, func(fname string) error {
-		if changed {
+		if res.changed {
 			return nil
 		}
 		if !hasTFExt(fname) {
 			return nil
 		}
 
-		modules, err := tf.ParseModules(filepath.Join(modAbsPath, fname))
+		modules, err := parseModules(filepath.Join(modAbsPath, fname))
 		if err != nil {
 			return errors.E(err, "parsing module %q", mod.Source)
 		}
 
 		for _, mod2 := range modules {
-			var reason string
-
-			changed, reason, err = m.tfModuleChanged(mod2, modAbsPath, gitBaseRef, visited)
+			child, childComplete, err := m.checkTFModule(mod2, modAbsPath, gitBaseRef, visited, cache)
 			if err != nil {
 				return err
 			}
+			complete = complete && childComplete
 
-			if changed {
-				why = fmt.Sprintf("%s%s changed because %s ", why, mod.Source, reason)
+			if child.changed {
+				res = moduleChange{
+					changed:     true,
+					childReason: child.reason(mod2.Source),
+				}
 				return nil
 			}
 		}
@@ -642,10 +685,30 @@ func (m *Manager) tfModuleChanged(
 	})
 
 	if err != nil {
-		return false, "", err
+		return moduleChange{}, false, err
 	}
 
-	return changed, fmt.Sprintf("module %q changed because %s", mod.Source, why), nil
+	// An unchanged result is only final if nothing was skipped by the cycle
+	// guard. A changed result found after a skip may name a different path
+	// than a traversal starting elsewhere would, so it is not cached either.
+	if complete {
+		cache[modAbsPath] = res
+	}
+	return res, complete, nil
+}
+
+// reason renders why a changed module, called with the given source, changed.
+// The source is the one written by the caller, so a cached result is
+// rendered for each caller.
+func (c moduleChange) reason(source string) string {
+	if !c.changed {
+		return ""
+	}
+	if c.childReason == "" {
+		return fmt.Sprintf("module %q has unmerged changes", source)
+	}
+	why := fmt.Sprintf("%s changed because %s ", source, c.childReason)
+	return fmt.Sprintf("module %q changed because %s", source, why)
 }
 
 func hasTFExt(fname string) bool {
@@ -669,10 +732,11 @@ func (m *Manager) changedFiles(gitBaseRef string, dirtyFiles ...project.Path) (p
 
 func (m *Manager) tgModuleChanged(
 	stack *config.Stack, tgMod *tg.Module, gitBaseRef string, stackSet map[project.Path]Entry,
+	modCache moduleChangeCache,
 ) (changed bool, why string, err error) {
 	tfMod := tf.Module{Source: tgMod.Source}
 	if tfMod.IsLocal() {
-		changed, why, err := m.tfModuleChanged(tfMod, project.AbsPath(m.root.HostDir(), tgMod.Path.String()), gitBaseRef, make(map[string]bool))
+		changed, why, err := m.tfModuleChanged(tfMod, project.AbsPath(m.root.HostDir(), tgMod.Path.String()), gitBaseRef, modCache)
 		if err != nil {
 			return false, "", errors.E(ErrListChanged, err, "checking if Terraform module changes (in Terragrunt context)")
 		}
@@ -733,7 +797,7 @@ func (m *Manager) tgModuleChanged(
 				continue
 			}
 
-			changed, why, err := m.tgModuleChanged(stack, depTgMod, gitBaseRef, stackSet)
+			changed, why, err := m.tgModuleChanged(stack, depTgMod, gitBaseRef, stackSet, modCache)
 			if err != nil {
 				return false, "", errors.E(ErrListChanged, "checking if Terragrunt module changes", err)
 			}
