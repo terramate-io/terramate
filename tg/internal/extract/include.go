@@ -39,6 +39,10 @@ type include struct {
 	expose   bool
 	strategy string
 
+	// exposeReasons tell why it is not known if the include is exposed.
+	// They are nil if it is known.
+	exposeReasons []string
+
 	// scope evaluates the included file for the including configuration.
 	scope *scope
 }
@@ -65,10 +69,19 @@ func (s *scope) loadIncludes() error {
 		inc.path = resolvePath(filepath.Dir(s.cfgPath), path)
 
 		if exposeAttr := attr(block, "expose"); exposeAttr != nil {
-			inc.expose, err = s.needBool(exposeAttr, "include.expose", false)
-			if err != nil {
+			expose, isSet, failed, err := s.needOptionalBoolFailing(exposeAttr, "include.expose")
+			switch {
+			case failed:
+				return failure(err)
+			case errors.IsKind(err, ErrUndetermined):
+				// Whether the include is exposed changes no fact, only
+				// the values of the variable include, which are then not
+				// known.
+				inc.exposeReasons = []string{undeterminedOf(err).Reason}
+			case err != nil:
 				return err
 			}
+			inc.expose = isSet && expose
 		}
 		if strategyAttr := attr(block, "merge_strategy"); strategyAttr != nil {
 			strategy, isSet, err := s.needOptionalString(strategyAttr, "include.merge_strategy")
@@ -188,6 +201,9 @@ func (s *scope) includeValue(refs []hcl.Traversal) (cty.Value, []string, bool) {
 	}
 
 	if isBare {
+		if bare.exposeReasons != nil {
+			return cty.DynamicVal, bare.exposeReasons, false
+		}
 		if !bare.expose {
 			// Terragrunt sets the variable to null, so that a reference
 			// to a value of the include fails, as it does in Terragrunt.
@@ -202,6 +218,11 @@ func (s *scope) includeValue(refs []hcl.Traversal) (cty.Value, []string, bool) {
 	)
 	for name, incParts := range parts {
 		inc, ok := byName[name]
+		if ok && inc.exposeReasons != nil {
+			exposed[name] = cty.DynamicVal
+			reasons = append(reasons, inc.exposeReasons...)
+			continue
+		}
 		if !ok || !inc.expose {
 			continue
 		}
@@ -606,21 +627,9 @@ func mayBeVarFile(arg cty.Value) bool {
 	return false
 }
 
-// needBool evaluates the expression of attr, which a fact depends on, as a
-// boolean. An attribute that is null is not set, so it has its default def.
-func (s *scope) needBool(attr *hclsyntax.Attribute, what string, def bool) (bool, error) {
-	val, isSet, err := s.needOptionalBool(attr, what)
-	if err != nil {
-		return false, err
-	}
-	if !isSet {
-		return def, nil
-	}
-	return val, nil
-}
-
-// needOptionalBool does what needBool does, and tells if the attribute is
-// set instead of giving it a default.
+// needOptionalBool evaluates the expression of attr, which a fact depends
+// on, as a boolean, and tells if it is set. An attribute that is null is not
+// set.
 func (s *scope) needOptionalBool(attr *hclsyntax.Attribute, what string) (val, isSet bool, err error) {
 	val, isSet, _, err = s.needOptionalBoolFailing(attr, what)
 	return val, isSet, err

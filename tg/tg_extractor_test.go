@@ -3887,6 +3887,67 @@ dependency "vpc" {
 // from it. A source or a dependency built from it is an error, not a value
 // that Terramate does not know. try catches the failure, and the include as
 // a whole is null.
+func TestExtractorLoadsAnIncludeWhoseExposeIsNotKnown(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		expose string
+		// wantErr tells that the load fails, as Terragrunt fails on the
+		// value.
+		wantErr bool
+	}{
+		{
+			name:   "expose that a call of AWS gives",
+			expose: `get_aws_account_id() != ""`,
+		},
+		{
+			name:   "expose that a function not known to Terramate gives",
+			expose: `function_of_the_future()`,
+		},
+		{
+			name:    "expose that fails",
+			expose:  `tobool("maybe")`,
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.New(t)
+			s.BuildTree([]string{
+				`f:root.hcl:locals {
+  name = "doc"
+}
+`,
+				`f:app/terragrunt.hcl:include "root" {
+  path   = find_in_parent_folders("root.hcl")
+  expose = ` + tc.expose + `
+}
+` + prjSource + `
+locals {
+  doc = file("${include.root.locals.name}.txt")
+}
+`,
+			})
+			mod, isModule, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false)
+			if tc.wantErr {
+				assert.Error(t, err, "the load must fail on the expose")
+				return
+			}
+			assert.NoError(t, err)
+			assert.IsTrue(t, isModule, "the configuration is a module")
+			assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
+			assert.IsTrue(t, slices.Contains(mod.DependsOn, project.NewPath("/root.hcl")),
+				"the module does not depend on /root.hcl, only on %v", mod.DependsOn)
+			// Whether the include is exposed is not known, so the values
+			// of the include are not known.
+			assert.EqualInts(t, 1, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
+			assert.IsTrue(t, strings.Contains(mod.UndeterminedReads[0].Reason, "cannot determine include.expose"),
+				"the reason %q does not tell about include.expose", mod.UndeterminedReads[0].Reason)
+		})
+	}
+}
+
 func TestExtractorFailsOnAnIncludeThatIsNotExposed(t *testing.T) {
 	t.Parallel()
 
