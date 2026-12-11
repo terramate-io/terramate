@@ -272,6 +272,9 @@ func findConfigFiles(dir string) ([]string, error) {
 	if files.TgRootFile != "" {
 		cfgfiles = append(cfgfiles, filepath.Join(dir, files.TgRootFile))
 	}
+	if files.TgUnreadRootFile != "" {
+		WarnUnreadRootFile(dir, files.TgRootFile, files.TgUnreadRootFile)
+	}
 	for _, subdir := range files.Dirs {
 		found, err := findConfigFiles(filepath.Join(dir, subdir))
 		if err != nil {

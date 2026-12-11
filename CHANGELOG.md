@@ -67,6 +67,9 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
 - Fix an error when a Terragrunt module reads a config with `read_terragrunt_config()` that uses the outputs of a `dependency` block.
 - Fix stacks with a Terragrunt stack file (`terragrunt.stack.hcl`) never being reported as changed.
   - Terramate does not read stack files yet. Such a stack is reported as changed, with a warning, whenever any file changed.
+- Fix Terramate reading `terragrunt.hcl.json` instead of `terragrunt.hcl` in a directory with both, depending on the file system.
+  - A warning is shown, because Terragrunt before v1.2.3 reads `terragrunt.hcl.json` when it runs in that directory.
+- Fix Terragrunt change detection being off by default when the stacks only have `terragrunt.hcl.json` files.
 
 ## 0.17.4
 

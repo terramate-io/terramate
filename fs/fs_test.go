@@ -90,3 +90,39 @@ func TestListTerramateFiles(t *testing.T) {
 		}
 	}
 }
+
+// In a directory with both default Terragrunt configuration files,
+// terragrunt.hcl takes precedence, whatever the order of the listing.
+func TestListResultTerragruntRootFilePrecedence(t *testing.T) {
+	t.Parallel()
+
+	for _, order := range [][]string{
+		{"terragrunt.hcl", "terragrunt.hcl.json"},
+		{"terragrunt.hcl.json", "terragrunt.hcl"},
+	} {
+		var got fs.ListResult
+		for _, name := range order {
+			got.AddFile(name)
+		}
+		assert.EqualStrings(t, "terragrunt.hcl", got.TgRootFile, "order %v", order)
+		assert.EqualStrings(t, "terragrunt.hcl.json", got.TgUnreadRootFile, "order %v", order)
+		assert.EqualInts(t, 0, len(got.OtherFiles), "order %v", order)
+	}
+
+	for _, name := range []string{"terragrunt.hcl", "terragrunt.hcl.json"} {
+		var got fs.ListResult
+		got.AddFile(name)
+		assert.EqualStrings(t, name, got.TgRootFile)
+		assert.EqualStrings(t, "", got.TgUnreadRootFile)
+	}
+
+	s := sandbox.NoGit(t, false)
+	s.BuildTree([]string{
+		"f:terragrunt.hcl.json:{}",
+		"f:terragrunt.hcl:",
+	})
+	got, err := fs.ListTerramateFiles(s.RootDir())
+	assert.NoError(t, err)
+	assert.EqualStrings(t, "terragrunt.hcl", got.TgRootFile)
+	assert.EqualStrings(t, "terragrunt.hcl.json", got.TgUnreadRootFile)
+}

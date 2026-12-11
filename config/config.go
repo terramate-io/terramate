@@ -860,6 +860,9 @@ func (root *Root) loadTree(parentTree *Tree, cfgdir string, hclOpts ...hcl.Optio
 		parentTree.TgRootFile = filesResult.TgRootFile
 	}
 
+	if filesResult.TgUnreadRootFile != "" && root.loadTerragruntModules {
+		tg.WarnUnreadRootFile(cfgdir, filesResult.TgRootFile, filesResult.TgUnreadRootFile)
+	}
 	if filesResult.TgRootFile != "" && root.loadTerragruntModules {
 		parentTree.terragruntModuleLoadFinished = make(chan struct{})
 		root.tgTaskChan <- parentTree

@@ -771,3 +771,70 @@ func TestListChangedTerragruntStackFiles(t *testing.T) {
 		})
 	}
 }
+
+// Terramate reads terragrunt.hcl in a directory that also has a
+// terragrunt.hcl.json, as Terragrunt 1.2.3 and later do, and warns that older
+// versions read the other file. A stack configured only with a
+// terragrunt.hcl.json is a Terragrunt stack, too.
+func TestListChangedTerragruntConfigFileNames(t *testing.T) {
+	t.Parallel()
+
+	modules := []string{
+		`f:modules/hcl/main.tf:# module`,
+		`f:modules/json/main.tf:# module`,
+	}
+	hclConfig := Block("terraform", Str("source", "../modules/hcl")).String()
+	const jsonConfig = `{"terraform": {"source": "../modules/json"}}`
+
+	type testcase struct {
+		name   string
+		layout []string
+		change string
+		want   RunExpected
+	}
+
+	for _, tc := range []testcase{
+		{
+			name: "both files, a change to the module of terragrunt.hcl",
+			layout: []string{
+				`s:both`,
+				`f:both/terragrunt.hcl:` + hclConfig,
+				`f:both/terragrunt.hcl.json:` + jsonConfig,
+			},
+			change: "modules/hcl/main.tf",
+			want: RunExpected{
+				Stdout: nljoin("both"),
+				StderrRegexes: []string{
+					`Warning: Terramate reads terragrunt\.hcl and not terragrunt\.hcl\.json`,
+					`Terragrunt before 1\.2\.3 reads terragrunt\.hcl\.json`,
+				},
+			},
+		},
+		{
+			name: "only terragrunt.hcl.json, a change to its module",
+			layout: []string{
+				`s:json`,
+				`f:json/terragrunt.hcl.json:` + jsonConfig,
+			},
+			change: "modules/json/main.tf",
+			want: RunExpected{
+				Stdout: nljoin("json"),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := sandbox.New(t)
+			s.BuildTree(append(tc.layout, modules...))
+			s.Git().CommitAll("create the stacks")
+			s.Git().Push("main")
+			s.Git().CheckoutNew("change")
+			test.WriteFile(t, s.RootDir(), tc.change, "# changed")
+			s.Git().CommitAll("change a file")
+
+			cli := NewCLI(t, s.RootDir())
+			AssertRunResult(t, cli.Run("list", "--changed"), tc.want)
+		})
+	}
+}
