@@ -26,6 +26,11 @@ import (
 // command that a configuration runs with run_cmd.
 const spyCommand = "tg-test-spy"
 
+// countSpyCommand is the first argument that makes the test binary act as a
+// command that appends a line to the file named by its second argument and
+// prints its last argument, so that the lines count its runs.
+const countSpyCommand = "tg-test-count-spy"
+
 // envSpyCommand is the first argument that makes the test binary act as a
 // command that prints the environment variable named by its second argument.
 const envSpyCommand = "tg-test-env-spy"
@@ -37,6 +42,21 @@ func TestMain(m *testing.M) {
 	if len(os.Args) == 4 && os.Args[1] == spyCommand {
 		// The spy leaves a marker file and prints its last argument.
 		if err := os.WriteFile(os.Args[2], nil, 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(os.Args[3])
+		os.Exit(0)
+	}
+	if len(os.Args) == 4 && os.Args[1] == countSpyCommand {
+		f, err := os.OpenFile(os.Args[2], os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err == nil {
+			_, err = fmt.Fprintln(f, "ran")
+			if closeErr := f.Close(); err == nil {
+				err = closeErr
+			}
+		}
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -6380,4 +6400,38 @@ terraform {
 				"the module does not depend on /app/cfg.hcl, only on %v", mod.DependsOn)
 		})
 	}
+}
+
+// The sweep runs a command without cache that the path of a read needs, as
+// Terragrunt runs it, and evaluates the for expression of the read again to
+// tell if it skipped the read. That evaluation must not run the command
+// again: Terragrunt runs it for each evaluation of the configuration, and
+// the extractor evaluates the expression once.
+func TestExtractorRunsACommandWithoutCacheOnceForASweptLoop(t *testing.T) {
+	t.Parallel()
+
+	exe, err := os.Executable()
+	assert.NoError(t, err)
+	s := sandbox.NoGit(t, true)
+	counter := filepath.Join(s.RootDir(), "counter")
+	s.BuildTree([]string{
+		`f:app/terragrunt.hcl:` + prjSource + `
+locals {
+  files = [for f in split(",", run_cmd("--terragrunt-no-cache", ` +
+			fmt.Sprintf("%q, %q, %q", filepath.ToSlash(exe), countSpyCommand, filepath.ToSlash(counter)) +
+			`, "a.txt,b.txt")) : file(f) if get_working_dir() != ""]
+}
+`,
+		`f:app/a.txt:a`,
+		`f:app/b.txt:b`,
+	})
+	mod, isModule, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
+	assert.NoError(t, err)
+	assert.IsTrue(t, isModule)
+	// The condition is not known, so the read is not determined.
+	assert.EqualInts(t, 1, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
+
+	runs, err := os.ReadFile(counter)
+	assert.NoError(t, err)
+	assert.EqualInts(t, 1, strings.Count(string(runs), "ran"), "the runs of the command")
 }
