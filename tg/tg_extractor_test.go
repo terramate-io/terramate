@@ -2320,7 +2320,8 @@ terraform {
 
 // A dependency that cannot be determined only matters where the dependencies
 // are needed. Where they are not triggers of the module, the module is
-// loaded with the rest of its facts.
+// loaded with the rest of its facts. A dependency block is told apart from a
+// path of dependencies.paths, which only orders the module.
 func TestExtractorLoadsAModuleWhoseDependenciesAreNotKnown(t *testing.T) {
 	t.Parallel()
 
@@ -2329,6 +2330,7 @@ func TestExtractorLoadsAModuleWhoseDependenciesAreNotKnown(t *testing.T) {
 		config     string
 		wantReason string
 		wantAfter  project.Paths
+		wantBlock  bool
 	}
 
 	for _, tc := range []testcase{
@@ -2344,6 +2346,7 @@ dependency "db" {
 `,
 			wantReason: "cannot determine dependency.vpc.config_path: Terramate does not call AWS for get_aws_account_id",
 			wantAfter:  paths("/db"),
+			wantBlock:  true,
 		},
 		{
 			name: "enabled",
@@ -2353,6 +2356,7 @@ dependency "db" {
 }
 `,
 			wantReason: "cannot determine dependency.vpc.enabled: Terramate does not call AWS for get_aws_account_id",
+			wantBlock:  true,
 		},
 		{
 			name: "dependencies.paths",
@@ -2386,6 +2390,8 @@ locals {
 			assert.EqualInts(t, 1, len(mod.UnresolvedDependencies))
 			assert.EqualStrings(t, tc.wantReason, mod.UnresolvedDependencies[0].Reason)
 			assert.EqualStrings(t, "terragrunt.hcl", filepath.Base(mod.UnresolvedDependencies[0].Range.Filename))
+			assert.IsTrue(t, mod.UnresolvedDependencies[0].DependencyBlock == tc.wantBlock,
+				"want a dependency block: %t", tc.wantBlock)
 
 			// The dependencies are triggers of the module.
 			_, _, err = tg.LoadModule(s.RootDir(), dir, "terragrunt.hcl", true)

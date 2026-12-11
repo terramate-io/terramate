@@ -46,9 +46,9 @@ type (
 		Absent project.Paths `json:"absent,omitempty"`
 
 		// UnresolvedDependencies are the places where a dependency of the
-		// module cannot be determined, so After and DependencyBlocks are
-		// incomplete. Change detection does not need them; ordering the
-		// modules does.
+		// module cannot be determined, so After, and DependencyBlocks if
+		// one is a dependency block, are incomplete. Change detection does
+		// not need them; ordering the modules does.
 		UnresolvedDependencies []UnresolvedDependency `json:"unresolved_dependencies,omitempty"`
 
 		// Env are the environment variables that the configuration of the
@@ -87,6 +87,11 @@ type (
 
 		// Reason tells why the dependency is not known.
 		Reason string `json:"reason"`
+
+		// DependencyBlock tells if the dependency is a dependency block,
+		// whose outputs the module can read. Otherwise it is a path of
+		// dependencies.paths, which only orders the module.
+		DependencyBlock bool `json:"dependency_block"`
 	}
 
 	// Env is the environment that Terragrunt runs with, where it differs from
