@@ -65,6 +65,8 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
   This slowed down every command when the `tofu` binary found in `PATH` is slow to start, e.g. a version manager shim.
 - Fix a crash when a Terragrunt module includes a file outside of the Terramate project.
 - Fix an error when a Terragrunt module reads a config with `read_terragrunt_config()` that uses the outputs of a `dependency` block.
+- Fix stacks with a Terragrunt stack file (`terragrunt.stack.hcl`) never being reported as changed.
+  - Terramate does not read stack files yet. Such a stack is reported as changed, with a warning, whenever any file changed.
 
 ## 0.17.4
 

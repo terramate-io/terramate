@@ -43,6 +43,10 @@ type (
 			// undeterminedReads are the Terragrunt modules that were already
 			// warned about, because they read files whose paths are not known.
 			undeterminedReads map[project.Path]struct{}
+
+			// stackFiles are the Terragrunt stack files that were already
+			// warned about.
+			stackFiles map[project.Path]struct{}
 		}
 	}
 
@@ -359,6 +363,20 @@ rangeStacks:
 		}
 
 		stackTree, _ := m.root.Lookup(stack.Dir)
+		if stackTree.HasTerragruntStackFile() {
+			// Terramate does not read Terragrunt stack files yet, so it cannot
+			// tell which units, modules and files the stack uses. Any change
+			// can change the stack.
+			stackFile := project.NewPath(path.Join(stack.Dir.String(), config.TerragruntStackFile))
+			m.warnTerragruntStackFile(stack.Dir, stackFile)
+			stack.IsChanged = true
+			stackSet[stack.Dir] = Entry{
+				Stack:  stack,
+				Reason: fmt.Sprintf("stack changed because Terramate does not read the Terragrunt stack file %q", stackFile),
+			}
+			continue rangeStacks
+		}
+
 		if !stackTree.IsTerragruntModule() {
 			continue
 		}
@@ -834,6 +852,24 @@ func (m *Manager) warnUndeterminedReads(tgMod *tg.Module) {
 				tgMod.Path, m.undeterminedReadPosition(read), read.Reason),
 		)
 	}
+}
+
+// warnTerragruntStackFile warns, once per file, that Terramate does not read
+// the Terragrunt stack file of a stack.
+func (m *Manager) warnTerragruntStackFile(stackDir, stackFile project.Path) {
+	if _, ok := m.cache.stackFiles[stackFile]; ok {
+		return
+	}
+	if m.cache.stackFiles == nil {
+		m.cache.stackFiles = map[project.Path]struct{}{}
+	}
+	m.cache.stackFiles[stackFile] = struct{}{}
+
+	printer.Stderr.WarnWithDetails(
+		"Terramate does not read Terragrunt stack files yet. Marking the stack as changed",
+		errors.E("The stack %s has the Terragrunt stack file %s. Terramate cannot tell which units, modules and files it uses, "+
+			"so the stack is marked as changed if any file changed.", stackDir, stackFile),
+	)
 }
 
 // undeterminedReadPosition returns the place of the read in the

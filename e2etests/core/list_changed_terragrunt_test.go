@@ -697,3 +697,77 @@ inputs = {
 		})
 	}
 }
+
+// Terramate does not read Terragrunt stack files yet. A stack with a
+// terragrunt.stack.hcl counts as changed if any file changed, because a unit,
+// a module or a file that the stack file uses can be anywhere.
+func TestListChangedTerragruntStackFiles(t *testing.T) {
+	t.Parallel()
+
+	const stackFileWarning = `Warning: Terramate does not read Terragrunt stack files yet\. Marking the stack as changed`
+
+	stackFile := Block("unit",
+		Labels("app"),
+		Str("source", "../../units/app"),
+		Str("path", "app"),
+	).String()
+	units := []string{
+		`f:units/app/terragrunt.hcl:` + Block("terraform",
+			Str("source", "../../modules/app"),
+		).String(),
+		`f:modules/app/main.tf:# module`,
+	}
+
+	type testcase struct {
+		name   string
+		layout []string
+		change string
+		want   RunExpected
+	}
+
+	for _, tc := range []testcase{
+		{
+			name: "a change outside of the stack with a stack file",
+			layout: append([]string{
+				`s:live/prod`,
+				`f:live/prod/terragrunt.stack.hcl:` + stackFile,
+				`s:other`,
+			}, units...),
+			change: "modules/app/main.tf",
+			want: RunExpected{
+				Stdout: nljoin("live/prod"),
+				StderrRegexes: []string{
+					stackFileWarning,
+					regexp.QuoteMeta(`/live/prod/terragrunt.stack.hcl`),
+				},
+			},
+		},
+		{
+			name: "a change outside of the stacks with no stack file",
+			layout: append([]string{
+				`s:live/prod`,
+				`f:live/prod/terragrunt.hcl:` + Block("terraform",
+					Str("source", "github.com/some/repo"),
+				).String(),
+				`s:other`,
+			}, units...),
+			change: "modules/app/main.tf",
+			want:   RunExpected{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := sandbox.New(t)
+			s.BuildTree(tc.layout)
+			s.Git().CommitAll("create the stacks")
+			s.Git().Push("main")
+			s.Git().CheckoutNew("change")
+			test.WriteFile(t, s.RootDir(), tc.change, "# changed")
+			s.Git().CommitAll("change a file")
+
+			cli := NewCLI(t, s.RootDir())
+			AssertRunResult(t, cli.Run("list", "--changed"), tc.want)
+		})
+	}
+}

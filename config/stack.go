@@ -315,6 +315,11 @@ func LoadAllStacks(root *Root, cfg *Tree) (List[*SortableStack], error) {
 
 		stacks = append(stacks, stack.Sortable())
 
+		// A Terragrunt stack file makes a stack a Terragrunt stack, too:
+		// change detection must know that it cannot tell what it uses.
+		if !*root.hasTerragruntStacks && stackNode.HasTerragruntStackFile() {
+			*root.hasTerragruntStacks = true
+		}
 		if !*root.hasTerragruntStacks {
 			st, err := os.Lstat(
 				filepath.Join(stack.Dir.HostPath(root.HostDir()), "terragrunt.hcl"),
