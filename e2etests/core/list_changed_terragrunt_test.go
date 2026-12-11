@@ -298,6 +298,121 @@ locals {
 	}
 }
 
+// A Terragrunt module whose local source is not a directory does not stop
+// change detection. The module changed if a file was added or deleted there,
+// as when the source was deleted. If none was, Terramate cannot tell, so it
+// marks the module as changed and warns.
+func TestListChangedTerragruntStacksWithMissingSource(t *testing.T) {
+	t.Parallel()
+
+	type testcase struct {
+		name string
+
+		// source is the source of the module a. Its %s is the root of the
+		// project.
+		source string
+
+		// exists tells if the source has a file before the change.
+		exists bool
+
+		// remove tells if the change deletes the source, as git does: with
+		// the folders that it leaves empty. Else the change writes an
+		// unrelated file.
+		remove bool
+
+		want RunExpected
+	}
+
+	changedWithWarning := func(source string) RunExpected {
+		return RunExpected{
+			Stdout: nljoin("a"),
+			StderrRegexes: []string{
+				`Warning: Terramate change detection cannot find the source of a Terragrunt module\. Marking the module as changed`,
+				regexp.QuoteMeta(`The source("` + source + `") of the Terragrunt module /a is not a directory`),
+			},
+		}
+	}
+
+	for _, tc := range []testcase{
+		{
+			name:   "relative source that does not exist",
+			source: "../modules/vpc",
+			want:   changedWithWarning("../modules/vpc"),
+		},
+		{
+			name:   "absolute source that does not exist",
+			source: "%s/modules/vpc",
+			want:   changedWithWarning("../modules/vpc"),
+		},
+		{
+			name:   "relative source that is a file",
+			source: "../modules/vpc/main.tf",
+			exists: true,
+			want:   changedWithWarning("../modules/vpc/main.tf"),
+		},
+		{
+			name:   "relative source that is deleted",
+			source: "../modules/vpc",
+			exists: true,
+			remove: true,
+			want:   RunExpected{Stdout: nljoin("a")},
+		},
+		{
+			name:   "absolute source that is deleted",
+			source: "%s/modules/vpc",
+			exists: true,
+			remove: true,
+			want:   RunExpected{Stdout: nljoin("a")},
+		},
+		{
+			name:   "source that is a file and is deleted",
+			source: "../modules/vpc/main.tf",
+			exists: true,
+			remove: true,
+			want:   RunExpected{Stdout: nljoin("a")},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := sandbox.New(t)
+			source := tc.source
+			if strings.Contains(source, "%s") {
+				source = strings.ReplaceAll(source, "%s", filepath.ToSlash(s.RootDir()))
+			}
+			layout := []string{
+				`f:a/terragrunt.hcl:` + Block("terraform",
+					Str("source", source),
+				).String(),
+				`f:b/terragrunt.hcl:` + Block("terraform",
+					Str("source", "github.com/some/repo"),
+				).String(),
+			}
+			if tc.exists {
+				layout = append(layout, `f:modules/vpc/main.tf:# vpc`)
+			}
+			s.BuildTree(layout)
+
+			cli := NewCLI(t, s.RootDir(), envWithoutAWSCredentials(t)...)
+			AssertRunResult(t, cli.Run("create", "--all-terragrunt"), RunExpected{
+				Stdout: nljoin("Created stack /a", "Created stack /b"),
+			})
+
+			s.Git().CommitAll("create the stacks")
+			s.Git().Push("main")
+			s.Git().CheckoutNew("change")
+			if tc.remove {
+				test.RemoveAll(t, filepath.Join(s.RootDir(), "modules"))
+			} else {
+				test.WriteFile(t, s.RootDir(), "other.txt", "changed")
+			}
+			s.Git().CommitAll("change a file")
+
+			AssertRunResult(t, cli.Run("list", "--changed"), tc.want)
+		})
+	}
+}
+
 // A cycle between Terragrunt modules is an error where Terramate orders them,
 // which is when it creates the stacks. The commands that only read the
 // modules work.

@@ -52,6 +52,11 @@ type (
 			// about, because their Terragrunt modules are not known in
 			// their environments.
 			unknownEnvModules map[project.Path]struct{}
+
+			// missingSources are the Terragrunt modules that were already
+			// warned about, because their local sources are not
+			// directories.
+			missingSources map[project.Path]struct{}
 		}
 	}
 
@@ -748,7 +753,11 @@ func (m *Manager) tgModuleChanged(
 
 	tfMod := tf.Module{Source: tgMod.Source}
 	if tfMod.IsLocal() {
-		changed, why, err := m.tfModuleChanged(tfMod, project.AbsPath(m.root.HostDir(), tgMod.Path.String()), gitBaseRef, make(map[string]bool))
+		modDir := project.AbsPath(m.root.HostDir(), tgMod.Path.String())
+		if src, ok := m.notDirSource(modDir, tgMod.Source); ok {
+			return m.notDirSourceChanged(tgMod, src, gitBaseRef)
+		}
+		changed, why, err := m.tfModuleChanged(tfMod, modDir, gitBaseRef, make(map[string]bool))
 		if err != nil {
 			return false, "", errors.E(ErrListChanged, err, "checking if Terraform module changes (in Terragrunt context)")
 		}
@@ -850,6 +859,55 @@ func (m *Manager) tgModuleChanged(
 	}
 
 	return false, "", nil
+}
+
+// notDirSource returns the project path of the local source of the Terragrunt
+// module in modDir, and true, if the source is in the project and is not a
+// directory: it does not exist, or it is a file.
+func (m *Manager) notDirSource(modDir, source string) (project.Path, bool) {
+	srcAbsPath := filepath.Join(modDir, source)
+	rootdir := m.root.HostDir()
+	if srcAbsPath != rootdir && !strings.HasPrefix(srcAbsPath, rootdir+string(filepath.Separator)) {
+		// tfModuleChanged warns that it does not track it.
+		return project.Path{}, false
+	}
+	info, err := os.Stat(srcAbsPath)
+	// A path below a file does not exist either.
+	missing := errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+	if missing || (err == nil && !info.IsDir()) {
+		return project.PrjAbsPath(rootdir, srcAbsPath), true
+	}
+	return project.Path{}, false
+}
+
+// notDirSourceChanged tells why the Terragrunt module, whose local source src
+// is not a directory, changed. A file added or deleted there is a change of
+// the module, as when the source was deleted. Else Terramate cannot tell what
+// the module runs, so it marks it as changed and warns.
+func (m *Manager) notDirSourceChanged(
+	tgMod *tg.Module, src project.Path, gitBaseRef string,
+) (changed bool, why string, err error) {
+	changedFiles, err := m.changedFiles(gitBaseRef)
+	if err != nil {
+		return false, "", err
+	}
+	for _, file := range changedFiles {
+		if file.HasDirPrefix(src.String()) {
+			return true, fmt.Sprintf("module %q changed because its source %q changed", tgMod.Path, tgMod.Source), nil
+		}
+	}
+
+	if _, ok := m.cache.missingSources[tgMod.Path]; !ok {
+		if m.cache.missingSources == nil {
+			m.cache.missingSources = map[project.Path]struct{}{}
+		}
+		m.cache.missingSources[tgMod.Path] = struct{}{}
+		printer.Stderr.WarnWithDetails(
+			"Terramate change detection cannot find the source of a Terragrunt module. Marking the module as changed",
+			errors.E("The source(%q) of the Terragrunt module %s is not a directory", tgMod.Source, tgMod.Path),
+		)
+	}
+	return true, fmt.Sprintf("module %q has a source %q that is not a directory", tgMod.Path, tgMod.Source), nil
 }
 
 // warnUndeterminedReads warns, once per module, that the Terragrunt module
