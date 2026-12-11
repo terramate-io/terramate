@@ -235,12 +235,13 @@ type scope struct {
 
 	// The values of the variable feature, of the configuration as a whole
 	// and of its attributes and blocks. They are evaluated once, when needed.
-	featureVal       *cty.Value
-	featureReasons   []string
-	configVal        *cty.Value
-	configReasons    []string
-	evaluatingConfig bool
-	topVals          map[string]*topValue
+	featureVal        *cty.Value
+	featureReasons    []string
+	evaluatingFeature bool
+	configVal         *cty.Value
+	configReasons     []string
+	evaluatingConfig  bool
+	topVals           map[string]*topValue
 }
 
 // topValue is the value of the attribute or of the blocks of a

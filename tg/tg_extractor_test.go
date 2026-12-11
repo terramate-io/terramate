@@ -1747,6 +1747,23 @@ terraform {
 			wantReason: "cannot determine terraform.source: the feature flag module has no default",
 		},
 		{
+			name: "source that depends on a feature flag whose default refers to a feature flag",
+			config: `feature "region" {
+  default = "eu"
+}
+
+feature "module" {
+  default = "prj-${feature.region.value}"
+}
+
+terraform {
+  source = "https://some.etc/${feature.module.value}"
+}
+`,
+			wantPos:    ":10,12",
+			wantReason: "cannot determine terraform.source: the default of a feature flag refers to the variable feature",
+		},
+		{
 			name: "dependency whose path depends on a configuration that reads itself",
 			config: prjSource + `
 locals {

@@ -354,6 +354,13 @@ func (s *scope) featureValue() (cty.Value, []string) {
 	if s.featureVal != nil {
 		return *s.featureVal, s.featureReasons
 	}
+	if s.evaluatingFeature {
+		// Terragrunt evaluates the defaults without the variable feature.
+		return cty.DynamicVal, []string{"the default of a feature flag refers to the variable feature"}
+	}
+	s.evaluatingFeature = true
+	defer func() { s.evaluatingFeature = false }()
+
 	features := map[string]cty.Value{}
 	var reasons []string
 	for _, block := range s.file.features {
