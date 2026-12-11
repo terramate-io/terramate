@@ -181,6 +181,7 @@ func LoadModuleWithEnv(
 // modules with its "DependsOn paths" computed. It fails if the dependencies
 // between the modules form a cycle.
 func ScanModules(rootdir string, dir project.Path, trackDependencies bool) (Modules, error) {
+	WarnConfigEnv()
 	absDir := project.AbsPath(rootdir, dir.String())
 	cfgfiles, err := findConfigFiles(absDir)
 	if err != nil {

@@ -142,6 +142,12 @@ func (s *Spec) Exec(ctx context.Context, cli commands.CLI) error {
 		})
 	}
 
+	// Change detection and the dependency flags read the Terragrunt
+	// modules, but only the files of the default names.
+	if s.GitFilter.IsChanged || s.HasDependencyFilters() {
+		tg.WarnConfigFlags(s.Command)
+	}
+
 	err := CheckOutdatedGeneratedCode(ctx, s.engine, s.Safeguards, s.workingDir)
 	if err != nil {
 		return err

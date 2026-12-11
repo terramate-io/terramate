@@ -838,3 +838,90 @@ func TestListChangedTerragruntConfigFileNames(t *testing.T) {
 		})
 	}
 }
+
+// Terragrunt reads another configuration file than terragrunt.hcl in each
+// unit if TG_CONFIG, TERRAGRUNT_CONFIG or --config names one. Terramate only
+// reads the default names, so it warns.
+func TestTerragruntOtherConfigFileWarning(t *testing.T) {
+	t.Parallel()
+
+	const warning = `Warning: Terramate only reads Terragrunt configurations named terragrunt\.hcl or terragrunt\.hcl\.json`
+
+	type testcase struct {
+		name   string
+		layout []string
+		env    []string
+		args   []string
+		want   RunExpected
+	}
+
+	stacks := []string{
+		`s:a`,
+		`f:a/main.hcl:` + Block("terraform", Str("source", "github.com/some/repo")).String(),
+	}
+
+	for _, tc := range []testcase{
+		{
+			name: "TG_CONFIG in the environment",
+			env:  []string{"TG_CONFIG=main.hcl"},
+			args: []string{"list", "--changed"},
+			want: RunExpected{
+				StderrRegexes: []string{warning, regexp.QuoteMeta(`The environment variable TG_CONFIG=main.hcl sets`)},
+			},
+		},
+		{
+			name: "TERRAGRUNT_CONFIG in the environment",
+			env:  []string{"TERRAGRUNT_CONFIG=main.hcl"},
+			args: []string{"list", "--changed"},
+			want: RunExpected{
+				StderrRegexes: []string{warning, regexp.QuoteMeta(`The environment variable TERRAGRUNT_CONFIG=main.hcl sets`)},
+			},
+		},
+		{
+			name: "TG_CONFIG in terramate.config.run.env",
+			layout: []string{
+				`f:terramate.tm.hcl:` + Terramate(
+					Config(
+						Block("run",
+							Block("env",
+								Str("TG_CONFIG", "main.hcl"),
+							),
+						),
+					),
+				).String(),
+			},
+			args: []string{"list", "--changed"},
+			want: RunExpected{
+				StderrRegexes: []string{warning, regexp.QuoteMeta(`The variable TG_CONFIG of terramate.config.run.env in / sets`)},
+			},
+		},
+		{
+			name: "--config in the command of terramate run",
+			args: []string{"run", "--changed", "--", "terragrunt", "--config", "main.hcl", "plan"},
+			want: RunExpected{
+				IgnoreStdout:  true,
+				StderrRegexes: []string{warning, regexp.QuoteMeta(`The option --config main.hcl of the command sets`)},
+			},
+		},
+		{
+			name: "--config without change detection",
+			args: []string{"run", "--quiet", "--dry-run", "--", "terragrunt", "--config", "main.hcl", "plan"},
+			want: RunExpected{
+				IgnoreStdout: true,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := sandbox.New(t)
+			s.BuildTree(append(tc.layout, stacks...))
+			s.Git().CommitAll("create the stacks")
+			s.Git().Push("main")
+			s.Git().CheckoutNew("change")
+
+			cli := NewCLI(t, s.RootDir(), append(RemoveEnv(os.Environ(), "TG_CONFIG", "TERRAGRUNT_CONFIG"), tc.env...)...)
+			AssertRunResult(t, cli.Run(tc.args...), tc.want)
+		})
+	}
+}

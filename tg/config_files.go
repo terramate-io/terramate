@@ -4,6 +4,9 @@
 package tg
 
 import (
+	"fmt"
+	"os"
+	"slices"
 	"sync"
 
 	"github.com/terramate-io/terramate/errors"
@@ -30,3 +33,55 @@ func WarnUnreadRootFile(dir, used, unread string) {
 			dir, used, unread, used, unread),
 	)
 }
+
+// configEnvVars are the environment variables that set the Terragrunt
+// configuration file: TG_CONFIG, and TERRAGRUNT_CONFIG before Terragrunt 1.0.
+var configEnvVars = []string{"TG_CONFIG", "TERRAGRUNT_CONFIG"}
+
+// otherConfigWarned are the origins of another Terragrunt configuration file
+// that were already warned about.
+var otherConfigWarned sync.Map
+
+// SetsConfigFile tells if the environment variable name sets the Terragrunt
+// configuration file.
+func SetsConfigFile(name string) bool {
+	return slices.Contains(configEnvVars, name)
+}
+
+// WarnConfigEnv warns, once per variable, if the environment of Terramate sets
+// the Terragrunt configuration file to another file than terragrunt.hcl.
+func WarnConfigEnv() {
+	for _, name := range configEnvVars {
+		if file := os.Getenv(name); file != "" && file != defaultConfigFile {
+			WarnOtherConfigFile(fmt.Sprintf("The environment variable %s=%s", name, file))
+		}
+	}
+}
+
+// WarnConfigFlags warns if the command line of Terragrunt names another
+// configuration file than terragrunt.hcl.
+func WarnConfigFlags(command []string) {
+	for _, file := range ConfigFlags(command) {
+		if file != defaultConfigFile {
+			WarnOtherConfigFile("The option --config " + file + " of the command")
+		}
+	}
+}
+
+// WarnOtherConfigFile warns, once per origin, that origin sets another
+// Terragrunt configuration file, which Terramate does not read. Terragrunt
+// reads a file of that name in each unit, with --all, too.
+func WarnOtherConfigFile(origin string) {
+	if _, warned := otherConfigWarned.LoadOrStore(origin, struct{}{}); warned {
+		return
+	}
+	printer.Stderr.WarnWithDetails(
+		"Terramate only reads Terragrunt configurations named terragrunt.hcl or terragrunt.hcl.json",
+		errors.E("%s sets another Terragrunt configuration file. Terramate does not read it, "+
+			"so change detection and the dependency flags of list and run miss the modules that it configures "+
+			"and the files that they use.", origin),
+	)
+}
+
+// defaultConfigFile is the default name of a Terragrunt configuration file.
+const defaultConfigFile = "terragrunt.hcl"

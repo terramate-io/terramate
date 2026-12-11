@@ -213,6 +213,7 @@ func (root *Root) initTgWorkers() {
 	if !root.loadTerragruntModules {
 		return
 	}
+	tg.WarnConfigEnv()
 	root.tgTransientErrs = map[string]error{}
 	root.tgProcessedFiles = make(map[string]struct{})
 	for i := 0; i < root.maxTgWorkers; i++ {
@@ -860,6 +861,13 @@ func (root *Root) loadTree(parentTree *Tree, cfgdir string, hclOpts ...hcl.Optio
 		parentTree.TgRootFile = filesResult.TgRootFile
 	}
 
+	if root.loadTerragruntModules && parentTree.Node.HasRunEnv() {
+		for name := range parentTree.Node.Terramate.Config.Run.Env.Attributes {
+			if tg.SetsConfigFile(name) {
+				tg.WarnOtherConfigFile(fmt.Sprintf("The variable %s of terramate.config.run.env in %s", name, parentTree.Dir()))
+			}
+		}
+	}
 	if filesResult.TgUnreadRootFile != "" && root.loadTerragruntModules {
 		tg.WarnUnreadRootFile(cfgdir, filesResult.TgRootFile, filesResult.TgUnreadRootFile)
 	}

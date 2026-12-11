@@ -29,3 +29,23 @@ func TestFeatureFlagsOfTheCommandLine(t *testing.T) {
 		assert.EqualStrings(t, tc.want, strings.Join(got, ","), tc.command)
 	}
 }
+
+func TestConfigFlagsOfTheCommandLine(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		command string
+		want    string
+	}{
+		{command: "terragrunt plan", want: ""},
+		{command: "terragrunt --config main.hcl plan", want: "main.hcl"},
+		{command: "terragrunt run --config=main.hcl -- plan", want: "main.hcl"},
+		{command: "terragrunt plan -config=a.hcl --terragrunt-config b.hcl", want: "a.hcl,b.hcl"},
+		{command: "terragrunt run -- plan --config=main.hcl", want: ""},
+		{command: "terragrunt plan --config", want: ""},
+		{command: "tofu plan --config=main.hcl", want: ""},
+	} {
+		got := tg.ConfigFlags(strings.Fields(tc.command))
+		assert.EqualStrings(t, tc.want, strings.Join(got, ","), tc.command)
+	}
+}

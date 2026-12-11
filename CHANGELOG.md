@@ -22,6 +22,11 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
 
 ## Unreleased
 
+### Added
+
+- Add a warning when `TG_CONFIG`, `TERRAGRUNT_CONFIG` or `--config` makes Terragrunt read another configuration file than `terragrunt.hcl`.
+  - Terramate only reads `terragrunt.hcl` and `terragrunt.hcl.json`, so change detection misses the modules configured in other files.
+
 ### Changed
 
 - (**BREAKING CHANGE**) Terramate no longer embeds the Terragrunt library. It reads Terragrunt configurations itself, and only what it needs from them:

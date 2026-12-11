@@ -5,6 +5,7 @@ package tg
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -13,21 +14,33 @@ import (
 // -feature and, before Terragrunt 1.0, --terragrunt-feature, with the value
 // after "=" or in the next argument.
 func FeatureFlags(command []string) []string {
+	return flagValues(command, "--feature", "-feature", "--terragrunt-feature", "-terragrunt-feature")
+}
+
+// ConfigFlags returns the Terragrunt configuration files that the command line
+// names if it runs Terragrunt. The options that name them are --config,
+// -config and, before Terragrunt 1.0, --terragrunt-config, with the value
+// after "=" or in the next argument.
+func ConfigFlags(command []string) []string {
+	return flagValues(command, "--config", "-config", "--terragrunt-config", "-terragrunt-config")
+}
+
+// flagValues returns the values of the options of Terragrunt in names that
+// the command line sets if it runs Terragrunt. The options after "--" go to
+// OpenTofu or Terraform.
+func flagValues(command []string, names ...string) []string {
 	if len(command) == 0 || !isTerragrunt(command[0]) {
 		return nil
 	}
-	var features []string
+	var values []string
 	args := command[1:]
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
-			// The rest goes to OpenTofu or Terraform.
 			break
 		}
 		name, value, hasValue := strings.Cut(arg, "=")
-		switch name {
-		case "--feature", "-feature", "--terragrunt-feature", "-terragrunt-feature":
-		default:
+		if !slices.Contains(names, name) {
 			continue
 		}
 		if !hasValue {
@@ -37,9 +50,9 @@ func FeatureFlags(command []string) []string {
 			i++
 			value = args[i]
 		}
-		features = append(features, value)
+		values = append(values, value)
 	}
-	return features
+	return values
 }
 
 // isTerragrunt tells if the program is Terragrunt.
