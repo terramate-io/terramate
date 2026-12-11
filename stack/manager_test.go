@@ -1524,3 +1524,328 @@ func terragruntNestedIncludesTransitiveDepsRepo(t *testing.T) repository {
 
 	return repo
 }
+
+type changedStackWant struct {
+	dir    string
+	reason string
+}
+
+type localModulesTestcase struct {
+	name string
+	// base files are pushed to origin/main.
+	base map[string]string
+	// changes are committed on top of base in a new branch.
+	changes map[string]string
+	want    []changedStackWant
+}
+
+// localModulesRepo commits the base files to main, pushes them to
+// origin/main and commits the changes on a new branch.
+func localModulesRepo(t *testing.T, base, changes map[string]string) string {
+	t.Helper()
+	repodir := test.NewRepo(t)
+	g := test.NewGitWrapper(t, repodir, []string{})
+
+	for name, content := range base {
+		test.WriteFile(t, repodir, name, content)
+	}
+	assert.NoError(t, g.Add(repodir), "add base files")
+	assert.NoError(t, g.Commit("base files"), "commit base files")
+	assert.NoError(t, g.Push("origin", "main"), "push origin main")
+
+	assert.NoError(t, g.Checkout("change", true), "create change branch")
+	for name, content := range changes {
+		test.WriteFile(t, repodir, name, content)
+	}
+	assert.NoError(t, g.Add(repodir), "add changed files")
+	assert.NoError(t, g.Commit("changes"), "commit changes")
+	return repodir
+}
+
+func moduleCall(sources ...string) string {
+	var b strings.Builder
+	for i, src := range sources {
+		fmt.Fprintf(&b, "module \"m%d\" {\n  source = %q\n}\n", i, src)
+	}
+	return b.String()
+}
+
+func assertChangedStacks(t *testing.T, want []changedStackWant, got []stack.Entry) {
+	t.Helper()
+	gotStrs := make([]string, len(got))
+	for i, e := range got {
+		gotStrs[i] = fmt.Sprintf("%s - %q", e.Stack.Dir, e.Reason)
+	}
+	wantStrs := make([]string, len(want))
+	for i, w := range want {
+		wantStrs[i] = fmt.Sprintf("%s - %q", w.dir, w.reason)
+	}
+	assert.EqualStrings(t, strings.Join(wantStrs, "\n"), strings.Join(gotStrs, "\n"))
+}
+
+// sharedModulesLayout has several Terraform and Terragrunt stacks calling the
+// same local modules, so each module is reached many times in one ListChanged.
+func sharedModulesLayout() map[string]string {
+	return map[string]string{
+		"terramate.tm.hcl": Doc(
+			Block("terramate",
+				Block("config",
+					Block("change_detection",
+						Block("terragrunt",
+							Str("enabled", "force"),
+						),
+					),
+				),
+			),
+		).String(),
+		"modules/shared/main.tf":   moduleCall("../leaf"),
+		"modules/shared/vars.tf":   `variable "a" {}`,
+		"modules/leaf/main.tf":     "# leaf",
+		"stacks/a/stack.tm.hcl":    "stack {}",
+		"stacks/a/main.tf":         moduleCall("../../modules/shared"),
+		"stacks/b/stack.tm.hcl":    "stack {}",
+		"stacks/b/main.tf":         moduleCall("../../modules/shared"),
+		"stacks/c/d/stack.tm.hcl":  "stack {}",
+		"stacks/c/d/main.tf":       moduleCall("../../../modules/shared"),
+		"stacks/e/stack.tm.hcl":    "stack {}",
+		"stacks/e/main.tf":         moduleCall("../../modules/leaf"),
+		"stacks/f/stack.tm.hcl":    "stack {}",
+		"stacks/f/main.tf":         "# no module calls",
+		"tg/a/stack.tm.hcl":        "stack {}",
+		"tg/a/terragrunt.hcl":      Doc(Block("terraform", Str("source", "../../modules/shared"))).String(),
+		"tg/b/stack.tm.hcl":        "stack {}",
+		"tg/b/terragrunt.hcl":      Doc(Block("terraform", Str("source", "../../modules/shared"))).String(),
+		"docs/README.md":           "# docs",
+		"stacks/a/not-a-module.md": "# not a module",
+	}
+}
+
+// twoPathsLayout has a module reached from the same root module through two
+// different modules.
+func twoPathsLayout() map[string]string {
+	return map[string]string{
+		"modules/top/main.tf":    moduleCall("../left", "../right"),
+		"modules/left/main.tf":   moduleCall("../shared"),
+		"modules/right/main.tf":  moduleCall("../shared"),
+		"modules/shared/main.tf": "# shared",
+		"s1/stack.tm.hcl":        "stack {}",
+		"s1/main.tf":             moduleCall("../modules/top"),
+		"s2/stack.tm.hcl":        "stack {}",
+		"s2/main.tf":             moduleCall("../modules/right"),
+		"s3/stack.tm.hcl":        "stack {}",
+		"s3/main.tf":             moduleCall("../modules/shared"),
+		"docs/README.md":         "# docs",
+	}
+}
+
+// cycleLayout has local modules calling each other in a cycle: a -> b -> a.
+func cycleLayout() map[string]string {
+	return map[string]string{
+		"modules/a/main.tf": moduleCall("../b", "../c"),
+		"modules/b/main.tf": moduleCall("../a"),
+		"modules/c/main.tf": "# c",
+		"s1/stack.tm.hcl":   "stack {}",
+		"s1/main.tf":        moduleCall("../modules/a"),
+		"s2/stack.tm.hcl":   "stack {}",
+		"s2/main.tf":        moduleCall("../modules/b"),
+		"s3/stack.tm.hcl":   "stack {}",
+		"s3/main.tf":        moduleCall("../modules/c"),
+		"docs/README.md":    "# docs",
+	}
+}
+
+func TestListChangedLocalModules(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []localModulesTestcase{
+		{
+			// Both x and y call "../common", which resolves to a different
+			// directory for each of them. Only y's common has changed.
+			name: "same relative source from different modules",
+			base: map[string]string{
+				"modules/top/main.tf":      moduleCall("../a/x", "../b/y"),
+				"modules/a/x/main.tf":      moduleCall("../common"),
+				"modules/b/y/main.tf":      moduleCall("../common"),
+				"modules/a/common/main.tf": "# a",
+				"modules/b/common/main.tf": "# b",
+				"stack/stack.tm.hcl":       "stack {}",
+				"stack/main.tf":            moduleCall("../modules/top"),
+			},
+			changes: map[string]string{
+				"modules/b/common/main.tf": "# b changed",
+			},
+			want: []changedStackWant{
+				{
+					dir: "/stack",
+					reason: `stack changed because "../modules/top" changed because ` +
+						`module "../modules/top" changed because ../modules/top changed because ` +
+						`module "../b/y" changed because ../b/y changed because ` +
+						`module "../common" has unmerged changes  `,
+				},
+			},
+		},
+		{
+			name:    "shared module changed",
+			base:    sharedModulesLayout(),
+			changes: map[string]string{"modules/leaf/main.tf": "# leaf changed"},
+			want: []changedStackWant{
+				{
+					dir: "/stacks/a",
+					reason: `stack changed because "../../modules/shared" changed because ` +
+						`module "../../modules/shared" changed because ../../modules/shared changed because ` +
+						`module "../leaf" has unmerged changes `,
+				},
+				{
+					dir: "/stacks/b",
+					reason: `stack changed because "../../modules/shared" changed because ` +
+						`module "../../modules/shared" changed because ../../modules/shared changed because ` +
+						`module "../leaf" has unmerged changes `,
+				},
+				{
+					dir: "/stacks/c/d",
+					reason: `stack changed because "../../../modules/shared" changed because ` +
+						`module "../../../modules/shared" changed because ../../../modules/shared changed because ` +
+						`module "../leaf" has unmerged changes `,
+				},
+				{
+					dir:    "/stacks/e",
+					reason: `stack changed because "../../modules/leaf" changed because module "../../modules/leaf" has unmerged changes`,
+				},
+				{
+					dir: "/tg/a",
+					reason: `stack changed because module "/tg/a" changed because ` +
+						`module "/tg/a" changed because ` +
+						`module "../../modules/shared" changed because ../../modules/shared changed because ` +
+						`module "../leaf" has unmerged changes `,
+				},
+				{
+					dir: "/tg/b",
+					reason: `stack changed because module "/tg/b" changed because ` +
+						`module "/tg/b" changed because ` +
+						`module "../../modules/shared" changed because ../../modules/shared changed because ` +
+						`module "../leaf" has unmerged changes `,
+				},
+			},
+		},
+		{
+			name:    "shared module unchanged",
+			base:    sharedModulesLayout(),
+			changes: map[string]string{"docs/README.md": "# docs changed"},
+			want:    nil,
+		},
+		{
+			name:    "shared module unchanged and one stack changed",
+			base:    sharedModulesLayout(),
+			changes: map[string]string{"stacks/f/main.tf": "# changed"},
+			want: []changedStackWant{
+				{dir: "/stacks/f", reason: "stack has unmerged changes"},
+			},
+		},
+		{
+			name:    "module reached through two paths changed",
+			base:    twoPathsLayout(),
+			changes: map[string]string{"modules/shared/main.tf": "# shared changed"},
+			want: []changedStackWant{
+				{
+					dir: "/s1",
+					reason: `stack changed because "../modules/top" changed because ` +
+						`module "../modules/top" changed because ../modules/top changed because ` +
+						`module "../left" changed because ../left changed because ` +
+						`module "../shared" has unmerged changes  `,
+				},
+				{
+					dir: "/s2",
+					reason: `stack changed because "../modules/right" changed because ` +
+						`module "../modules/right" changed because ../modules/right changed because ` +
+						`module "../shared" has unmerged changes `,
+				},
+				{
+					dir:    "/s3",
+					reason: `stack changed because "../modules/shared" changed because module "../modules/shared" has unmerged changes`,
+				},
+			},
+		},
+		{
+			name:    "second path of module reached through two paths changed",
+			base:    twoPathsLayout(),
+			changes: map[string]string{"modules/right/main.tf": moduleCall("../shared") + "# right changed"},
+			want: []changedStackWant{
+				{
+					dir: "/s1",
+					reason: `stack changed because "../modules/top" changed because ` +
+						`module "../modules/top" changed because ../modules/top changed because ` +
+						`module "../right" has unmerged changes `,
+				},
+				{
+					dir:    "/s2",
+					reason: `stack changed because "../modules/right" changed because module "../modules/right" has unmerged changes`,
+				},
+			},
+		},
+		{
+			name:    "module reached through two paths unchanged",
+			base:    twoPathsLayout(),
+			changes: map[string]string{"docs/README.md": "# docs changed"},
+			want:    nil,
+		},
+		{
+			name:    "cycle between local modules unchanged",
+			base:    cycleLayout(),
+			changes: map[string]string{"docs/README.md": "# docs changed"},
+			want:    nil,
+		},
+		{
+			name:    "cycle between local modules changed inside the cycle",
+			base:    cycleLayout(),
+			changes: map[string]string{"modules/b/main.tf": moduleCall("../a") + "# b changed"},
+			want: []changedStackWant{
+				{
+					dir: "/s1",
+					reason: `stack changed because "../modules/a" changed because ` +
+						`module "../modules/a" changed because ../modules/a changed because ` +
+						`module "../b" has unmerged changes `,
+				},
+				{
+					dir:    "/s2",
+					reason: `stack changed because "../modules/b" changed because module "../modules/b" has unmerged changes`,
+				},
+			},
+		},
+		{
+			// From s1 and s2 the change is only found after the cycle guard
+			// has cut the call back to the module being checked.
+			name:    "cycle between local modules changed after the cycle",
+			base:    cycleLayout(),
+			changes: map[string]string{"modules/c/main.tf": "# c changed"},
+			want: []changedStackWant{
+				{
+					dir: "/s1",
+					reason: `stack changed because "../modules/a" changed because ` +
+						`module "../modules/a" changed because ../modules/a changed because ` +
+						`module "../c" has unmerged changes `,
+				},
+				{
+					dir: "/s2",
+					reason: `stack changed because "../modules/b" changed because ` +
+						`module "../modules/b" changed because ../modules/b changed because ` +
+						`module "../a" changed because ../a changed because ` +
+						`module "../c" has unmerged changes  `,
+				},
+				{
+					dir:    "/s3",
+					reason: `stack changed because "../modules/c" changed because module "../modules/c" has unmerged changes`,
+				},
+			},
+		},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			repodir := localModulesRepo(t, tc.base, tc.changes)
+			m := newManager(t, repodir)
+			report, err := m.ListChanged(stack.ChangeConfig{BaseRef: defaultBranch})
+			assert.NoError(t, err)
+			assertChangedStacks(t, tc.want, report.Stacks)
+		})
+	}
+}

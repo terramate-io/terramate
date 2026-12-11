@@ -567,10 +567,6 @@ func (m *Manager) filesApply(dir project.Path, apply func(fname string) error) (
 func (m *Manager) tfModuleChanged(
 	mod tf.Module, basedir string, gitBaseRef string, visited map[string]bool,
 ) (changed bool, why string, err error) {
-	if _, ok := visited[mod.Source]; ok {
-		return false, "", nil
-	}
-
 	if !mod.IsLocal() {
 		// if the source is a remote path (URL, VCS path, S3 bucket, etc) then
 		// we assume it's not changed.
@@ -586,6 +582,13 @@ func (m *Manager) tfModuleChanged(
 		))
 		return false, "", nil
 	}
+
+	// The key is the absolute path because the same relative source can
+	// refer to different modules depending on the caller.
+	if visited[modAbsPath] {
+		return false, "", nil
+	}
+
 	modPath := project.PrjAbsPath(m.root.HostDir(), modAbsPath)
 
 	st, err := os.Stat(modAbsPath)
@@ -606,7 +609,7 @@ func (m *Manager) tfModuleChanged(
 		}
 	}
 
-	visited[mod.Source] = true
+	visited[modAbsPath] = true
 
 	err = m.filesApply(modPath, func(fname string) error {
 		if changed {
