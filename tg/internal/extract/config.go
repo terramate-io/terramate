@@ -94,10 +94,13 @@ func (read *readConfig) value() (cty.Value, []string, error) {
 		return cty.DynamicVal, nil, read.err
 	case read.evaluated:
 		return read.val, read.reasons, nil
-	case read.evaluating || read.scope == nil:
-		// The scope is nil while the includes of the configuration are
-		// loaded.
-		return cty.DynamicVal, []string{read.path + " reads itself"}, nil
+	case read.evaluating || read.scope == nil || read.path == read.run.original:
+		// The configuration reads itself, directly or through other
+		// configurations: it is being evaluated, its includes are being
+		// loaded while the scope is nil, or it is the configuration of the
+		// unit. Terragrunt 1.2.4 fails on the cycle, so that try catches
+		// it, and older versions overflow their stack or do not stop.
+		return cty.DynamicVal, nil, errors.E("read_terragrunt_config cycle detected: %s reads itself", read.path)
 	}
 	read.evaluating = true
 	if err := read.scope.checkNullConfigPaths(); err != nil {

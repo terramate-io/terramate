@@ -1441,6 +1441,84 @@ terraform {
 			},
 		},
 		{
+			// Terragrunt fails on a configuration that reads itself,
+			// directly or through another configuration. Before 1.2.4,
+			// Terragrunt overflows its stack or does not stop.
+			name:  "source that depends on a configuration that reads itself",
+			since: "1.2.4",
+			layout: []string{
+				`f:self/terragrunt.hcl:locals {
+  name = "self"
+  self = read_terragrunt_config("terragrunt.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.self.locals.name}"
+}
+`,
+				`f:cfg/other.hcl:locals {
+  name  = "other"
+  cycle = read_terragrunt_config("../cycle/terragrunt.hcl")
+}
+`,
+				`f:cycle/terragrunt.hcl:locals {
+  other = read_terragrunt_config("../cfg/other.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.other.locals.name}"
+}
+`,
+			},
+			fails: true,
+		},
+		{
+			// try catches the configuration that reads itself, also when
+			// an included file reads the unit. Before 1.2.4, Terragrunt
+			// overflows its stack or does not stop.
+			name:  "try of a configuration that reads itself",
+			since: "1.2.4",
+			layout: []string{
+				`f:self/terragrunt.hcl:locals {
+  self = try(read_terragrunt_config("terragrunt.hcl"), { locals = { name = "fallback" } })
+}
+
+terraform {
+  source = "https://some.etc/${local.self.locals.name}"
+}
+`,
+				`f:cfg/other.hcl:locals {
+  name  = "other"
+  cycle = read_terragrunt_config("../cycle/terragrunt.hcl")
+}
+`,
+				`f:cycle/terragrunt.hcl:locals {
+  other = try(read_terragrunt_config("../cfg/other.hcl"), { locals = { name = "fallback" } })
+}
+
+terraform {
+  source = "https://some.etc/${local.other.locals.name}"
+}
+`,
+				`f:inc/root.hcl:locals {
+  unit = try(read_terragrunt_config("${get_original_terragrunt_dir()}/terragrunt.hcl").locals.name, "fallback")
+}
+
+terraform {
+  source = "https://some.etc/${local.unit}"
+}
+`,
+				`f:included/terragrunt.hcl:include "root" {
+  path = "../inc/root.hcl"
+}
+
+locals {
+  name = "unit"
+}
+`,
+			},
+		},
+		{
 			name: "source that fails in the default of a feature flag",
 			layout: []string{
 				`f:root.hcl:feature "name" {
