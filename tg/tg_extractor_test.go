@@ -1593,6 +1593,8 @@ dependency "b" {
 			},
 		},
 		{
+			// Terragrunt fails on a variable that is not set and has no
+			// default.
 			name: "source that depends on an environment variable that is not set",
 			layout: []string{
 				`f:terragrunt.hcl:locals {
@@ -1604,15 +1606,7 @@ terraform {
 }
 `,
 			},
-			want: want{
-				modules: tg.Modules{
-					{
-						Path:          project.NewPath("/"),
-						ConfigFile:    project.NewPath("/terragrunt.hcl"),
-						SourceUnknown: "/terragrunt.hcl:6,12: cannot determine terraform.source: the environment variable " + unsetEnvVar + " is not set",
-					},
-				},
-			},
+			want: want{err: errors.E(tg.ErrParsing)},
 		},
 		{
 			name: "dependency whose path is not known",

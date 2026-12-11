@@ -658,6 +658,27 @@ dependencies {
 			},
 		},
 		{
+			// get_env fails on a variable that is not set and has no
+			// default.
+			name: "source that depends on an environment variable that is not set",
+			layout: []string{
+				`f:app/terragrunt.hcl:terraform {
+  source = "https://some.etc/${get_env("TM_TEST_TG_CONFORMANCE_UNSET")}"
+}
+`,
+			},
+			fails: true,
+		},
+		{
+			name: "try of an environment variable that is not set",
+			layout: []string{
+				`f:app/terragrunt.hcl:terraform {
+  source = "https://some.etc/${try(get_env("TM_TEST_TG_CONFORMANCE_UNSET"), "fallback")}"
+}
+`,
+			},
+		},
+		{
 			name: "JSON syntax",
 			layout: []string{
 				`f:root.hcl:dependencies {
