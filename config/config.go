@@ -552,6 +552,13 @@ func envNameKey(goos, name string) string {
 	return name
 }
 
+// setsTerragruntConfigFile tells if the environment variable name sets the
+// Terragrunt configuration file on the operating system goos, where the
+// names of the variables are compared as envNameKey gives them.
+func setsTerragruntConfigFile(goos, name string) bool {
+	return tg.SetsConfigFile(envNameKey(goos, name))
+}
+
 // envNameKeys returns the keys of the names of environment variables, as
 // envNameKey gives them.
 func envNameKeys(goos string, names []string) map[string]struct{} {
@@ -916,7 +923,7 @@ func (root *Root) loadTree(parentTree *Tree, cfgdir string, hclOpts ...hcl.Optio
 
 	if root.loadTerragruntModules && parentTree.Node.HasRunEnv() {
 		for name := range parentTree.Node.Terramate.Config.Run.Env.Attributes {
-			if tg.SetsConfigFile(name) {
+			if setsTerragruntConfigFile(root.goos, name) {
 				tg.WarnOtherConfigFile(fmt.Sprintf("The variable %s of terramate.config.run.env in %s", name, parentTree.Dir()))
 			}
 		}

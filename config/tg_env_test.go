@@ -136,3 +136,25 @@ func writeFile(t *testing.T, rootdir, name, content string) {
 	assert.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	assert.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 }
+
+func TestRunEnvSetsTheTerragruntConfigFileInAnyCaseOnWindows(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		goos string
+		name string
+		want bool
+	}{
+		{goos: "linux", name: "TG_CONFIG", want: true},
+		{goos: "linux", name: "TERRAGRUNT_CONFIG", want: true},
+		{goos: "linux", name: "tg_config", want: false},
+		{goos: "darwin", name: "Tg_Config", want: false},
+		{goos: "windows", name: "TG_CONFIG", want: true},
+		{goos: "windows", name: "tg_config", want: true},
+		{goos: "windows", name: "Terragrunt_Config", want: true},
+		{goos: "windows", name: "TG_CONFIGS", want: false},
+	} {
+		got := setsTerragruntConfigFile(tc.goos, tc.name)
+		assert.IsTrue(t, got == tc.want, "setsTerragruntConfigFile(%q, %q) = %t, want %t", tc.goos, tc.name, got, tc.want)
+	}
+}

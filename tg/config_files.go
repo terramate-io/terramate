@@ -43,7 +43,8 @@ var configEnvVars = []string{"TG_CONFIG", "TERRAGRUNT_CONFIG"}
 var otherConfigWarned sync.Map
 
 // SetsConfigFile tells if the environment variable name sets the Terragrunt
-// configuration file.
+// configuration file. The name is compared exactly: on Windows, where names
+// are case-insensitive, it must be in upper case.
 func SetsConfigFile(name string) bool {
 	return slices.Contains(configEnvVars, name)
 }
