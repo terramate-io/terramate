@@ -487,6 +487,18 @@ terraform {
 			command: []string{"terragrunt", "plan", "--feature", "env=qa"},
 		},
 		{
+			name:   "file that the feature flags of run.env select",
+			runEnv: `TG_FEATURE = "env=qa"`,
+			change: "settings/qa.txt",
+			want:   []string{"app"},
+		},
+		{
+			name:    "file that the feature flags of run.env select, overridden by the command",
+			runEnv:  `TG_FEATURE = "env=qa"`,
+			change:  "settings/qa.txt",
+			command: []string{"terragrunt", "plan", "--feature=env=dev"},
+		},
+		{
 			name: "file that a variable selects, whose name run.env selects",
 			config: `
 locals {
