@@ -77,6 +77,22 @@ type (
 		// It is empty if the module itself has changed files.
 		childReason string
 	}
+
+	// moduleWalk guards one traversal of local module calls, started from a
+	// single module call, against cycles and repeated work.
+	moduleWalk struct {
+		// entered holds the absolute paths, as written, of the modules
+		// entered in this traversal. Each is walked at most once: a module
+		// entered before is either done or still being walked further up.
+		entered map[string]bool
+		// active holds the real paths, with symlinks resolved, of the
+		// modules on the current call chain. A symlink to a parent directory
+		// yields a new written path on every call, so only the real path
+		// detects such a cycle. A real path leaves the set when its call
+		// returns: two paths to one directory can see different nested
+		// modules, so the second must still be walked.
+		active map[string]bool
+	}
 )
 
 // parseModules is a variable so tests can count how often files are parsed.
@@ -584,20 +600,20 @@ func (m *Manager) filesApply(dir project.Path, apply func(fname string) error) (
 func (m *Manager) tfModuleChanged(
 	mod tf.Module, basedir string, gitBaseRef string, cache moduleChangeCache,
 ) (changed bool, why string, err error) {
-	res, _, err := m.checkTFModule(mod, basedir, gitBaseRef, map[string]bool{}, cache)
+	walk := moduleWalk{entered: map[string]bool{}, active: map[string]bool{}}
+	res, _, err := m.checkTFModule(mod, basedir, gitBaseRef, walk, cache)
 	if err != nil {
 		return false, "", err
 	}
 	return res.changed, res.reason(mod.Source), nil
 }
 
-// checkTFModule implements tfModuleChanged. The visited set holds the real
-// paths, with symlinks resolved, of the modules entered in the current
-// traversal and guards against cycles. It returns complete=false if the
-// guard skipped a module in this subtree: the result then depends on where
-// the traversal started and is not cached.
+// checkTFModule implements tfModuleChanged. The walk guards the current
+// traversal against cycles and repeated work. It returns complete=false if
+// the walk skipped a module in this subtree: the result then depends on
+// where the traversal started and is not cached.
 func (m *Manager) checkTFModule(
-	mod tf.Module, basedir string, gitBaseRef string, visited map[string]bool, cache moduleChangeCache,
+	mod tf.Module, basedir string, gitBaseRef string, walk moduleWalk, cache moduleChangeCache,
 ) (res moduleChange, complete bool, err error) {
 	if !mod.IsLocal() {
 		// if the source is a remote path (URL, VCS path, S3 bucket, etc) then
@@ -622,6 +638,13 @@ func (m *Manager) checkTFModule(
 		return cached, true, nil
 	}
 
+	if walk.entered[modAbsPath] {
+		// Entered before in this traversal and not cached: it is still
+		// being walked further up (a cycle), or it was found unchanged by a
+		// walk that a cycle cut short. Either way that walk covers its tree.
+		return moduleChange{}, false, nil
+	}
+
 	modPath := project.PrjAbsPath(m.root.HostDir(), modAbsPath)
 
 	st, err := os.Stat(modAbsPath)
@@ -644,20 +667,18 @@ func (m *Manager) checkTFModule(
 		}
 	}
 
-	// The cycle guard is keyed by the real path. The same relative source
-	// can refer to different modules depending on the caller, and a symlink
-	// to a parent directory yields a new absolute path on every call.
 	realPath, err := filepath.EvalSymlinks(modAbsPath)
 	if err != nil {
 		return moduleChange{}, false, errors.E(err, "resolving symlinks of module path %q", modAbsPath)
 	}
-	if visited[realPath] {
-		// A module visited before in this traversal is either unchanged or
-		// still being checked (a cycle). Either way it adds nothing here.
+	if walk.active[realPath] {
+		// The directory is being walked further up the call chain: a cycle.
 		return moduleChange{}, false, nil
 	}
 
-	visited[realPath] = true
+	walk.entered[modAbsPath] = true
+	walk.active[realPath] = true
+	defer delete(walk.active, realPath)
 	complete = true
 
 	err = m.filesApply(modPath, func(fname string) error {
@@ -674,7 +695,7 @@ func (m *Manager) checkTFModule(
 		}
 
 		for _, mod2 := range modules {
-			child, childComplete, err := m.checkTFModule(mod2, modAbsPath, gitBaseRef, visited, cache)
+			child, childComplete, err := m.checkTFModule(mod2, modAbsPath, gitBaseRef, walk, cache)
 			if err != nil {
 				return err
 			}
@@ -696,9 +717,9 @@ func (m *Manager) checkTFModule(
 		return moduleChange{}, false, err
 	}
 
-	// An unchanged result is only final if nothing was skipped by the cycle
-	// guard. A changed result found after a skip may name a different path
-	// than a traversal starting elsewhere would, so it is not cached either.
+	// An unchanged result is only final if nothing was skipped by the walk.
+	// A changed result found after a skip may name a different path than a
+	// traversal starting elsewhere would, so it is not cached either.
 	if complete {
 		cache[modAbsPath] = res
 	}

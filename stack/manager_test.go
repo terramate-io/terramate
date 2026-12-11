@@ -1641,6 +1641,27 @@ func twoPathsLayout() map[string]string {
 	}
 }
 
+// denseCycleLayout has n local modules, each calling all the others, and a
+// stack calling the first. A guard that only stops cycles on the current
+// call chain walks every simple path through them, which grows with n!.
+func denseCycleLayout(n int) map[string]string {
+	layout := map[string]string{
+		"stack/stack.tm.hcl": "stack {}",
+		"stack/main.tf":      moduleCall("../modules/m0"),
+		"docs/README.md":     "# docs",
+	}
+	for i := 0; i < n; i++ {
+		var sources []string
+		for j := 0; j < n; j++ {
+			if j != i {
+				sources = append(sources, fmt.Sprintf("../m%d", j))
+			}
+		}
+		layout[fmt.Sprintf("modules/m%d/main.tf", i)] = moduleCall(sources...)
+	}
+	return layout
+}
+
 // cycleLayout has local modules calling each other in a cycle: a -> b -> a.
 func cycleLayout() map[string]string {
 	return map[string]string{
@@ -1859,6 +1880,10 @@ func TestListChangedParsesEachModuleOnce(t *testing.T) {
 	for name, content := range twoPathsLayout() {
 		base["two/"+name] = content
 	}
+	// Modules in a cycle are never cached, so only one stack calls them.
+	for name, content := range denseCycleLayout(6) {
+		base["dense/"+name] = content
+	}
 
 	parsed := map[string]int{}
 	restore := stack.SetParseModules(func(path string) ([]tf.Module, error) {
@@ -1958,4 +1983,129 @@ func TestListChangedLocalModuleSymlinkAndTarget(t *testing.T) {
 			reason: `stack changed because "../modules/real" changed because module "../modules/real" has unmerged changes`,
 		},
 	}, report.Stacks)
+}
+
+func TestListChangedLocalModuleSymlinkAliases(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink tests not supported on Windows")
+	}
+	t.Parallel()
+
+	// Each case reaches one module directory through two paths in a single
+	// traversal. Nested sources are resolved against the path as written,
+	// so each path can see different changes and both must be checked.
+	for _, tc := range []struct {
+		name string
+		base map[string]string
+		// links maps a symlink path to its target.
+		links   map[string]string
+		changes map[string]string
+		want    []changedStackWant
+	}{
+		{
+			// left/link and right/link both point to shared, whose "../leaf"
+			// is left/leaf or right/leaf depending on the link.
+			name: "sibling links to one module",
+			base: map[string]string{
+				"modules/.tmskip":            "",
+				"modules/parent/main.tf":     moduleCall("../left/link", "../right/link"),
+				"modules/shared/main.tf":     moduleCall("../leaf"),
+				"modules/left/leaf/main.tf":  "# left leaf",
+				"modules/right/leaf/main.tf": "# right leaf",
+				"stack/stack.tm.hcl":         "stack {}",
+				"stack/main.tf":              moduleCall("../modules/parent"),
+			},
+			links: map[string]string{
+				"modules/left/link":  "../shared",
+				"modules/right/link": "../shared",
+			},
+			changes: map[string]string{"modules/right/leaf/main.tf": "# right leaf changed"},
+			want: []changedStackWant{
+				{
+					dir: "/stack",
+					reason: `stack changed because "../modules/parent" changed because ` +
+						`module "../modules/parent" changed because ../modules/parent changed because ` +
+						`module "../right/link" changed because ../right/link changed because ` +
+						`module "../leaf" has unmerged changes  `,
+				},
+			},
+		},
+		{
+			// a/link points to real. From real "../leaf" is modules/leaf,
+			// from a/link it is modules/a/leaf.
+			name: "symlink checked before its target",
+			base: map[string]string{
+				"modules/.tmskip":        "",
+				"modules/parent/main.tf": moduleCall("../a/link", "../real"),
+				"modules/real/main.tf":   moduleCall("../leaf"),
+				"modules/a/leaf/main.tf": "# a leaf",
+				"modules/leaf/main.tf":   "# leaf",
+				"stack/stack.tm.hcl":     "stack {}",
+				"stack/main.tf":          moduleCall("../modules/parent"),
+			},
+			links:   map[string]string{"modules/a/link": "../real"},
+			changes: map[string]string{"modules/leaf/main.tf": "# leaf changed"},
+			want: []changedStackWant{
+				{
+					dir: "/stack",
+					reason: `stack changed because "../modules/parent" changed because ` +
+						`module "../modules/parent" changed because ../modules/parent changed because ` +
+						`module "../real" changed because ../real changed because ` +
+						`module "../leaf" has unmerged changes  `,
+				},
+			},
+		},
+		{
+			name: "target checked before its symlink",
+			base: map[string]string{
+				"modules/.tmskip":        "",
+				"modules/parent/main.tf": moduleCall("../real", "../a/link"),
+				"modules/real/main.tf":   moduleCall("../leaf"),
+				"modules/a/leaf/main.tf": "# a leaf",
+				"modules/leaf/main.tf":   "# leaf",
+				"stack/stack.tm.hcl":     "stack {}",
+				"stack/main.tf":          moduleCall("../modules/parent"),
+			},
+			links:   map[string]string{"modules/a/link": "../real"},
+			changes: map[string]string{"modules/a/leaf/main.tf": "# a leaf changed"},
+			want: []changedStackWant{
+				{
+					dir: "/stack",
+					reason: `stack changed because "../modules/parent" changed because ` +
+						`module "../modules/parent" changed because ../modules/parent changed because ` +
+						`module "../a/link" changed because ../a/link changed because ` +
+						`module "../leaf" has unmerged changes  `,
+				},
+			},
+		},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			repodir := test.NewRepo(t)
+			g := test.NewGitWrapper(t, repodir, []string{})
+
+			for name, content := range tc.base {
+				test.WriteFile(t, repodir, name, content)
+			}
+			for link, target := range tc.links {
+				assert.NoError(t, os.Symlink(target, filepath.Join(repodir, link)))
+			}
+			assert.NoError(t, g.Add(repodir), "add base files")
+			assert.NoError(t, g.Commit("base files"), "commit base files")
+			assert.NoError(t, g.Push("origin", "main"), "push origin main")
+
+			assert.NoError(t, g.Checkout("change", true), "create change branch")
+			for name, content := range tc.changes {
+				test.WriteFile(t, repodir, name, content)
+			}
+			assert.NoError(t, g.Add(repodir), "add changed files")
+			assert.NoError(t, g.Commit("changes"), "commit changes")
+
+			m := newManager(t, repodir)
+			report, err := m.ListChanged(stack.ChangeConfig{BaseRef: defaultBranch})
+			assert.NoError(t, err)
+			assertChangedStacks(t, tc.want, report.Stacks)
+		})
+	}
 }
