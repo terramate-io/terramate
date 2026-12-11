@@ -1900,6 +1900,22 @@ inputs = {
 			wantRan: []bool{true},
 		},
 		{
+			// The collection of a for expression is evaluated outside of the
+			// scope of its variables, even if they are named like variables of
+			// the configuration.
+			name: "command in the body of a for expression whose collection lists files",
+			config: prjSource + `
+locals {
+  dir = get_terragrunt_dir()
+}
+
+inputs = {
+  docs = [for local in fileset(local.dir, "*.hcl") : %[1]s]
+}
+`,
+			wantRan: []bool{false},
+		},
+		{
 			name: "command with the options of Terragrunt",
 			config: `terraform {
   source = "https://some.etc/${%[1]s}"

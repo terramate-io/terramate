@@ -205,6 +205,9 @@ func usesScopedVariable(call *hclsyntax.FunctionCallExpr, fors []*hclsyntax.ForE
 				return true
 			}
 			for _, expr := range fors {
+				if expr.CollExpr.Range().ContainsOffset(call.NameRange.Start.Byte) {
+					continue
+				}
 				if root == expr.KeyVar || root == expr.ValVar {
 					return true
 				}
