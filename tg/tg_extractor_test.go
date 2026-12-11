@@ -3713,6 +3713,114 @@ dependency "vpc" {
 	}
 }
 
+// An include that is not exposed has no values. Terragrunt fails on a
+// reference to its values in every verified version: the variable include
+// of an include without label is null, and a labeled include is missing
+// from it. A source or a dependency built from it is an error, not a value
+// that Terramate does not know. try catches the failure, and the include as
+// a whole is null.
+func TestExtractorFailsOnAnIncludeThatIsNotExposed(t *testing.T) {
+	t.Parallel()
+
+	const bareInclude = `include {
+  path = find_in_parent_folders("root.hcl")
+}
+`
+	const labeledInclude = `include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+`
+
+	for _, tc := range []struct {
+		name   string
+		config string
+		// wantSource is the source of /app, if it loads.
+		wantSource string
+	}{
+		{
+			name: "source of an include without label",
+			config: bareInclude + `
+terraform {
+  source = "https://some.etc/${include.locals.name}"
+}
+`,
+		},
+		{
+			name: "local of an include without label",
+			config: bareInclude + `
+locals {
+  name = include.locals.name
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+`,
+		},
+		{
+			name: "config_path of an include without label",
+			config: bareInclude + prjSource + `
+dependency "vpc" {
+  config_path  = "../${include.locals.name}"
+  skip_outputs = true
+}
+`,
+		},
+		{
+			name: "local of a labeled include",
+			config: labeledInclude + `
+locals {
+  name = include.root.locals.name
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+`,
+		},
+		{
+			name: "try of an include without label",
+			config: bareInclude + `
+terraform {
+  source = "https://some.etc/${try(include.locals.name, "fallback")}"
+}
+`,
+			wantSource: "https://some.etc/fallback",
+		},
+		{
+			name: "include without label as a whole",
+			config: bareInclude + `
+terraform {
+  source = "https://some.etc/${jsonencode(include)}"
+}
+`,
+			wantSource: "https://some.etc/null",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree([]string{
+				`f:root.hcl:locals { name = "vpc" }`,
+				`f:vpc/terragrunt.hcl:` + prjSource,
+				`f:app/terragrunt.hcl:` + tc.config,
+			})
+			for _, trackDependencies := range []bool{false, true} {
+				mod, _, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"),
+					"terragrunt.hcl", trackDependencies)
+				if tc.wantSource != "" {
+					assert.NoError(t, err, "trackDependencies %t", trackDependencies)
+					assert.EqualStrings(t, tc.wantSource, mod.Source, "trackDependencies %t", trackDependencies)
+					assert.EqualStrings(t, "", mod.SourceUnknown, "trackDependencies %t", trackDependencies)
+					continue
+				}
+				assert.Error(t, err, "trackDependencies %t: loaded a module whose source is unknown because %q",
+					trackDependencies, moduleSourceUnknown(mod))
+			}
+		})
+	}
+}
+
 // Terramate passes its own environment to Terragrunt, with the variables
 // of terramate.config.run.env, and the command line of Terragrunt can set
 // feature flags.

@@ -1479,6 +1479,80 @@ terraform {
 			fails: true,
 		},
 		{
+			// The variable include of an include without label that is not
+			// exposed is null, and a labeled include that is not exposed has
+			// no values. The extractor must not take a reference to them as
+			// a value that is not known.
+			name: "reference to an include that is not exposed",
+			layout: []string{
+				`f:root.hcl:locals { name = "vpc" }`,
+				`f:bare/terragrunt.hcl:include {
+  path = find_in_parent_folders("root.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${include.locals.name}"
+}
+`,
+				`f:bare-local/terragrunt.hcl:include {
+  path = find_in_parent_folders("root.hcl")
+}
+
+locals {
+  name = include.locals.name
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+`,
+				`f:bare-dependency/terragrunt.hcl:include {
+  path = find_in_parent_folders("root.hcl")
+}
+
+dependency "vpc" {
+  config_path  = "../${include.locals.name}"
+  skip_outputs = true
+}
+` + prjSource,
+				`f:labeled-local/terragrunt.hcl:include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+locals {
+  name = include.root.locals.name
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+`,
+			},
+			fails: true,
+		},
+		{
+			name: "include without label that is not exposed in try and as a whole",
+			layout: []string{
+				`f:root.hcl:locals { name = "vpc" }`,
+				`f:try/terragrunt.hcl:include {
+  path = find_in_parent_folders("root.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${try(include.locals.name, "fallback")}"
+}
+`,
+				`f:whole/terragrunt.hcl:include {
+  path = find_in_parent_folders("root.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${jsonencode(include)}"
+}
+`,
+			},
+		},
+		{
 			// Terragrunt before 1.1.0 ignores the autoinclude files, so the
 			// extractor loads the units, as these versions do.
 			name:    "source that fails in an autoinclude file",

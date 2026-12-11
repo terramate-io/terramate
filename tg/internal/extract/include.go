@@ -188,7 +188,9 @@ func (s *scope) includeValue(refs []hcl.Traversal) (cty.Value, []string, bool) {
 
 	if isBare {
 		if !bare.expose {
-			return cty.DynamicVal, []string{"the include is not exposed"}, false
+			// Terragrunt sets the variable to null, so that a reference
+			// to a value of the include fails, as it does in Terragrunt.
+			return cty.NullVal(cty.DynamicPseudoType), nil, false
 		}
 		return bare.scope.exposedValue(parts[""])
 	}
