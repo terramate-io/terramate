@@ -52,6 +52,16 @@ type (
 		// that the module reads.
 		Absent project.Paths `json:"absent,omitempty"`
 
+		// UnresolvedDependencies are the places where a dependency of the
+		// module cannot be determined, so After and DependencyBlocks are
+		// incomplete. Change detection does not need them; ordering the
+		// modules does.
+		UnresolvedDependencies []UnresolvedDependency `json:"unresolved_dependencies,omitempty"`
+
+		// Env are the environment variables that the configuration of the
+		// module looks up. In another environment, the module can differ.
+		Env []string `json:"-"`
+
 		FilesProcessed map[string]struct{}
 	}
 

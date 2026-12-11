@@ -8,4 +8,5 @@ package tg
 var (
 	LoadModuleWithExtractor  = loadModuleWithExtractor
 	ScanModulesWithExtractor = scanModulesWithExtractor
+	LoadModuleWithEnv        = loadModuleWithEnv
 )

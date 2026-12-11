@@ -2289,6 +2289,134 @@ terraform {
 	}
 }
 
+// A dependency that cannot be determined only matters where the dependencies
+// are needed. Where they are not triggers of the module, the module is
+// loaded with the rest of its facts.
+func TestExtractorLoadsAModuleWhoseDependenciesAreNotKnown(t *testing.T) {
+	t.Parallel()
+
+	type testcase struct {
+		name       string
+		config     string
+		wantReason string
+		wantAfter  project.Paths
+	}
+
+	for _, tc := range []testcase{
+		{
+			name: "config_path",
+			config: `dependency "vpc" {
+  config_path = "../vpc-${get_aws_account_id()}"
+}
+
+dependency "db" {
+  config_path = "../db"
+}
+`,
+			wantReason: "cannot determine dependency.vpc.config_path: Terramate does not call AWS for get_aws_account_id",
+			wantAfter:  paths("/db"),
+		},
+		{
+			name: "enabled",
+			config: `dependency "vpc" {
+  config_path = "../vpc"
+  enabled     = get_aws_account_id() == "123"
+}
+`,
+			wantReason: "cannot determine dependency.vpc.enabled: Terramate does not call AWS for get_aws_account_id",
+		},
+		{
+			name: "dependencies.paths",
+			config: `dependencies {
+  paths = ["../vpc-${get_aws_account_id()}"]
+}
+`,
+			wantReason: "cannot determine dependencies.paths: Terramate does not call AWS for get_aws_account_id",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree([]string{
+				`f:data.txt:data`,
+				`f:app/terragrunt.hcl:` + prjSource + `
+locals {
+  data = file("../data.txt")
+}
+` + tc.config,
+			})
+			dir := project.NewPath("/app")
+
+			// The dependencies are not triggers of the module.
+			mod, isModule, err := tg.LoadModuleWithExtractor(s.RootDir(), dir, "terragrunt.hcl", false)
+			assert.NoError(t, err)
+			assert.IsTrue(t, isModule)
+			assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
+			assert.EqualStrings(t, "/data.txt", strings.Join(mod.DependsOn.Strings(), ","))
+			assert.EqualStrings(t, strings.Join(tc.wantAfter.Strings(), ","), strings.Join(mod.After.Strings(), ","))
+			assert.EqualInts(t, 1, len(mod.UnresolvedDependencies))
+			assert.EqualStrings(t, tc.wantReason, mod.UnresolvedDependencies[0].Reason)
+			assert.EqualStrings(t, "terragrunt.hcl", filepath.Base(mod.UnresolvedDependencies[0].Range.Filename))
+
+			// The dependencies are triggers of the module.
+			_, _, err = tg.LoadModuleWithExtractor(s.RootDir(), dir, "terragrunt.hcl", true)
+			assert.IsTrue(t, err != nil && strings.Contains(err.Error(), tc.wantReason),
+				"want an error that tells %q, got %v", tc.wantReason, err)
+		})
+	}
+}
+
+// Terramate passes its own environment to Terragrunt, with the variables
+// of terramate.config.run.env, and the command line of Terragrunt can set
+// feature flags.
+func TestExtractorLoadsAModuleInTheEnvironmentOfTerragrunt(t *testing.T) {
+	t.Parallel()
+
+	s := sandbox.NoGit(t, true)
+	s.BuildTree([]string{
+		`f:dev.txt:dev`,
+		`f:prod.txt:prod`,
+		`f:qa.txt:qa`,
+		`f:app/terragrunt.hcl:feature "env" {
+  default = "dev"
+}
+
+locals {
+  region = get_env("TM_TEST_TG_REGION", "eu")
+  data   = file("../${feature.env.value}.txt")
+}
+
+terraform {
+  source = "https://some.etc/${local.region}"
+}
+`,
+	})
+	dir := project.NewPath("/app")
+	load := func(env tg.Env) *tg.Module {
+		t.Helper()
+		mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), dir, "terragrunt.hcl", false, env)
+		assert.NoError(t, err)
+		return mod
+	}
+
+	mod := load(tg.Env{})
+	assert.EqualStrings(t, "https://some.etc/eu", mod.Source)
+	assert.EqualStrings(t, "/dev.txt", strings.Join(mod.DependsOn.Strings(), ","))
+	assert.EqualStrings(t, "TERRAGRUNT_FEATURE,TG_FEATURE,TM_TEST_TG_REGION", strings.Join(mod.Env, ","))
+
+	mod = load(tg.Env{Vars: map[string]string{"TM_TEST_TG_REGION": "us", "TG_FEATURE": "env=prod"}})
+	assert.EqualStrings(t, "https://some.etc/us", mod.Source)
+	assert.EqualStrings(t, "/prod.txt", strings.Join(mod.DependsOn.Strings(), ","))
+
+	// Since Terragrunt 1.2, the feature flags of the command line replace the
+	// ones of the environment.
+	mod = load(tg.Env{
+		Vars:     map[string]string{"TG_FEATURE": "env=prod"},
+		Features: []string{"env=qa"},
+	})
+	assert.EqualStrings(t, "/qa.txt", strings.Join(mod.DependsOn.Strings(), ","))
+}
+
 func TestExtractorRecordsTheFilesThatAreNotFound(t *testing.T) {
 	t.Parallel()
 	s := sandbox.New(t)

@@ -434,7 +434,7 @@ func (s *scope) getEnvFunc() function.Function {
 				return cty.UnknownVal(cty.String),
 					errors.E("get_env expects 1 or 2 arguments but got %d", len(params))
 			}
-			val, ok := os.LookupEnv(params[0])
+			val, ok := s.run.lookupEnv(params[0])
 			switch {
 			case ok:
 				return cty.StringVal(val), nil

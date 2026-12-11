@@ -67,7 +67,7 @@ func (s *scope) templatefileFunc(tofu map[string]function.Function, depth int) f
 		},
 		Type: function.StaticReturnType(cty.DynamicPseudoType),
 		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
-			maxDepth, err := templateMaxDepth()
+			maxDepth, err := s.templateMaxDepth()
 			if err != nil {
 				return cty.DynamicVal, err
 			}
@@ -151,8 +151,8 @@ func (s *scope) renderTemplate(
 }
 
 // templateMaxDepth returns how deep templates may call templatefile.
-func templateMaxDepth() (int, error) {
-	val := os.Getenv(templateDepthEnv)
+func (s *scope) templateMaxDepth() (int, error) {
+	val, _ := s.run.lookupEnv(templateDepthEnv)
 	if val == "" {
 		return defaultTemplateDepth, nil
 	}

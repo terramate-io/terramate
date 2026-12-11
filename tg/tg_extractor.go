@@ -35,6 +35,28 @@ type UndeterminedRead struct {
 	Reason string `json:"reason"`
 }
 
+// UnresolvedDependency is a place in the configuration of a module where a
+// dependency cannot be determined.
+type UnresolvedDependency struct {
+	// Range is the place in the configuration.
+	Range hcl.Range
+
+	// Reason tells why the dependency is not known.
+	Reason string
+}
+
+// Env is the environment that Terragrunt runs with, where it differs from
+// the environment of Terramate.
+type Env struct {
+	// Vars are environment variables that are set in addition to the ones
+	// of Terramate, or instead of them.
+	Vars map[string]string
+
+	// Features are the feature flags that the command line of Terragrunt
+	// sets, as KEY=VALUE.
+	Features []string
+}
+
 // The directories that hold no Terragrunt modules of a project.
 const (
 	terragruntCacheDir = ".terragrunt-cache"
@@ -63,15 +85,29 @@ func localSource(rel string) string {
 // loadModuleWithExtractor does what LoadModule does, without the Terragrunt
 // library.
 func loadModuleWithExtractor(rootdir string, dir project.Path, fname string, trackDependencies bool) (*Module, bool, error) {
+	return loadModuleWithEnv(rootdir, dir, fname, trackDependencies, Env{})
+}
+
+// loadModuleWithEnv does what loadModuleWithExtractor does, in the
+// environment that env changes.
+func loadModuleWithEnv(
+	rootdir string, dir project.Path, fname string, trackDependencies bool, env Env,
+) (*Module, bool, error) {
 	absDir := project.AbsPath(rootdir, dir.String())
 	cfgfile := filepath.Join(absDir, fname)
 
-	facts, err := extractor.Load(cfgfile)
+	facts, err := extractor.LoadWithEnv(cfgfile, extract.Env{Vars: env.Vars, Features: env.Features})
 	if err != nil {
 		return nil, false, errors.E(ErrParsing, err, "parsing module at %s", absDir)
 	}
 	if !facts.IsModule {
 		return nil, false, nil
+	}
+	if trackDependencies && len(facts.UnresolvedDependencies) > 0 {
+		// The dependencies are triggers of the module, so they must be
+		// known.
+		dep := facts.UnresolvedDependencies[0]
+		return nil, false, errors.E(ErrParsing, errors.E(dep.Range, dep.Reason), "parsing module at %s", absDir)
 	}
 
 	mod := &Module{
@@ -162,6 +198,13 @@ func loadModuleWithExtractor(rootdir string, dir project.Path, fname string, tra
 			Reason: read.Reason,
 		})
 	}
+	for _, dep := range facts.UnresolvedDependencies {
+		mod.UnresolvedDependencies = append(mod.UnresolvedDependencies, UnresolvedDependency{
+			Range:  dep.Range,
+			Reason: dep.Reason,
+		})
+	}
+	mod.Env = facts.Env
 	return mod, true, nil
 }
 
