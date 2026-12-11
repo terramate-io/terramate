@@ -177,11 +177,17 @@ func LoadModuleWithEnv(
 		mod.DependencyBlocks = append(mod.DependencyBlocks, dep)
 	}
 	// The dependencies that only other Terragrunt versions have are change
-	// triggers, and do not order the module.
+	// triggers, and the dependency filters select them, but they do not
+	// order the module.
 	for _, depDir := range facts.OtherDependencies {
-		if trackDependencies && inProject(rootdir, depDir) {
-			dependsOn[project.PrjAbsPath(rootdir, depDir)] = struct{}{}
+		if !inProject(rootdir, depDir) {
+			continue
 		}
+		dep := project.PrjAbsPath(rootdir, depDir)
+		if trackDependencies {
+			dependsOn[dep] = struct{}{}
+		}
+		mod.OtherDependencyBlocks = append(mod.OtherDependencyBlocks, dep)
 	}
 	for _, depDir := range facts.DependenciesPaths {
 		if !inProject(rootdir, depDir) {
@@ -204,6 +210,7 @@ func LoadModuleWithEnv(
 	mod.DependsOn.Sort()
 	mod.After = sortedUnique(mod.After)
 	mod.DependencyBlocks = sortedUnique(mod.DependencyBlocks)
+	mod.OtherDependencyBlocks = sortedUnique(mod.OtherDependencyBlocks)
 
 	// A file outside of the project is in no change, so it is left out
 	// without a warning.

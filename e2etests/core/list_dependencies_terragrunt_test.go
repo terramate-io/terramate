@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	. "github.com/terramate-io/terramate/e2etests/internal/runner"
+	"github.com/terramate-io/terramate/test/hclwrite"
 	. "github.com/terramate-io/terramate/test/hclwrite/hclutils"
 	"github.com/terramate-io/terramate/test/sandbox"
 )
@@ -407,5 +408,82 @@ func TestListTerragruntDependencyFiltersWithUnknownDependenciesPaths(t *testing.
 	})
 	AssertRunResult(t, cli.Run("list", "--changed", "--include-all-dependents"), RunExpected{
 		Stdout: nljoin("stack-b", "stack-c"),
+	})
+}
+
+// Terragrunt 1.1.0 and later merge terragrunt.autoinclude.hcl, which moves
+// the dependency of the consumer from stack old to stack new. Older versions
+// ignore the file, so the consumer depends on stack old for them. The
+// dependency filters take the dependencies of either version.
+func TestListTerragruntDependencyFiltersTakeTheDependenciesOfEachVersion(t *testing.T) {
+	t.Parallel()
+
+	module := func(deps ...string) string {
+		body := []hclwrite.BlockBuilder{
+			Block("terraform",
+				Str("source", "github.com/example/module"),
+			),
+		}
+		for _, dep := range deps {
+			body = append(body, Block("dependency",
+				Labels("dep"),
+				Str("config_path", dep),
+			))
+		}
+		return Doc(body...).String()
+	}
+
+	s := sandbox.New(t)
+	s.BuildTree([]string{
+		"s:old",
+		"s:new",
+		"s:consumer",
+		"f:old/terragrunt.hcl:" + module(),
+		"f:new/terragrunt.hcl:" + module(),
+		"f:consumer/terragrunt.hcl:" + module("../old"),
+		"f:consumer/terragrunt.autoinclude.hcl:" + Doc(
+			Block("dependency",
+				Labels("dep"),
+				Str("config_path", "../new"),
+			),
+		).String(),
+	})
+	s.Git().CommitAll("init stacks")
+	s.Git().Push("main")
+
+	cli := NewCLI(t, s.RootDir())
+
+	s.Git().CheckoutNew("change-old")
+	s.RootEntry().CreateFile("old/test.txt", "change")
+	s.Git().CommitAll("change old")
+
+	AssertRunResult(t, cli.Run("list", "--changed", "--include-all-dependents"), RunExpected{
+		Stdout: nljoin("consumer", "old"),
+	})
+	AssertRunResult(t, cli.Run("list", "--changed", "--only-all-dependents"), RunExpected{
+		Stdout: nljoin("consumer"),
+	})
+
+	s.RootEntry().CreateFile("consumer/test.txt", "change")
+	s.Git().CommitAll("change consumer")
+
+	// Stack old is a dependency of the consumer only for the older
+	// versions, so it is not excluded with the dependencies: a filter
+	// selects a stack that one version needs, and excludes no stack that
+	// another version needs.
+	AssertRunResult(t, cli.Run("list", "--changed", "--exclude-all-dependencies"), RunExpected{
+		Stdout: nljoin("consumer", "old"),
+	})
+
+	s.Git().Checkout("main")
+	s.Git().CheckoutNew("change-consumer")
+	s.RootEntry().CreateFile("consumer/test.txt", "change")
+	s.Git().CommitAll("change consumer")
+
+	AssertRunResult(t, cli.Run("list", "--changed", "--include-all-dependencies"), RunExpected{
+		Stdout: nljoin("consumer", "new", "old"),
+	})
+	AssertRunResult(t, cli.Run("list", "--changed", "--only-all-dependencies"), RunExpected{
+		Stdout: nljoin("new", "old"),
 	})
 }

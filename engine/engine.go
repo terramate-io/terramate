@@ -493,8 +493,12 @@ func (e *Engine) ApplyDependencyFilters(opts DependencyFilters, stacks config.Li
 		return nil, errors.E(err, "building dependency graph")
 	}
 
+	// The filters that exclude stacks follow only the dependencies of all
+	// Terragrunt versions, and so does the check for cycles.
+	certain := graph.withoutOtherDependencies()
+
 	// Check for cycles and warn
-	cycles := graph.DetectCycles()
+	cycles := certain.DetectCycles()
 	if len(cycles) > 0 {
 		logger.Warn().
 			Int("cycle_count", len(cycles)).
@@ -525,7 +529,7 @@ func (e *Engine) ApplyDependencyFilters(opts DependencyFilters, stacks config.Li
 		}
 		return graph.GetDirectDependenciesForStacks(paths), nil
 	}
-	allDependencies := func(paths []string) ([]string, error) {
+	allDependencies := func(graph *DependencyGraph, paths []string) ([]string, error) {
 		deps := graph.GetAllDependenciesForStacks(paths)
 		if err := graph.checkDependenciesKnown(slices.Concat(paths, deps)); err != nil {
 			return nil, err
@@ -545,7 +549,7 @@ func (e *Engine) ApplyDependencyFilters(opts DependencyFilters, stacks config.Li
 	// Step 1: Handle "only" filters (replace selection)
 	if opts.OnlyAllDependencies {
 		logger.Debug().Msg("applying only-all-dependencies filter")
-		deps, err := allDependencies(currentStackPaths)
+		deps, err := allDependencies(graph, currentStackPaths)
 		if err != nil {
 			return nil, err
 		}
@@ -589,7 +593,7 @@ func (e *Engine) ApplyDependencyFilters(opts DependencyFilters, stacks config.Li
 	// Step 2: Handle "include" filters (add to selection)
 	if opts.IncludeAllDependencies {
 		logger.Debug().Msg("applying include-all-dependencies filter")
-		deps, err := allDependencies(currentStackPaths)
+		deps, err := allDependencies(graph, currentStackPaths)
 		if err != nil {
 			return nil, err
 		}
@@ -637,7 +641,7 @@ func (e *Engine) ApplyDependencyFilters(opts DependencyFilters, stacks config.Li
 
 	if opts.ExcludeAllDependencies {
 		logger.Debug().Msg("applying exclude-all-dependencies filter")
-		deps, err := allDependencies(currentResultPaths)
+		deps, err := allDependencies(certain, currentResultPaths)
 		if err != nil {
 			return nil, err
 		}
@@ -647,7 +651,7 @@ func (e *Engine) ApplyDependencyFilters(opts DependencyFilters, stacks config.Li
 	}
 	if opts.ExcludeAllDependents {
 		logger.Debug().Msg("applying exclude-all-dependents filter")
-		deps, err := dependents(graph.GetAllDependentsForStacks, currentResultPaths)
+		deps, err := dependents(certain.GetAllDependentsForStacks, currentResultPaths)
 		if err != nil {
 			return nil, err
 		}
