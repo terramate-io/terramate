@@ -2070,9 +2070,7 @@ func execTerragrunt(t *testing.T, terragrunt, dir string, env tg.Env, args ...st
 	}
 
 	err := cmd.Run()
-	if ctx.Err() != nil {
-		t.Fatalf("%s %s in %s: %v", filepath.Base(terragrunt), strings.Join(args, " "), dir, ctx.Err())
-	}
+	assert.NoError(t, ctx.Err(), "%s %s in %s", filepath.Base(terragrunt), strings.Join(args, " "), dir)
 	return stdout.Bytes(), stderr.String(), err
 }
 
