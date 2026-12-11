@@ -1109,6 +1109,18 @@ locals {
 			reads: []string{"/app/fallback.txt"},
 		},
 		{
+			// Terragrunt before 1.1.0 ignores the autoinclude file, so the
+			// extractor loads the unit, as these versions do.
+			name:    "autoinclude file that is not valid",
+			failsIn: []string{"1.2.4"},
+			layout: []string{
+				`f:app/terragrunt.hcl:` + prjSource,
+				`f:app/terragrunt.autoinclude.hcl:locals {
+  x =
+`,
+			},
+		},
+		{
 			// Since 1.1.0, Terragrunt merges the autoinclude file of the
 			// directory of a configuration into it: of a unit, of a file
 			// that a unit includes, and of a configuration that is read.

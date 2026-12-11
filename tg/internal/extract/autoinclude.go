@@ -21,15 +21,17 @@ import (
 // the shallow merge strategy, so it overrides the configuration. Its locals
 // are its own. The files that its includes include are not merged into it.
 //
-// Older versions ignore the file. Merging it anyway only adds files that the
-// module reads and dependencies, which can only make Terramate report a
-// change that these versions do not see.
+// Older versions ignore the file. A configuration that has one is evaluated
+// both ways, so that a change that changes it in either version changes it.
 const autoincludeFileName = "terragrunt.autoinclude.hcl"
 
 // loadAutoinclude loads the autoinclude file of the directory of the file of
 // the scope. If there is none, it is recorded as absent: adding it changes
-// the configuration.
+// the configuration. A run that ignores the autoinclude files loads none.
 func (s *scope) loadAutoinclude() error {
+	if s.run.ignoreAutoinclude {
+		return nil
+	}
 	path := filepath.Join(filepath.Dir(s.file.path), autoincludeFileName)
 	if path == s.file.path {
 		// read_terragrunt_config reads the autoinclude file itself.
@@ -39,6 +41,8 @@ func (s *scope) loadAutoinclude() error {
 		s.run.absent[path] = struct{}{}
 		return nil
 	}
+	// Older versions ignore the file, also when it is not valid.
+	s.run.autoincluded = true
 	f, err := s.run.x.parse(path)
 	if err != nil {
 		return errors.E(err, "reading the autoinclude configuration %s", path)
