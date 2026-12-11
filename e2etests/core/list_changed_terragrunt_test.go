@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -548,6 +549,129 @@ func TestListChangedTerragruntStacksWithDependencyCycle(t *testing.T) {
 		Status:      1,
 		StderrRegex: "Found a dependency cycle between modules",
 	})
+}
+
+// A Terragrunt module can read a directory through a symbolic link. Git
+// reports a change to a file there at the path of the target, so a change
+// under the target in the project changes the module.
+func TestListChangedTerragruntStacksReadingSymlinkedDirectories(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink tests not supported on Windows")
+	}
+	t.Parallel()
+
+	type testcase struct {
+		name   string
+		layout []string
+		// links maps a link to its target, relative to the link.
+		links map[string]string
+		// outsideLink is a link to a directory outside of the project.
+		outsideLink string
+		change      string
+		want        RunExpected
+	}
+
+	const remote = `terraform {
+  source = "github.com/some/repo"
+}
+`
+	for _, tc := range []testcase{
+		{
+			name: "fileset of a symlinked directory",
+			layout: []string{
+				`s:stack`,
+				`f:stack/terragrunt.hcl:` + remote + `
+locals {
+  files = fileset("${get_terragrunt_dir()}/data", "*.yaml")
+}
+`,
+				`f:shared/data/x.yaml:x: 1`,
+			},
+			links:  map[string]string{"stack/data": "../shared/data"},
+			change: "shared/data/x.yaml",
+			want:   RunExpected{Stdout: nljoin("stack")},
+		},
+		{
+			name: "fileset of a symlinked directory and a change elsewhere",
+			layout: []string{
+				`s:stack`,
+				`f:stack/terragrunt.hcl:` + remote + `
+locals {
+  files = fileset("${get_terragrunt_dir()}/data", "*.yaml")
+}
+`,
+				`f:shared/data/x.yaml:x: 1`,
+				`f:shared/other/y.yaml:y: 1`,
+			},
+			links:  map[string]string{"stack/data": "../shared/data"},
+			change: "shared/other/y.yaml",
+			want:   RunExpected{},
+		},
+		{
+			// The module reads the directory of another module, through a
+			// link, so it changed if the other module changed.
+			name: "fileset of a symlinked module whose source changed",
+			layout: []string{
+				`s:stack`,
+				`f:stack/terragrunt.hcl:` + remote + `
+locals {
+  files = fileset("${get_terragrunt_dir()}/../vpc", "*.hcl")
+}
+`,
+				`f:units/vpc/terragrunt.hcl:terraform {
+  source = "../../modules/vpc"
+}
+`,
+				`f:modules/vpc/main.tf:# vpc`,
+			},
+			links:  map[string]string{"vpc": "units/vpc"},
+			change: "modules/vpc/main.tf",
+			want:   RunExpected{Stdout: nljoin("stack")},
+		},
+		{
+			name: "fileset of a directory linked outside of the project",
+			layout: []string{
+				`s:stack`,
+				`f:stack/terragrunt.hcl:` + remote + `
+locals {
+  files = fileset("${get_terragrunt_dir()}/data", "*.yaml")
+}
+`,
+				`f:other.txt:other`,
+			},
+			outsideLink: "stack/data",
+			change:      "other.txt",
+			want: RunExpected{
+				StderrRegexes: []string{
+					`Terramate change detection cannot track files outside the project`,
+					regexp.QuoteMeta(`The directory /stack/data links to`),
+				},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := sandbox.New(t)
+			s.BuildTree(tc.layout)
+			for link, target := range tc.links {
+				assert.NoError(t, os.Symlink(target, filepath.Join(s.RootDir(), link)))
+			}
+			if tc.outsideLink != "" {
+				outside := test.TempDir(t)
+				test.WriteFile(t, outside, "x.yaml", "x: 1")
+				assert.NoError(t, os.Symlink(outside, filepath.Join(s.RootDir(), tc.outsideLink)))
+			}
+			s.Git().CommitAll("create the stacks")
+			s.Git().Push("main")
+			s.Git().CheckoutNew("change")
+			test.WriteFile(t, s.RootDir(), tc.change, "# changed")
+			s.Git().CommitAll("change a file")
+
+			cli := NewCLI(t, s.RootDir(), envWithoutAWSCredentials(t)...)
+			AssertRunResult(t, cli.Run("list", "--changed"), tc.want)
+		})
+	}
 }
 
 // envWithoutAWSCredentials returns the environment of the test process for a

@@ -61,7 +61,22 @@ type (
 			// warned about, because their local sources are not
 			// directories.
 			missingSources map[project.Path]struct{}
+
+			// realRootDir is the root directory with its symbolic links
+			// evaluated.
+			realRootDir string
+
+			// dirs are the directories that the dependencies of
+			// Terragrunt modules resolve to.
+			dirs map[project.Path]resolvedDir
 		}
+	}
+
+	// resolvedDir is the directory in the project that a path resolves to,
+	// following symbolic links.
+	resolvedDir struct {
+		path  project.Path
+		isDir bool
 	}
 
 	// ChangeConfig is the configuration for the ListChanged method.
@@ -803,16 +818,41 @@ func (m *Manager) tgModuleChanged(
 		if err != nil && !missing {
 			return false, "", errors.E(ErrListChanged, "checking if Terragrunt module changes", err)
 		}
-		if err == nil && !info.IsDir() {
+		if err == nil && !info.IsDir() && info.Mode()&fs.ModeSymlink == 0 {
 			// if it's not a directory, then if changed it shall have been detected by the changedFiles.
 			continue
+		}
+
+		// Git reports a change in a directory read through a symbolic
+		// link at the path of the target, so the files of the target are
+		// checked too.
+		dirs := []project.Path{dep}
+		if !missing {
+			target, isDir, err := m.resolveDir(dep, depAbsPath)
+			if err != nil {
+				return false, "", errors.E(ErrListChanged, "checking if Terragrunt module changes", err)
+			}
+			if !isDir {
+				continue
+			}
+			if target != dep {
+				dirs = append(dirs, target)
+				if targetTree, ok := m.root.Lookup(target); ok {
+					depTree, depTreeFound = targetTree, true
+					if _, ok := stackSet[target]; ok && depTree.IsStack() {
+						return true, fmt.Sprintf("module %q changed because %q changed", tgMod.Path, dep), nil
+					}
+				}
+			}
 		}
 
 		// The dep is a directory, or it is gone. If it is gone, it was a
 		// directory if a file in it changed: its last file was deleted.
 		for _, file := range changedFiles {
-			if file.HasDirPrefix(dep.String()) {
-				return true, fmt.Sprintf("module %q changed because %q changed", tgMod.Path, dep), nil
+			for _, dir := range dirs {
+				if file.HasDirPrefix(dir.String()) {
+					return true, fmt.Sprintf("module %q changed because %q changed", tgMod.Path, dep), nil
+				}
 			}
 		}
 		if missing {
@@ -887,6 +927,61 @@ func (m *Manager) notDirSource(modDir, source string) (project.Path, bool) {
 		return project.PrjAbsPath(rootdir, srcAbsPath), true
 	}
 	return project.Path{}, false
+}
+
+// resolveDir returns the directory in the project that dep, which exists at
+// depAbsPath, resolves to when its symbolic links are followed. It is dep if
+// the path has no link. isDir is false if dep is not a directory, or is a
+// link to a directory outside of the project, which change detection does
+// not track.
+func (m *Manager) resolveDir(dep project.Path, depAbsPath string) (target project.Path, isDir bool, err error) {
+	if r, ok := m.cache.dirs[dep]; ok {
+		return r.path, r.isDir, nil
+	}
+	r, err := m.evalDir(dep, depAbsPath)
+	if err != nil {
+		return project.Path{}, false, err
+	}
+	if m.cache.dirs == nil {
+		m.cache.dirs = map[project.Path]resolvedDir{}
+	}
+	m.cache.dirs[dep] = r
+	return r.path, r.isDir, nil
+}
+
+func (m *Manager) evalDir(dep project.Path, depAbsPath string) (resolvedDir, error) {
+	resolved, err := filepath.EvalSymlinks(depAbsPath)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		// A link to nothing.
+		return resolvedDir{}, nil
+	}
+	if err != nil {
+		return resolvedDir{}, errors.E(err, "evaluating symlinks in %q", depAbsPath)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return resolvedDir{}, errors.E(err, "checking %q", resolved)
+	}
+	if !info.IsDir() {
+		return resolvedDir{}, nil
+	}
+
+	rootdir := m.cache.realRootDir
+	if rootdir == "" {
+		rootdir, err = filepath.EvalSymlinks(m.root.HostDir())
+		if err != nil {
+			return resolvedDir{}, errors.E(err, "evaluating symlinks in %q", m.root.HostDir())
+		}
+		m.cache.realRootDir = rootdir
+	}
+	if resolved != rootdir && !strings.HasPrefix(resolved, rootdir+string(filepath.Separator)) {
+		printer.Stderr.WarnWithDetails(
+			"Terramate change detection cannot track files outside the project. Ignoring",
+			errors.E("The directory %s links to %q, which is outside project root %q", dep, resolved, rootdir),
+		)
+		return resolvedDir{}, nil
+	}
+	return resolvedDir{path: project.PrjAbsPath(rootdir, resolved), isDir: true}, nil
 }
 
 // notDirSourceChanged tells why the Terragrunt module, whose local source src
