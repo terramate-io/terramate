@@ -720,33 +720,28 @@ func compareWithTerragrunt(t *testing.T, terragrunt, ver, rootdir string, fixtur
 		modules[mod.Path] = mod
 	}
 
+	// The checks report every difference, not only the first one.
+	check := assert.New(t, assert.Err)
+
 	for _, dir := range configDirs(t, rootdir) {
 		unit := renderUnit(t, terragrunt, rootdir, dir)
 		mod, isModule := modules[dir]
-		switch {
-		case unit.source == "" && isModule:
-			t.Errorf("%s: Terragrunt has no source, the extractor has the module %+v", dir, mod)
-			continue
-		case unit.source != "" && !isModule:
-			t.Errorf("%s: Terragrunt has the source %q, the extractor has no module", dir, unit.source)
-			continue
-		case !isModule:
+		check.IsTrue(unit.source != "" || !isModule,
+			"%s: Terragrunt has no source, the extractor has the module %+v", dir, mod)
+		check.IsTrue(unit.source == "" || isModule,
+			"%s: Terragrunt has the source %q, the extractor has no module", dir, unit.source)
+		if unit.source == "" || !isModule {
 			continue
 		}
 
-		if unit.source != mod.Source {
-			t.Errorf("%s: source: Terragrunt %q, extractor %q", dir, unit.source, mod.Source)
-		}
-		if diff := cmp.Diff(unit.dependencyBlocks.Strings(), mod.DependencyBlocks.Strings()); diff != "" {
-			t.Errorf("%s: dependency blocks (-Terragrunt +extractor):\n%s", dir, diff)
-		}
-		if diff := cmp.Diff(unit.after.Strings(), mod.After.Strings()); diff != "" {
-			t.Errorf("%s: dependencies (-Terragrunt +extractor):\n%s", dir, diff)
-		}
+		check.EqualStrings(unit.source, mod.Source, "%s: source (Terragrunt, extractor)", dir)
+		diff := cmp.Diff(unit.dependencyBlocks.Strings(), mod.DependencyBlocks.Strings())
+		check.EqualStrings("", diff, "%s: dependency blocks (-Terragrunt +extractor)", dir)
+		diff = cmp.Diff(unit.after.Strings(), mod.After.Strings())
+		check.EqualStrings("", diff, "%s: dependencies (-Terragrunt +extractor)", dir)
 		for _, file := range unit.varFiles {
-			if !triggers(mod, file) {
-				t.Errorf("%s: Terragrunt passes the var file %s, the extractor only has %v", dir, file, mod.DependsOn)
-			}
+			check.IsTrue(triggers(mod, file),
+				"%s: Terragrunt passes the var file %s, the extractor only has %v", dir, file, mod.DependsOn)
 		}
 	}
 
@@ -765,15 +760,13 @@ func compareWithTerragrunt(t *testing.T, terragrunt, ver, rootdir string, fixtur
 				continue
 			}
 			reported = append(reported, file)
-			if !triggers(mod, file) {
-				t.Errorf("%s: Terragrunt reads %s, the extractor only has %v", dir, file, mod.DependsOn)
-			}
+			check.IsTrue(triggers(mod, file),
+				"%s: Terragrunt reads %s, the extractor only has %v", dir, file, mod.DependsOn)
 		}
 	}
 	for _, read := range fixture.reads {
-		if !slices.Contains(reported, project.NewPath(read)) {
-			t.Errorf("Terragrunt does not report %s as read, only %v", read, reported)
-		}
+		check.IsTrue(slices.Contains(reported, project.NewPath(read)),
+			"Terragrunt does not report %s as read, only %v", read, reported)
 	}
 }
 
@@ -950,9 +943,8 @@ func runTerragrunt(t *testing.T, terragrunt, dir string, args ...string) []byte 
 	}
 	cmd.Env = append(cmd.Env, "TG_NON_INTERACTIVE=true", "TG_NO_COLOR=true", "TG_LOG_LEVEL=error")
 
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("%s %s in %s: %v\n%s", filepath.Base(terragrunt), strings.Join(args, " "), dir, err, stderr.String())
-	}
+	err := cmd.Run()
+	assert.NoError(t, err, "%s %s in %s:\n%s", filepath.Base(terragrunt), strings.Join(args, " "), dir, stderr.String())
 	return stdout.Bytes()
 }
 
