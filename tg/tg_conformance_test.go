@@ -930,6 +930,46 @@ dependency "db" {
 			fails: true,
 		},
 		{
+			// Terragrunt decodes the dependency blocks as a whole, so it
+			// fails on a config_path that fails, also in a disabled block,
+			// and on an enabled or a path of dependencies.paths that fails.
+			name: "dependencies that fail",
+			layout: []string{
+				`f:path/terragrunt.hcl:` + prjSource + `
+dependency "db" {
+  config_path = file("missing.txt")
+}
+`,
+				`f:local/terragrunt.hcl:` + prjSource + `
+locals {
+  db = file("missing.txt")
+}
+
+dependency "db" {
+  config_path = local.db
+}
+`,
+				`f:disabled/terragrunt.hcl:` + prjSource + `
+dependency "db" {
+  config_path = file("missing.txt")
+  enabled     = false
+}
+`,
+				`f:enabled/terragrunt.hcl:` + prjSource + `
+dependency "db" {
+  config_path = "../db"
+  enabled     = file("missing.txt") == "true"
+}
+`,
+				`f:paths/terragrunt.hcl:` + prjSource + `
+dependencies {
+  paths = ["../db", file("missing.txt")]
+}
+`,
+			},
+			fails: true,
+		},
+		{
 			// Before 1.2.4, Terragrunt loads a unit whose dependency block
 			// sets config_path to null without the dependency, if no deep
 			// merge merges the block. Since 1.2.4 it rejects such a block,

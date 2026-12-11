@@ -3590,6 +3590,84 @@ locals {
 	}
 }
 
+// A dependency on which Terragrunt fails is an error, also where the
+// dependencies are not needed. All verified versions fail on such a
+// config_path, also in a disabled block, on such an enabled, and on such a
+// path of dependencies.paths.
+func TestExtractorFailsOnADependencyThatFails(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		config string
+	}{
+		{
+			name: "config_path",
+			config: `dependency "vpc" {
+  config_path = file("missing.txt")
+}
+`,
+		},
+		{
+			name: "config_path of a local that fails",
+			config: `locals {
+  vpc = file("missing.txt")
+}
+
+dependency "vpc" {
+  config_path = local.vpc
+}
+`,
+		},
+		{
+			name: "config_path of a disabled block",
+			config: `dependency "vpc" {
+  config_path = file("missing.txt")
+  enabled     = false
+}
+`,
+		},
+		{
+			name: "config_path of a block that is not known to be enabled",
+			config: `dependency "vpc" {
+  config_path = file("missing.txt")
+  enabled     = get_aws_account_id() == "123"
+}
+`,
+		},
+		{
+			name: "enabled",
+			config: `dependency "vpc" {
+  config_path = "../vpc"
+  enabled     = file("missing.txt") == "true"
+}
+`,
+		},
+		{
+			name: "dependencies.paths",
+			config: `dependencies {
+  paths = ["../vpc", file("missing.txt")]
+}
+`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree([]string{
+				`f:vpc/terragrunt.hcl:` + prjSource,
+				`f:app/terragrunt.hcl:` + prjSource + tc.config,
+			})
+			for _, trackDependencies := range []bool{false, true} {
+				_, _, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"),
+					"terragrunt.hcl", trackDependencies)
+				assert.IsTrue(t, err != nil && strings.Contains(err.Error(), "missing.txt"),
+					"trackDependencies %t: want an error that names missing.txt, got %v", trackDependencies, err)
+			}
+		})
+	}
+}
+
 // Terramate passes its own environment to Terragrunt, with the variables
 // of terramate.config.run.env, and the command line of Terragrunt can set
 // feature flags.

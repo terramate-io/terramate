@@ -489,6 +489,15 @@ func undeterminedOf(err error) Undetermined {
 	return u
 }
 
+// failure returns the error of a value on which Terragrunt fails, which
+// needValueFailing gives as an error of kind ErrUndetermined, as an error
+// of no kind. Such a value fails the load, also where the fact that needs
+// it is not needed.
+func failure(err error) error {
+	u := undeterminedOf(err)
+	return errors.E(u.Range, "%s", u.Reason)
+}
+
 // addUndeterminedErr records that the reads cannot be determined where and
 // why the error of kind ErrUndetermined tells.
 func (r *run) addUndeterminedErr(err error) {
@@ -737,16 +746,10 @@ func (s *scope) local(name string) *local {
 	return l
 }
 
-// needValue evaluates the expression of attr, which a fact depends on. It
-// fails if the value is not known. The value has no marks, like the one of
+// needValueFailing evaluates the expression of attr, which a fact depends
+// on. It fails if the value is not known, and tells if the evaluation
+// failed, as evalFailing does. The value has no marks, like the one of
 // sensitive.
-func (s *scope) needValue(attr *hclsyntax.Attribute, what string) (cty.Value, error) {
-	val, _, err := s.needValueFailing(attr, what)
-	return val, err
-}
-
-// needValueFailing does what needValue does, and tells if the evaluation
-// failed, as evalFailing does.
 func (s *scope) needValueFailing(attr *hclsyntax.Attribute, what string) (cty.Value, bool, error) {
 	val, reasons, _, failed := s.evalFailing(attr.Expr)
 	if !val.IsWhollyKnown() {
@@ -795,8 +798,14 @@ func (s *scope) needOptionalStringFailing(attr *hclsyntax.Attribute, what string
 	return val.AsString(), true, false, nil
 }
 
+// needStrings evaluates the expression of attr, which a fact depends on, as
+// a list of strings. A value on which Terragrunt fails is an error that is
+// not of kind ErrUndetermined.
 func (s *scope) needStrings(attr *hclsyntax.Attribute, what string) ([]string, error) {
-	val, err := s.needValue(attr, what)
+	val, failed, err := s.needValueFailing(attr, what)
+	if failed {
+		return nil, failure(err)
+	}
 	if err != nil {
 		return nil, err
 	}
