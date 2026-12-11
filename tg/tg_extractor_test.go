@@ -389,6 +389,46 @@ inputs = {
 			},
 		},
 		{
+			// Terraform takes a source for a local module only if it starts
+			// with "./" or "../".
+			name: "absolute local source below the module",
+			layout: []string{
+				`f:abc/modules/app/main.tf:# empty file`,
+				`f:abc/terragrunt.hcl:terraform {
+  source = "${get_terragrunt_dir()}/modules/app"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "./modules/app",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+					},
+				},
+			},
+		},
+		{
+			name: "absolute local source that is the module",
+			layout: []string{
+				`f:abc/main.tf:# empty file`,
+				`f:abc/terragrunt.hcl:terraform {
+  source = get_terragrunt_dir()
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "./",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+					},
+				},
+			},
+		},
+		{
 			name: "module depends on the files read through a for variable named like a configuration variable",
 			layout: []string{
 				`f:abc/a.txt:a`,
