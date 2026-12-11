@@ -13,6 +13,7 @@ import (
 	"github.com/terramate-io/hcl/v2/hclsyntax"
 	"github.com/terramate-io/terramate/errors"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 )
 
 // The merge strategies of an include block.
@@ -635,13 +636,11 @@ func (s *scope) needOptionalBoolFailing(attr *hclsyntax.Attribute, what string) 
 	if value.IsNull() {
 		return false, false, false, nil
 	}
-	switch {
-	case value.Type() == cty.Bool:
-		return value.True(), true, false, nil
-	case value.Type() == cty.String && value.AsString() == "true":
-		return true, true, false, nil
-	case value.Type() == cty.String && value.AsString() == "false":
-		return false, true, false, nil
+	// Terragrunt decodes the attribute as a boolean, which converts a
+	// string as HCL does: "true" and "1", "false" and "0".
+	b, convErr := convert.Convert(value, cty.Bool)
+	if convErr != nil || b.IsNull() || !b.IsKnown() {
+		return false, false, false, errors.E(attr.Expr.Range(), "%s must be a boolean", what)
 	}
-	return false, false, false, errors.E(attr.Expr.Range(), "%s must be a boolean", what)
+	return b.True(), true, false, nil
 }
