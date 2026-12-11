@@ -2332,6 +2332,100 @@ inputs = {
 			},
 		},
 		{
+			// The loops run over known collections with known conditions,
+			// so they read every file, as in Terragrunt.
+			name: "nested for expressions that read known files and use values that are not known",
+			layout: []string{
+				`f:a/x.txt:x`,
+				`f:b/y.txt:y`,
+				`f:terragrunt.hcl:` + prjSource + `
+locals {
+  account = get_aws_account_id()
+  docs = [for dir in ["a", "b"] : {
+    files   = [for f in fileset(dir, "*.txt") : file("${dir}/${f}") if f != ""]
+    account = local.account
+  }]
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/a", "/a/x.txt", "/b", "/b/y.txt"),
+					},
+				},
+			},
+		},
+		{
+			name: "nested template loops that read known files and use values that are not known",
+			layout: []string{
+				`f:a/x.txt:x`,
+				`f:terragrunt.hcl:` + prjSource + `
+locals {
+  docs = "%{ for dir in ["a"] }%{ for f in ["x.txt"] }${file("${dir}/${f}")}%{ endfor }${get_aws_account_id()}%{ endfor }"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/a/x.txt"),
+					},
+				},
+			},
+		},
+		{
+			name: "template that reads known files in nested loops and uses values that are not known",
+			layout: []string{
+				`f:a/x.txt:x`,
+				`f:docs.tftpl:%{ for d in ["a"] }%{ for f in [for n in ["x.txt"] : n if n != ""] }${file("${d}/${f}")}%{ endfor }%{ endfor }-${name}`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", { name = dependency.b.outputs.name })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/a/x.txt", "/docs.tftpl"),
+					},
+				},
+			},
+		},
+		{
+			name: "nested for expression that reads files with a condition that is not known",
+			layout: []string{
+				`f:a/x.txt:x`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = [for dir in ["a"] : [for f in ["x.txt"] : file("${dir}/${f}") if dependency.b.outputs.enabled]]
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
 			name: "module reading a file whose path is an expanded list",
 			layout: []string{
 				`f:doc.txt:doc`,

@@ -755,6 +755,31 @@ func (s *scope) evalFailing(expr hclsyntax.Expression) (cty.Value, []string, hcl
 		return cty.DynamicVal, []string{diagReason(diags)}, diags, true
 	}
 
+	vars, reasons, failed := s.exprVars(expr)
+
+	var recorded []string
+	outer := s.run.reasons
+	s.run.reasons = &recorded
+	val, diags := expr.Value(s.evalContext(vars))
+	s.run.reasons = outer
+
+	reasons = append(reasons, recorded...)
+	if slices.Contains(reasons, reasonNoCommand) {
+		s.run.skippedCommands++
+	}
+	if diags.HasErrors() {
+		reasons = append(reasons, diagReason(diags))
+		return cty.DynamicVal, unique(reasons), diags, true
+	}
+	if val.IsWhollyKnown() {
+		return val, nil, nil, false
+	}
+	return val, unique(reasons), nil, failed
+}
+
+// exprVars returns the variables that expr refers to, and why they are not
+// wholly known. It tells if one of them failed, as evalFailing does.
+func (s *scope) exprVars(expr hclsyntax.Expression) (map[string]cty.Value, []string, bool) {
 	var (
 		reasons   []string
 		allLocals bool
@@ -811,25 +836,8 @@ func (s *scope) evalFailing(expr hclsyntax.Expression) (cty.Value, []string, hcl
 		failed = failed || l.failed
 	}
 	vars["local"] = cty.ObjectVal(localVals)
+	return vars, reasons, failed
 
-	var recorded []string
-	outer := s.run.reasons
-	s.run.reasons = &recorded
-	val, diags := expr.Value(s.evalContext(vars))
-	s.run.reasons = outer
-
-	reasons = append(reasons, recorded...)
-	if slices.Contains(reasons, reasonNoCommand) {
-		s.run.skippedCommands++
-	}
-	if diags.HasErrors() {
-		reasons = append(reasons, diagReason(diags))
-		return cty.DynamicVal, unique(reasons), diags, true
-	}
-	if val.IsWhollyKnown() {
-		return val, nil, nil, false
-	}
-	return val, unique(reasons), nil, failed
 }
 
 // local evaluates the local with the given name, once. It returns nil if the
@@ -941,13 +949,6 @@ func (s *scope) needStrings(attr *hclsyntax.Attribute, what string) ([]string, e
 // sweep records the paths of all calls to reading functions in the file,
 // wherever they are.
 func (s *scope) sweep() {
-	nestedRoots := map[hclsyntax.Expression]bool{}
-	for _, rc := range s.file.reads {
-		if rc.scoped && rc.nested {
-			nestedRoots[rc.root] = true
-		}
-	}
-
 	sweptRoots := map[hclsyntax.Expression]struct{}{}
 	for _, rc := range s.file.reads {
 		if !rc.scoped && s.notEvaluated(rc.tries) {
@@ -959,20 +960,20 @@ func (s *scope) sweep() {
 			// The call cannot be evaluated on its own.
 			if _, ok := sweptRoots[rc.root]; !ok {
 				sweptRoots[rc.root] = struct{}{}
-				s.sweepRoot(rc.root, nestedRoots[rc.root])
+				s.sweepRoot(rc.root)
 			}
 		case rc.call.ExpandFinal:
 			s.sweepExpandedCall(rc.call)
 		case rendersTemplate(rc.call.Name):
 			// The template is rendered, so that the files that it reads
 			// are recorded too.
-			s.sweepRoot(rc.call, false)
+			s.sweepRoot(rc.call)
 		case isReadingFunc(rc.call.Name):
 			s.sweepCall(rc)
 		default:
 			// A function that locates a file records the file that it
 			// finds, so it is called.
-			s.sweepRoot(rc.call, false)
+			s.sweepRoot(rc.call)
 		}
 	}
 }
@@ -1045,47 +1046,48 @@ func (s *scope) sweepExpandedCall(call *hclsyntax.FunctionCallExpr) {
 		if !val.IsKnown() {
 			return false, reasons
 		}
-		return s.evalRoot(call, false)
+		return s.evalRoot(call)
 	})
 }
 
 // sweepRoot evaluates an expression whose calls to reading functions cannot
 // be evaluated on their own. The functions record the paths when they are
-// called. nested tells if a call is in a for expression inside of root.
-func (s *scope) sweepRoot(root hclsyntax.Expression, nested bool) {
+// called.
+func (s *scope) sweepRoot(root hclsyntax.Expression) {
 	s.run.sweepRead(root.Range(), func() (bool, []string) {
-		return s.evalRoot(root, nested)
+		return s.evalRoot(root)
 	})
 }
 
 // evalRoot evaluates root as sweepRoot does, and tells if the paths of its
 // calls to reading functions are determined, and why not.
-func (s *scope) evalRoot(root hclsyntax.Expression, nested bool) (bool, []string) {
+func (s *scope) evalRoot(root hclsyntax.Expression) (bool, []string) {
 	before := s.run.unknownReads
 	val, reasons, diags := s.eval(root)
 	switch {
 	case s.run.unknownReads > before:
 	case diags.HasErrors() && !failedInTrackedFunction(diags):
-	case skippedCalls(root, val, nested):
+	case s.skippedCalls(root, val):
 	default:
 		return true, nil
 	}
 	return false, reasons
 }
 
-// skippedCalls tells if the for expression root may not have called the
-// functions in it, given its value. A for expression does not evaluate its
-// result for a collection, a condition or a key that is not known. Its value
-// is not known then.
-func skippedCalls(root hclsyntax.Expression, val cty.Value, nested bool) bool {
-	if _, isFor := root.(*hclsyntax.ForExpr); !isFor {
+// skippedCalls tells if the for expression root, or a for expression in it,
+// skipped the calls of reading functions in it for an element, given the
+// value of root. A for expression does not evaluate its result for a
+// collection, a condition or a key that is not known, so a part of the
+// value is not known then.
+func (s *scope) skippedCalls(root hclsyntax.Expression, val cty.Value) bool {
+	if _, isFor := root.(*hclsyntax.ForExpr); !isFor || val.IsWhollyKnown() {
 		return false
 	}
-	if nested {
-		// The value of an inner for expression is a part of the value.
-		return !val.IsWhollyKnown()
-	}
-	return !val.IsKnown()
+	vars, _, _ := s.exprVars(root)
+	outer := s.run.reasons
+	s.run.reasons = nil
+	defer func() { s.run.reasons = outer }()
+	return skipsLoopReads(root, s.evalContext(vars))
 }
 
 // failedInTrackedFunction tells if the evaluation failed inside of a

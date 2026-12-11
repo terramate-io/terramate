@@ -13,6 +13,7 @@ import (
 	"github.com/terramate-io/hcl/v2/hclsyntax"
 	"github.com/terramate-io/terramate/errors"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 	"github.com/zclconf/go-cty/cty/function"
 )
 
@@ -157,27 +158,96 @@ func (s *scope) renderTemplate(
 	return val, nil
 }
 
-// skipsLoopReads tells if a loop of the template, whose value is not wholly
-// known, may not have called the functions in it that read files. A loop,
-// a for directive or a for expression, does not run over a collection that
-// is not known, nor for an element whose condition is not known. As for a
-// for expression in the configuration, a loop with a condition or with a
-// loop inside it that reads files is taken as skipped if a part of the value
-// of the template is not known.
+// skipsLoopReads tells if a loop in expr, a for directive or a for
+// expression, skipped an element of its collection, so that the functions
+// in it that read files may not have been called. A loop runs over its
+// collection only if it is known, and takes an element only if its
+// condition and its key are known. The loops are evaluated again in ctx, as
+// HCL evaluates them, for the elements that their collections have.
 func skipsLoopReads(expr hclsyntax.Expression, ctx *hcl.EvalContext) bool {
-	w := &loopWalker{ctx: ctx}
-	_ = hclsyntax.Walk(expr, w)
-	return w.skipped
+	for _, loop := range outerLoops(expr) {
+		if loopSkips(loop, ctx) {
+			return true
+		}
+	}
+	return false
 }
 
-// loopWalker finds the outermost loops of a template that read files, and
-// tells if they may have been skipped.
-type loopWalker struct {
-	ctx *hcl.EvalContext
+// loopSkips tells if the loop, or a loop in it, skips an element whose
+// evaluation calls a function that reads files.
+func loopSkips(loop *hclsyntax.ForExpr, ctx *hcl.EvalContext) bool {
+	if !loopReads(loop) {
+		return false
+	}
+	coll, diags := loop.CollExpr.Value(ctx)
+	if diags.HasErrors() {
+		// The loop fails, and the failure tells.
+		return false
+	}
+	if !coll.IsKnown() {
+		return true
+	}
+	coll, _ = coll.Unmark()
+	if coll.IsNull() || !coll.CanIterateElements() {
+		return false
+	}
+	for it := coll.ElementIterator(); it.Next(); {
+		key, val := it.Element()
+		elem := ctx.NewChild()
+		elem.Variables = map[string]cty.Value{loop.ValVar: val}
+		if loop.KeyVar != "" {
+			elem.Variables[loop.KeyVar] = key
+		}
+		if loop.CondExpr != nil {
+			cond, diags := loop.CondExpr.Value(elem)
+			if diags.HasErrors() {
+				return false
+			}
+			if !cond.IsKnown() {
+				return true
+			}
+			cond, _ = cond.Unmark()
+			cond, err := convert.Convert(cond, cty.Bool)
+			if err != nil || cond.IsNull() {
+				return false
+			}
+			if cond.False() {
+				continue
+			}
+		}
+		if loop.KeyExpr != nil {
+			key, diags := loop.KeyExpr.Value(elem)
+			if !diags.HasErrors() && !key.IsKnown() {
+				return true
+			}
+		}
+		for _, body := range []hclsyntax.Expression{loop.KeyExpr, loop.ValExpr} {
+			if body == nil {
+				continue
+			}
+			for _, inner := range outerLoops(body) {
+				if loopSkips(inner, elem) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
 
+// outerLoops returns the loops in expr that are in no other loop of expr.
+// expr itself is one if it is a loop.
+func outerLoops(expr hclsyntax.Expression) []*hclsyntax.ForExpr {
+	w := &loopWalker{}
+	_ = hclsyntax.Walk(expr, w)
+	return w.loops
+}
+
+// loopWalker finds the outermost loops of an expression.
+type loopWalker struct {
 	// depth is the number of loops around the node that is visited.
-	depth   int
-	skipped bool
+	depth int
+	loops []*hclsyntax.ForExpr
 }
 
 // Enter implements hclsyntax.Walker.
@@ -186,21 +256,10 @@ func (w *loopWalker) Enter(node hclsyntax.Node) hcl.Diagnostics {
 	if !ok {
 		return nil
 	}
+	if w.depth == 0 {
+		w.loops = append(w.loops, loop)
+	}
 	w.depth++
-	if w.depth > 1 || w.skipped {
-		return nil
-	}
-	reads, nested := loopReads(loop)
-	switch {
-	case !reads:
-	case nested || loop.CondExpr != nil:
-		w.skipped = true
-	default:
-		// The collection of the outermost loop is in the scope of the
-		// template.
-		coll, _ := loop.CollExpr.Value(w.ctx)
-		w.skipped = !coll.IsKnown()
-	}
 	return nil
 }
 
@@ -212,34 +271,16 @@ func (w *loopWalker) Exit(node hclsyntax.Node) hcl.Diagnostics {
 	return nil
 }
 
-// loopReads tells if the body of the loop calls a function that reads
-// files, and if such a call is in the body of a loop inside of it. The
-// collection of a loop is evaluated even if the loop is skipped.
-func loopReads(loop *hclsyntax.ForExpr) (reads, nested bool) {
-	for _, body := range loopBody(loop) {
-		reads = reads || readsFiles(body)
-		_ = hclsyntax.VisitAll(body, func(node hclsyntax.Node) hcl.Diagnostics {
-			if inner, ok := node.(*hclsyntax.ForExpr); ok {
-				for _, innerBody := range loopBody(inner) {
-					nested = nested || readsFiles(innerBody)
-				}
-			}
-			return nil
-		})
-	}
-	return reads, nested
-}
-
-// loopBody returns the expressions of the loop that are evaluated for each
-// element of its collection.
-func loopBody(loop *hclsyntax.ForExpr) []hclsyntax.Expression {
-	var body []hclsyntax.Expression
-	for _, expr := range []hclsyntax.Expression{loop.KeyExpr, loop.ValExpr, loop.CondExpr} {
-		if expr != nil {
-			body = append(body, expr)
+// loopReads tells if the body of the loop, or of a loop in it, calls a
+// function that reads files. The collection of a loop is evaluated even if
+// the loop skips its elements.
+func loopReads(loop *hclsyntax.ForExpr) bool {
+	for _, body := range []hclsyntax.Expression{loop.KeyExpr, loop.ValExpr, loop.CondExpr} {
+		if body != nil && readsFiles(body) {
+			return true
 		}
 	}
-	return body
+	return false
 }
 
 // templateMaxDepth returns how deep templates may call templatefile.
