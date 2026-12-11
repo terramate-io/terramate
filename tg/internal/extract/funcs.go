@@ -462,7 +462,7 @@ const reasonNoCommand = "Terramate does not run commands that no fact needs"
 
 // runCmdFunc returns the function run_cmd. The output of the command is not
 // printed. In the sweep, no command is run: the output is the one of the
-// same command that the facts ran, or else it is not known.
+// same command that the facts ran with cache, or else it is not known.
 func (s *scope) runCmdFunc() function.Function {
 	return function.New(&function.Spec{
 		VarParam: knownParam,
@@ -516,7 +516,11 @@ func (s *scope) runCmd(params []string) (string, bool, error) {
 			}
 			s.run.runsCommands = true
 			out, err := s.run.x.cmds.run(dir, params, s.run.env.Vars, noCache, globalCache)
-			s.run.cmdResults[key] = cmdResult{out: out, err: err}
+			if !noCache {
+				// Terragrunt keeps no output of a command without cache:
+				// the same command with cache runs again.
+				s.run.cmdResults[key] = cmdResult{out: out, err: err}
+			}
 			return out, true, err
 		}
 		params = params[1:]

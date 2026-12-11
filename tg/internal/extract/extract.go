@@ -341,7 +341,7 @@ type run struct {
 	sweeping bool
 
 	// cmdResults are the results of the commands that run_cmd ran for the
-	// facts, by their cache key.
+	// facts with cache, by their cache key.
 	cmdResults map[string]cmdResult
 
 	// env is the environment that Terragrunt runs with.

@@ -4130,6 +4130,36 @@ terraform {
 `,
 			wantRan: []bool{true, true},
 		},
+		{
+			// Terragrunt keeps no output of a command without cache, so
+			// the same command with cache runs again, and its output may
+			// differ.
+			name: "command with cache that the path of a read file depends on and that a fact ran without cache",
+			config: `terraform {
+  source = "https://some.etc/${%[3]s}"
+}
+
+inputs = {
+  doc = file("${%[4]s}.txt")
+}
+`,
+			wantRan:          []bool{false, false, true},
+			wantUndetermined: 1,
+			wantReason:       reasonNoCommand,
+		},
+		{
+			name: "command with cache that the path of a read file depends on and that a fact ran with and without cache",
+			config: `terraform {
+  source = "https://some.etc/${%[4]s}${trimprefix(%[3]s, "prj")}"
+}
+
+inputs = {
+  doc = file("${%[4]s}.txt")
+}
+`,
+			wantRan:       []bool{false, false, true},
+			wantDependsOn: []string{"/mod/prj.txt"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -4149,6 +4179,9 @@ terraform {
 				calls = append(calls, fmt.Sprintf(`run_cmd(%s%q, %q, %q, "prj")`,
 					options[i], filepath.ToSlash(exe), spyCommand, filepath.ToSlash(marker)))
 			}
+			// The fourth call is the command of the third, with cache.
+			calls = append(calls, fmt.Sprintf(`run_cmd(%q, %q, %q, "prj")`,
+				filepath.ToSlash(exe), spyCommand, filepath.ToSlash(markers[2])))
 			// A configuration without a command has no verbs to format.
 			withCalls := func(config string) string {
 				if !strings.Contains(config, "%[") {
