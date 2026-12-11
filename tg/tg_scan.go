@@ -95,12 +95,24 @@ func LoadModuleWithEnv(
 	absDir := project.AbsPath(rootdir, dir.String())
 	cfgfile := filepath.Join(absDir, fname)
 
-	facts, err := extractor.LoadWithEnv(cfgfile, extract.Env{Vars: env.Vars, Features: env.Features})
+	facts, err := extractor.LoadWithEnv(cfgfile, extract.Env{
+		Vars:     env.Vars,
+		Features: env.Features,
+		// The command line is empty, as the embedded Terragrunt library
+		// had it: get_terraform_command() returns "", and
+		// get_terraform_cli_args() returns [].
+		CommandLine: &extract.CommandLine{},
+	})
 	if err != nil {
 		return nil, false, errors.E(ErrParsing, err, "parsing module at %s", absDir)
 	}
 	if !facts.IsModule {
 		return nil, false, nil
+	}
+	if u := facts.UndeterminedSource; u != nil {
+		// A source that cannot be determined is an error, as it was for the
+		// embedded Terragrunt library.
+		return nil, false, errors.E(ErrParsing, errors.E(u.Range, u.Reason), "parsing module at %s", absDir)
 	}
 	unresolved := append(slices.Clip(facts.UnresolvedDependencies), facts.UnresolvedDependenciesPaths...)
 	if trackDependencies && len(unresolved) > 0 {
@@ -115,13 +127,6 @@ func LoadModuleWithEnv(
 		ConfigFile:     project.PrjAbsPath(rootdir, cfgfile),
 		Source:         facts.Source,
 		FilesProcessed: map[string]struct{}{},
-	}
-	if u := facts.UndeterminedSource; u != nil {
-		file := u.Range.Filename
-		if inProject(rootdir, file) {
-			file = project.PrjAbsPath(rootdir, file).String()
-		}
-		mod.SourceUnknown = fmt.Sprintf("%s:%d,%d: %s", file, u.Range.Start.Line, u.Range.Start.Column, u.Reason)
 	}
 
 	// A local source that is an absolute path is made relative to the module,

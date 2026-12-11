@@ -49,10 +49,6 @@ type (
 			// their environments.
 			unknownEnvModules map[project.Path]struct{}
 
-			// unknownSources are the Terragrunt modules that were already
-			// warned about, because their sources are not known.
-			unknownSources map[project.Path]struct{}
-
 			// missingSources are the Terragrunt modules that were already
 			// warned about, because their local sources are not
 			// directories.
@@ -751,11 +747,6 @@ func (m *Manager) tgModuleChanged(
 	}
 	visited[tgMod.Path] = struct{}{}
 
-	if tgMod.SourceUnknown != "" {
-		changed, why := m.unknownSourceChanged(tgMod)
-		return changed, why, nil
-	}
-
 	tfMod := tf.Module{Source: tgMod.Source}
 	if tfMod.IsLocal() {
 		modDir := project.AbsPath(m.root.HostDir(), tgMod.Path.String())
@@ -934,23 +925,6 @@ func (m *Manager) notDirSourceChanged(
 		)
 	}
 	return true, fmt.Sprintf("module %q has a source %q that is not a directory", tgMod.Path, tgMod.Source), nil
-}
-
-// unknownSourceChanged warns, once per module, that the source of the
-// Terragrunt module is not known, and tells why the module is marked as
-// changed: Terramate cannot tell what the module runs.
-func (m *Manager) unknownSourceChanged(tgMod *tg.Module) (changed bool, why string) {
-	if _, ok := m.cache.unknownSources[tgMod.Path]; !ok {
-		if m.cache.unknownSources == nil {
-			m.cache.unknownSources = map[project.Path]struct{}{}
-		}
-		m.cache.unknownSources[tgMod.Path] = struct{}{}
-		printer.Stderr.WarnWithDetails(
-			"Terramate change detection cannot determine the source of a Terragrunt module. Marking the module as changed",
-			errors.E("The source of the Terragrunt module %s is not known at %s", tgMod.Path, tgMod.SourceUnknown),
-		)
-	}
-	return true, fmt.Sprintf("module %q has a source that cannot be determined (%s)", tgMod.Path, tgMod.SourceUnknown)
 }
 
 // warnTerragruntStackFile warns, once per file, that Terramate does not read

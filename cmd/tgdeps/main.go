@@ -48,9 +48,6 @@ func main() {
 	for _, mod := range modules {
 		fmt.Printf("Module: %s\n", mod.Path)
 		fmt.Printf("\tSource: %s\n", mod.Source)
-		if mod.SourceUnknown != "" {
-			fmt.Printf("\tSource unknown: %s\n", mod.SourceUnknown)
-		}
 		for _, triggerPath := range mod.DependsOn {
 			fmt.Printf("\t- %s\n", triggerPath)
 		}
