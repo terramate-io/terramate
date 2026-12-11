@@ -2211,6 +2211,56 @@ inputs = {
 			},
 		},
 		{
+			// HCL evaluates both branches of a conditional before its
+			// condition, in a directive as in an expression.
+			name: "template that reads files in both branches of a conditional that is not known",
+			layout: []string{
+				`f:a.txt:a`,
+				`f:b.txt:b`,
+				`f:c.txt:c`,
+				`f:d.txt:d`,
+				`f:docs.tftpl:${enabled ? file("a.txt") : file("b.txt")}%{ if enabled }${file("c.txt")}%{ else }${file("d.txt")}%{ endif }`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", { enabled = dependency.b.outputs.enabled })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/a.txt", "/b.txt", "/c.txt", "/d.txt", "/docs.tftpl"),
+					},
+				},
+			},
+		},
+		{
+			name: "template that reads files in a conditional that is not known in a loop",
+			layout: []string{
+				`f:a.txt:a`,
+				`f:b.txt:b`,
+				`f:docs.tftpl:%{ for f in ["a.txt", "b.txt"] }%{ if enabled }${file(f)}%{ endif }%{ endfor }`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", { enabled = dependency.b.outputs.enabled })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/a.txt", "/b.txt", "/docs.tftpl"),
+					},
+				},
+			},
+		},
+		{
 			name: "template that reads known files in a loop and uses values that are not known",
 			layout: []string{
 				`f:a.txt:a`,
@@ -5287,5 +5337,39 @@ func TestExtractorLoadsAModuleWhoseAutoincludeFileIsNotValid(t *testing.T) {
 	assert.EqualInts(t, 1, len(mod.UndeterminedReads), "undetermined reads: %v", mod.UndeterminedReads)
 	reason := mod.UndeterminedReads[0].Reason
 	assert.IsTrue(t, strings.HasPrefix(reason, reasonAutoincludeDisagree+"; Terragrunt 1.1.0 and later fail: "),
+		"unexpected reason: %s", reason)
+}
+
+func TestExtractorLoadsADeepMergedNullDependencyThatAnAutoincludeReplaces(t *testing.T) {
+	t.Parallel()
+	s := sandbox.NoGit(t, true)
+	s.BuildTree([]string{
+		`f:root.hcl:dependency "db" {
+  config_path = "../db"
+}
+`,
+		`f:app/terragrunt.hcl:` + prjSource + `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "db" {
+  config_path = null
+}
+`,
+		`f:app/terragrunt.autoinclude.hcl:dependency "db" {
+  config_path = "../db"
+}
+`,
+		`f:db/terragrunt.hcl:` + prjSource,
+	})
+	mod, isModule, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
+	assert.NoError(t, err)
+	assert.IsTrue(t, isModule)
+	assert.EqualStrings(t, "[/db]", fmt.Sprint(mod.DependencyBlocks.Strings()))
+	assert.EqualInts(t, 1, len(mod.UndeterminedReads), "undetermined reads: %v", mod.UndeterminedReads)
+	reason := mod.UndeterminedReads[0].Reason
+	assert.IsTrue(t, strings.HasPrefix(reason, reasonAutoincludeDisagree+"; Terragrunt before 1.1.0 fails: "),
 		"unexpected reason: %s", reason)
 }

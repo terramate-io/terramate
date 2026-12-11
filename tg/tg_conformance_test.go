@@ -1183,6 +1183,35 @@ locals {
 			},
 		},
 		{
+			// Before 1.1.0, Terragrunt ignores the autoinclude file and
+			// fails to deep merge the config_path that is null. Since
+			// then, the autoinclude file replaces the block, and only the
+			// block that is left counts.
+			name:    "dependency set to null in a deep merge that an autoinclude file replaces",
+			failsIn: []string{"0.82.0", "0.88.0", "0.91.3", "1.0.0"},
+			layout: []string{
+				`f:root.hcl:dependency "db" {
+  config_path = "../db"
+}
+`,
+				`f:app/terragrunt.hcl:` + prjSource + `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "db" {
+  config_path = null
+}
+`,
+				`f:app/terragrunt.autoinclude.hcl:dependency "db" {
+  config_path  = "../db"
+  skip_outputs = true
+}
+`,
+			},
+		},
+		{
 			// Terragrunt before 1.1.0 ignores the autoinclude file, so the
 			// extractor loads the unit, as these versions do.
 			name:    "autoinclude file that is not valid",
