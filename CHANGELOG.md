@@ -42,7 +42,7 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
 ### Changed
 
 - (**BREAKING CHANGE**) Replace the embedded Terragrunt library with Terramate's own reader of Terragrunt configurations.
-  - Terramate makes no AWS calls, decrypts no SOPS files and runs `run_cmd()` only when it needs the result.
+  - Terramate decrypts no SOPS files. It runs `run_cmd()`, and calls AWS for `get_aws_account_id()` and the other `get_aws_*()` functions, only when it needs the result.
     A value it cannot know is an error only if an `include`, a needed `dependency` or the source of a module uses it.
   - A relative path in `file()` resolves against the directory of the file that contains the call, as in Terragrunt.
   - A `dependency` block that overrides an included block by name only counts with its own path.
