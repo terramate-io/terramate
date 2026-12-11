@@ -2769,6 +2769,34 @@ inputs = {
 			},
 		},
 		{
+			// The module of each version is tracked: the local source of
+			// the older versions is read as a whole.
+			name: "autoinclude file that sets another local source",
+			layout: []string{
+				`f:modules/a/main.tf:# a`,
+				`f:modules/b/main.tf:# b`,
+				`f:app/terragrunt.hcl:terraform {
+  source = "../modules//a"
+}
+`,
+				`f:app/terragrunt.autoinclude.hcl:terraform {
+  source = "../modules/b"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:              project.NewPath("/app"),
+						Source:            "../modules/b",
+						ConfigFile:        project.NewPath("/app/terragrunt.hcl"),
+						DependsOn:         paths("/app/terragrunt.autoinclude.hcl", "/modules/a"),
+						UndeterminedReads: []tg.UndeterminedRead{{Reason: reasonAutoincludeDisagree}},
+					},
+				},
+			},
+		},
+		{
 			// Older versions take the source of the unit, or no source, so
 			// the source is not determined.
 			name: "autoinclude file that sets the source of a unit",
@@ -2847,8 +2875,8 @@ locals {
 		{
 			// Versions before 1.1.0 take the local source and the
 			// dependency that the autoinclude file overrides. The sources
-			// differ, so the source is not determined, and the dependency
-			// is a change trigger.
+			// differ, so the source is not determined, and the local
+			// source and the dependency are change triggers.
 			name: "autoinclude file that overrides a local source and a dependency",
 			layout: []string{
 				`f:modules/app/main.tf:# app`,
@@ -2878,7 +2906,7 @@ dependency "x" {
 						Path:              project.NewPath("/app"),
 						Source:            "https://some.etc/remote",
 						ConfigFile:        project.NewPath("/app/terragrunt.hcl"),
-						DependsOn:         paths("/a", "/app/terragrunt.autoinclude.hcl", "/b"),
+						DependsOn:         paths("/a", "/app/terragrunt.autoinclude.hcl", "/b", "/modules/app"),
 						After:             paths("/b"),
 						DependencyBlocks:  paths("/b"),
 						UndeterminedReads: []tg.UndeterminedRead{{Reason: reasonAutoincludeDisagree}},
