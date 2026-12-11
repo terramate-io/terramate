@@ -2833,9 +2833,9 @@ terraform {
   source = "https://some.etc/${feature.module.value}"
 }
 `,
-			wantPos:       ":10,12",
-			wantReason:    "cannot determine terraform.source: the default of a feature flag refers to the variable feature",
-			sourceUnknown: true,
+			// Terragrunt fails on such a default.
+			wantPos:    ":10,12",
+			wantReason: "cannot determine terraform.source: the default of a feature flag refers to the variable feature",
 		},
 		{
 			name: "dependency whose path depends on a configuration that reads itself",
@@ -3072,6 +3072,289 @@ terraform {
 	assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
 	assert.EqualStrings(t, "", mod.SourceUnknown)
 	assert.EqualInts(t, 1, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
+}
+
+// A source on which Terragrunt fails stays an error, wherever the value that
+// fails comes from: an exposed include, a configuration that
+// read_terragrunt_config reads, or the default of a feature flag. try
+// catches a configuration that read_terragrunt_config fails to read, as in
+// Terragrunt. Terragrunt fails to parse an include whose local fails, so try
+// does not catch it.
+func TestExtractorFailsOnASourceThatFailsInAnotherFile(t *testing.T) {
+	t.Parallel()
+
+	const exposeRoot = `include "root" {
+  path   = find_in_parent_folders("root.hcl")
+  expose = true
+}
+`
+	const missing = `no file exists at "missing.txt"`
+
+	type testcase struct {
+		name   string
+		layout []string
+		// wantSource is the source of /app, if it loads.
+		wantSource string
+		// wantErr is part of the error, if /app fails to load.
+		wantErr string
+		// wantUndetermined is part of the reason of a read that cannot be
+		// determined.
+		wantUndetermined string
+	}
+
+	for _, tc := range []testcase{
+		{
+			name: "local of an exposed include",
+			layout: []string{
+				`f:root.hcl:locals { name = file("missing.txt") }`,
+				`f:app/terragrunt.hcl:` + exposeRoot + `
+terraform {
+  source = "https://some.etc/${include.root.locals.name}"
+}
+`,
+			},
+			wantErr: missing,
+		},
+		{
+			name: "exposed include as a whole",
+			layout: []string{
+				`f:root.hcl:locals { name = file("missing.txt") }`,
+				`f:app/terragrunt.hcl:` + exposeRoot + `
+terraform {
+  source = "https://some.etc/${jsonencode(include.root)}"
+}
+`,
+			},
+			wantErr: missing,
+		},
+		{
+			name: "inputs of an exposed include",
+			layout: []string{
+				`f:root.hcl:inputs = { name = file("missing.txt") }`,
+				`f:app/terragrunt.hcl:` + exposeRoot + `
+terraform {
+  source = "https://some.etc/${include.root.inputs.name}"
+}
+`,
+			},
+			wantErr: missing,
+		},
+		{
+			name: "local of an exposed include that refers to a local that fails",
+			layout: []string{
+				`f:root.hcl:locals {
+  a = file("missing.txt")
+  b = "x-${local.a}"
+}
+`,
+				`f:app/terragrunt.hcl:` + exposeRoot + `
+terraform {
+  source = "https://some.etc/${include.root.locals.b}"
+}
+`,
+			},
+			wantErr: missing,
+		},
+		{
+			name: "local that refers to a local of an exposed include that fails",
+			layout: []string{
+				`f:root.hcl:locals { name = file("missing.txt") }`,
+				`f:app/terragrunt.hcl:` + exposeRoot + `
+locals {
+  name = include.root.locals.name
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+`,
+			},
+			wantErr: missing,
+		},
+		{
+			name: "try of a local of an exposed include that fails",
+			layout: []string{
+				`f:root.hcl:locals { name = file("missing.txt") }`,
+				`f:app/terragrunt.hcl:` + exposeRoot + `
+terraform {
+  source = "https://some.etc/${try(include.root.locals.name, "fallback")}"
+}
+`,
+			},
+			wantErr: missing,
+		},
+		{
+			name: "part of a configuration read that fails",
+			layout: []string{
+				`f:cfg/cfg.hcl:locals { name = file("missing.txt") }`,
+				`f:app/terragrunt.hcl:locals {
+  cfg = read_terragrunt_config("../cfg/cfg.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.cfg.locals.name}"
+}
+`,
+			},
+			wantErr: missing,
+		},
+		{
+			name: "configuration read with another part that fails",
+			layout: []string{
+				`f:cfg/cfg.hcl:locals {
+  name = "ok"
+  bad  = file("missing.txt")
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  cfg = read_terragrunt_config("../cfg/cfg.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.cfg.locals.name}"
+}
+`,
+			},
+			wantErr: missing,
+		},
+		{
+			name: "try of a configuration read that fails",
+			layout: []string{
+				`f:cfg/cfg.hcl:locals { name = file("missing.txt") }`,
+				`f:app/terragrunt.hcl:locals {
+  cfg = try(read_terragrunt_config("../cfg/cfg.hcl"), { locals = { name = "fallback" } })
+}
+
+terraform {
+  source = "https://some.etc/${local.cfg.locals.name}"
+}
+`,
+			},
+			wantSource: "https://some.etc/fallback",
+		},
+		{
+			name: "try of a known part of a configuration read with another part that fails",
+			layout: []string{
+				`f:cfg/cfg.hcl:locals {
+  name = "ok"
+  bad  = file("missing.txt")
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  name = try(read_terragrunt_config("../cfg/cfg.hcl").locals.name, "fallback")
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+`,
+			},
+			wantSource: "https://some.etc/fallback",
+		},
+		{
+			name: "default of a feature flag of an include that fails",
+			layout: []string{
+				`f:root.hcl:feature "name" {
+  default = file("missing.txt")
+}
+`,
+				`f:app/terragrunt.hcl:include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${feature.name.value}"
+}
+`,
+			},
+			wantErr: missing,
+		},
+		{
+			name: "default of a feature flag that fails",
+			layout: []string{
+				`f:app/terragrunt.hcl:feature "name" {
+  default = file("missing.txt")
+}
+
+terraform {
+  source = "https://some.etc/${feature.name.value}"
+}
+`,
+			},
+			wantErr: missing,
+		},
+		{
+			// Terragrunt before 1.1.0 ignores the autoinclude file, so
+			// the source is the one of the older versions.
+			name: "autoinclude file of an exposed include that fails",
+			layout: []string{
+				`f:common/root.hcl:inputs = { name = "ok" }`,
+				`f:common/terragrunt.autoinclude.hcl:inputs = { name = file("missing.txt") }`,
+				`f:app/terragrunt.hcl:include "root" {
+  path   = "../common/root.hcl"
+  expose = true
+}
+
+terraform {
+  source = "https://some.etc/${include.root.inputs.name}"
+}
+`,
+			},
+			wantSource:       "https://some.etc/ok",
+			wantUndetermined: "Terragrunt 1.1.0 and later fail",
+		},
+		{
+			name: "autoinclude file of a configuration read that fails",
+			layout: []string{
+				`f:cfg/cfg.hcl:inputs = { name = "ok" }`,
+				`f:cfg/terragrunt.autoinclude.hcl:inputs = { name = file("missing.txt") }`,
+				`f:app/terragrunt.hcl:locals {
+  cfg = read_terragrunt_config("../cfg/cfg.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.cfg.inputs.name}"
+}
+`,
+			},
+			wantSource:       "https://some.etc/ok",
+			wantUndetermined: "Terragrunt 1.1.0 and later fail",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.New(t)
+			s.BuildTree(tc.layout)
+
+			mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, tg.Env{})
+			if tc.wantErr != "" {
+				assert.Error(t, err, "loaded a module whose source is unknown because %q", moduleSourceUnknown(mod))
+				assert.IsTrue(t, strings.Contains(err.Error(), tc.wantErr), "want %q in the error: %v", tc.wantErr, err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.EqualStrings(t, tc.wantSource, mod.Source)
+			assert.EqualStrings(t, "", mod.SourceUnknown)
+			if tc.wantUndetermined == "" {
+				return
+			}
+			var reasons []string
+			for _, u := range mod.UndeterminedReads {
+				reasons = append(reasons, u.Reason)
+			}
+			joined := strings.Join(reasons, "\n")
+			for _, want := range []string{tc.wantUndetermined, missing} {
+				assert.IsTrue(t, strings.Contains(joined, want), "want %q in the undetermined reads: %s", want, joined)
+			}
+		})
+	}
+}
+
+func moduleSourceUnknown(mod *tg.Module) string {
+	if mod == nil {
+		return ""
+	}
+	return mod.SourceUnknown
 }
 
 // A dependency that cannot be determined only matters where the dependencies

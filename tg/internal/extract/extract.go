@@ -547,6 +547,7 @@ type scope struct {
 	evaluatingFeature bool
 	configVal         *cty.Value
 	configReasons     []string
+	configFailed      bool
 	evaluatingConfig  bool
 	topVals           map[string]*topValue
 }
@@ -557,6 +558,8 @@ type topValue struct {
 	val     cty.Value
 	isSet   bool
 	reasons []string
+	// failed tells that the evaluation failed, as evalFailing does.
+	failed bool
 }
 
 // local is the state of a local of a scope.
@@ -607,8 +610,8 @@ func (s *scope) eval(expr hclsyntax.Expression) (cty.Value, []string, hcl.Diagno
 
 // evalFailing does what eval does, and tells if the evaluation failed, as
 // Terragrunt fails on it, and not only depends on values that Terramate
-// does not know: the expression, or a local or a feature flag of the
-// environment that it refers to, fails.
+// does not know: the expression, or a local, a part of an exposed include
+// or a feature flag that it refers to, fails.
 func (s *scope) evalFailing(expr hclsyntax.Expression) (cty.Value, []string, hcl.Diagnostics, bool) {
 	if diags := s.notTemplates(expr); diags.HasErrors() {
 		return cty.DynamicVal, []string{diagReason(diags)}, diags, true
@@ -648,9 +651,10 @@ func (s *scope) evalFailing(expr hclsyntax.Expression) (cty.Value, []string, hcl
 	}
 
 	if len(includeRefs) > 0 {
-		val, rs := s.includeValue(includeRefs)
+		val, rs, incFailed := s.includeValue(includeRefs)
 		vars["include"] = val
 		reasons = append(reasons, rs...)
+		failed = failed || incFailed
 	}
 
 	if allLocals {
