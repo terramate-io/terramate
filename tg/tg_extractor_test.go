@@ -3838,6 +3838,96 @@ terraform {
 			wantRan: []bool{false, true, true},
 		},
 		{
+			// The reads of the parts that are not evaluated are found by
+			// the sweep.
+			name: "commands of the autoinclude of an exposed include that the source does not depend on",
+			root: `locals {
+  module = "prj"
+}
+`,
+			files: []string{
+				`f:terragrunt.autoinclude.hcl:locals {
+  unused = try(%[1]s, file("fallback.txt"))
+}
+
+inputs = {
+  id  = %[2]s
+  doc = file("data.txt")
+}
+`,
+			},
+			config: includeRoot + `
+terraform {
+  source = "https://some.etc/${include.root.locals.module}"
+}
+`,
+			wantRan:       []bool{false, false},
+			wantDependsOn: []string{"/terragrunt.autoinclude.hcl", "/fallback.txt", "/data.txt"},
+		},
+		{
+			name: "commands that the autoinclude of an exposed include inherits and that the source does not depend on",
+			root: `locals {
+  module = "prj"
+}
+`,
+			files: []string{
+				`f:terragrunt.autoinclude.hcl:include {
+  path = find_in_parent_folders("common.hcl")
+}
+`,
+				`f:common.hcl:inputs = {
+  id = %[1]s
+}
+
+generate "provider" {
+  path      = "provider.tf"
+  if_exists = "overwrite"
+  contents  = %[2]s
+}
+`,
+			},
+			config: includeRoot + `
+terraform {
+  source = "https://some.etc/${include.root.locals.module}"
+}
+`,
+			wantRan:       []bool{false, false},
+			wantDependsOn: []string{"/terragrunt.autoinclude.hcl", "/common.hcl"},
+		},
+		{
+			name: "command that the autoinclude of an exposed include inherits and that the source depends on",
+			root: `inputs = {
+  module = "prj"
+}
+`,
+			files: []string{
+				`f:terragrunt.autoinclude.hcl:include {
+  path = find_in_parent_folders("common.hcl")
+}
+
+locals {
+  unused = %[1]s
+}
+
+generate "provider" {
+  path      = "provider.tf"
+  if_exists = "overwrite"
+  contents  = %[2]s
+}
+`,
+				`f:common.hcl:inputs = {
+  module = %[3]s
+}
+`,
+			},
+			config: includeRoot + `
+terraform {
+  source = "https://some.etc/${include.root.inputs.module}"
+}
+`,
+			wantRan: []bool{false, false, true},
+		},
+		{
 			// The files that the read configuration reads are tracked without
 			// its values.
 			name: "commands of a configuration that is read and that no fact depends on",
