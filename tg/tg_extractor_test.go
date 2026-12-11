@@ -1532,6 +1532,8 @@ dependency "b" {
 			want: want{err: errors.E(tg.ErrParsing)},
 		},
 		{
+			// Terragrunt fails on a variable that is not set and has no
+			// default.
 			name: "source that depends on an environment variable that is not set",
 			layout: []string{
 				`f:terragrunt.hcl:locals {
@@ -1543,8 +1545,6 @@ terraform {
 }
 `,
 			},
-			// A source that cannot be determined is an error, as it was
-			// for the embedded Terragrunt library.
 			want: want{err: errors.E(tg.ErrParsing)},
 		},
 		{
@@ -4320,6 +4320,60 @@ terraform {
 	}
 }
 
+// TG_SOURCE replaces the source of the module as a whole when Terragrunt
+// runs the unit on its own. With run --all, Terragrunt appends the
+// subdirectory of the source of the configuration to it, which is inside of
+// it. Either way, the module is in TG_SOURCE, also when Terramate cannot
+// determine the source of the configuration. The source map needs that
+// source, so the source stays unknown with it, which fails the load as it
+// did for the embedded Terragrunt library.
+func TestExtractorRedirectsASourceThatIsNotKnown(t *testing.T) {
+	t.Parallel()
+
+	const repo = "git::https://example.invalid/org/mods.git"
+	s := sandbox.NoGit(t, true)
+	s.BuildTree([]string{
+		`f:mods/app/main.tf:# app`,
+		`f:app/terragrunt.hcl:terraform {
+  source = "` + repo + `//app?ref=${get_aws_account_id()}"
+}
+`,
+	})
+
+	const reason = "Terramate does not call AWS for get_aws_account_id"
+	for _, tc := range []struct {
+		name       string
+		vars       map[string]string
+		wantSource string
+	}{
+		{name: "no redirection"},
+		{name: "source", vars: map[string]string{"TG_SOURCE": "../mods"}, wantSource: "../mods"},
+		{name: "deprecated source", vars: map[string]string{"TERRAGRUNT_SOURCE": "../mods"}, wantSource: "../mods"},
+		{name: "source map", vars: map[string]string{"TG_SOURCE_MAP": repo + "=../mods"}},
+		{
+			name: "source and source map that is not a list of pairs",
+			vars: map[string]string{"TG_SOURCE": "../mods", "TG_SOURCE_MAP": repo},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"),
+				"terragrunt.hcl", false, tg.Env{Vars: tc.vars})
+			if tc.wantSource == "" {
+				assert.IsTrue(t, err != nil && strings.Contains(err.Error(), reason),
+					"want an error that tells %q, got %v", reason, err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.IsTrue(t, isModule)
+			assert.EqualStrings(t, tc.wantSource, mod.Source)
+			for _, name := range []string{"TERRAGRUNT_SOURCE", "TERRAGRUNT_SOURCE_MAP", "TG_SOURCE", "TG_SOURCE_MAP"} {
+				assert.IsTrue(t, slices.Contains(mod.Env, name), "%s is not in the environment of the module: %v", name, mod.Env)
+			}
+		})
+	}
+}
+
 func TestExtractorRunsCommandsInTheEnvironmentOfTerragrunt(t *testing.T) {
 	t.Parallel()
 
@@ -5450,4 +5504,43 @@ dependency "db" {
 	reason := mod.UndeterminedReads[0].Reason
 	assert.IsTrue(t, strings.HasPrefix(reason, reasonAutoincludeDisagree+"; Terragrunt before 1.1.0 fails: "),
 		"unexpected reason: %s", reason)
+}
+
+// Terragrunt 1.1.0 and later merge the autoinclude file, which moves the
+// dependency to a known directory. Older versions ignore it, and their
+// dependency block cannot be determined. The module tells that its
+// dependency blocks are incomplete for these versions. The block orders
+// nothing, and any change changes the module, so a load that tracks the
+// dependencies does not fail on it.
+func TestExtractorKeepsTheUnresolvedDependenciesOfOtherVersions(t *testing.T) {
+	t.Parallel()
+	s := sandbox.NoGit(t, true)
+	s.BuildTree([]string{
+		`f:new/terragrunt.hcl:` + prjSource,
+		`f:app/terragrunt.hcl:` + prjSource + `
+dependency "x" {
+  config_path = "../${get_aws_account_id()}"
+}
+`,
+		`f:app/terragrunt.autoinclude.hcl:dependency "x" {
+  config_path = "../new"
+}
+`,
+	})
+	for _, trackDependencies := range []bool{false, true} {
+		mod, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl",
+			trackDependencies)
+		assert.NoError(t, err, "trackDependencies %t", trackDependencies)
+		assert.IsTrue(t, isModule)
+		assert.EqualStrings(t, "[/new]", fmt.Sprint(mod.DependencyBlocks.Strings()))
+		assert.EqualStrings(t, "[/new]", fmt.Sprint(mod.After.Strings()))
+		assert.EqualInts(t, 1, len(mod.UnresolvedDependencies), "unresolved dependencies: %v", mod.UnresolvedDependencies)
+		dep := mod.UnresolvedDependencies[0]
+		assert.IsTrue(t, dep.DependencyBlock, "the unresolved dependency is a dependency block")
+		assert.EqualStrings(t, "cannot determine dependency.x.config_path: Terramate does not call AWS for get_aws_account_id",
+			dep.Reason)
+		assert.IsTrue(t, slices.ContainsFunc(mod.UndeterminedReads, func(read tg.UndeterminedRead) bool {
+			return read.Reason == dep.Reason
+		}), "any change changes the module: %v", mod.UndeterminedReads)
+	}
 }

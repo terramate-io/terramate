@@ -440,8 +440,8 @@ func rootOrError(root, dir string) (string, error) {
 	return root, nil
 }
 
-// getEnvFunc returns the function get_env. A variable that is not set and
-// has no default is not known.
+// getEnvFunc returns the function get_env. It fails on a variable that is
+// not set and has no default, as Terragrunt does, so that try catches it.
 func (s *scope) getEnvFunc() function.Function {
 	return function.New(&function.Spec{
 		VarParam: knownParam,
@@ -462,8 +462,8 @@ func (s *scope) getEnvFunc() function.Function {
 			case len(params) == 2:
 				return cty.StringVal(params[1]), nil
 			}
-			s.run.reason("the environment variable %s is not set", params[0])
-			return cty.UnknownVal(cty.String), nil
+			return cty.UnknownVal(cty.String),
+				errors.E("required environment variable %s is not set", params[0])
 		},
 	})
 }
