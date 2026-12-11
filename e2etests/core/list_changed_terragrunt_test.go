@@ -1549,6 +1549,12 @@ func TestTerragruntOtherConfigFileWarningOfAnEvaluatedCommandWithoutStacks(t *te
 			args:         []string{"terragrunt", "--config", "${global.config}", "plan"},
 			wantWarnings: 0,
 		},
+		{
+			name:         "configuration file that is a template directive and no stack",
+			change:       "other.txt",
+			args:         []string{"terragrunt", "--config", `%{if true}main.hcl%{endif}`, "plan"},
+			wantWarnings: 0,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

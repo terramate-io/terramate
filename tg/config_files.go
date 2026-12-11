@@ -75,7 +75,9 @@ func WarnLiteralConfigFlags(command []string) {
 
 func warnConfigFlags(command []string, literalOnly bool) {
 	for _, file := range ConfigFlags(command) {
-		if literalOnly && strings.Contains(file, "${") {
+		// With --eval, a value with an interpolation or a directive is a
+		// template, whose value only a stack knows.
+		if literalOnly && (strings.Contains(file, "${") || strings.Contains(file, "%{")) {
 			continue
 		}
 		if file != defaultConfigFile {
