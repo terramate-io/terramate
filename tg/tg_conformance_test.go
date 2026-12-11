@@ -559,6 +559,60 @@ terraform {
 			},
 		},
 		{
+			name: "extra_arguments that override the ones of a deep merged include",
+			layout: []string{
+				`f:parent.tfvars:a = 1`,
+				`f:app/child.tfvars:b = 2`,
+				`f:root.hcl:terraform {
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_parent_terragrunt_dir()}/parent.tfvars"]
+  }
+}
+`,
+				`f:app/terragrunt.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/child.tfvars"]
+  }
+}
+`,
+			},
+		},
+		{
+			name: "template that reads a file",
+			layout: []string{
+				`f:units/app/tpl.tftpl:${name}-${trimspace(file("data.txt"))}`,
+				`f:units/app/data.txt:data`,
+				`f:units/app/terragrunt.hcl:terraform {
+  source = "https://some.etc/${templatefile("tpl.tftpl", { name = "prj" })}"
+}
+`,
+			},
+		},
+		{
+			// Before 1.2.4, a template cannot call templatefile.
+			name:  "templates that read files",
+			since: "1.2.4",
+			layout: []string{
+				`f:units/app/outer.tftpl:${trimspace(templatefile("inner.tftpl", { name = name }))}-${trimspace(file("outer.txt"))}`,
+				`f:units/app/inner.tftpl:${name}-${trimspace(file("inner.txt"))}`,
+				`f:units/app/inner.txt:inner`,
+				`f:units/app/outer.txt:outer`,
+				`f:units/app/terragrunt.hcl:terraform {
+  source = "https://some.etc/${templatefile("outer.tftpl", { name = "prj" })}"
+}
+`,
+			},
+		},
+		{
 			name: "values of functions",
 			layout: []string{
 				`f:env/app/terragrunt.hcl:feature "tier" {

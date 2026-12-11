@@ -5,7 +5,6 @@ package extract
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -361,6 +360,12 @@ func (s *scope) featureValue() (cty.Value, []string) {
 	if s.featureVal != nil {
 		return *s.featureVal, s.featureReasons
 	}
+	if s.loadingIncludes {
+		// Terragrunt evaluates the include blocks before the feature flags.
+		// The value is not cached: the flags of the included files are
+		// not loaded yet.
+		return cty.DynamicVal, []string{"an include block cannot refer to the variable feature"}
+	}
 
 	var (
 		names    []string
@@ -377,7 +382,7 @@ func (s *scope) featureValue() (cty.Value, []string) {
 		}
 		reasons = append(reasons, flagReasons...)
 	}
-	if s.includedBy == nil && !s.loadingIncludes {
+	if s.includedBy == nil {
 		for _, inc := range s.includes {
 			if inc.strategy != strategyNoMerge {
 				addDefaults(inc.scope)
@@ -390,7 +395,7 @@ func (s *scope) featureValue() (cty.Value, []string) {
 	for _, name := range names {
 		values[name] = defaults[name]
 	}
-	set, err := featuresFromEnv()
+	set, err := s.run.featureFlags()
 	if err != nil {
 		val := cty.DynamicVal
 		s.featureVal, s.featureReasons = &val, []string{err.Error()}
@@ -490,28 +495,53 @@ type envFeature struct {
 	value string
 }
 
-// featuresFromEnv returns the feature flags that the environment sets, in
-// the order that Terragrunt applies them.
-func featuresFromEnv() ([]envFeature, error) {
+// featureFlagOption is the option of the command line of Terragrunt that sets
+// a feature flag.
+const featureFlagOption = "--feature"
+
+// featureFlags returns the feature flags that the command line or the
+// environment sets, in the order that Terragrunt applies them. Since
+// Terragrunt 1.2, the environment is ignored if the command line sets any.
+func (r *run) featureFlags() ([]envFeature, error) {
+	if len(r.env.Features) > 0 {
+		var flags []envFeature
+		for _, entry := range r.env.Features {
+			flag, err := parseFeature(featureFlagOption, entry)
+			if err != nil {
+				return nil, err
+			}
+			flags = append(flags, flag)
+		}
+		return flags, nil
+	}
 	var flags []envFeature
 	for _, env := range []string{envFeatureVar, envFeatureDeprecated} {
-		val, ok := os.LookupEnv(env)
+		val, ok := r.lookupEnv(env)
 		if !ok || val == "" {
 			continue
 		}
 		for _, entry := range strings.Split(val, ",") {
-			parts := strings.Split(entry, "=")
-			if len(parts) != 2 {
-				return nil, errors.E("%s is not a list of KEY=VALUE pairs, so Terragrunt does not run", env)
+			flag, err := parseFeature(env, entry)
+			if err != nil {
+				return nil, err
 			}
-			flags = append(flags, envFeature{
-				env:   env,
-				name:  strings.TrimSpace(parts[0]),
-				value: strings.TrimSpace(parts[1]),
-			})
+			flags = append(flags, flag)
 		}
 	}
 	return flags, nil
+}
+
+// parseFeature parses a feature flag that from sets as KEY=VALUE.
+func parseFeature(from, entry string) (envFeature, error) {
+	parts := strings.Split(entry, "=")
+	if len(parts) != 2 {
+		return envFeature{}, errors.E("%s is not a list of KEY=VALUE pairs, so Terragrunt does not run", from)
+	}
+	return envFeature{
+		env:   from,
+		name:  strings.TrimSpace(parts[0]),
+		value: strings.TrimSpace(parts[1]),
+	}, nil
 }
 
 // constraintCheckFunc returns the function constraint_check, which tells if

@@ -45,6 +45,16 @@ type (
 		// that the module reads.
 		Absent project.Paths `json:"absent,omitempty"`
 
+		// UnresolvedDependencies are the places where a dependency of the
+		// module cannot be determined, so After and DependencyBlocks are
+		// incomplete. Change detection does not need them; ordering the
+		// modules does.
+		UnresolvedDependencies []UnresolvedDependency `json:"unresolved_dependencies,omitempty"`
+
+		// Env are the environment variables that the configuration of the
+		// module looks up. In another environment, the module can differ.
+		Env []string `json:"-"`
+
 		// FilesProcessed are the files that are a part of the configuration
 		// of the module: the files that it includes.
 		FilesProcessed map[string]struct{}
@@ -62,6 +72,28 @@ type (
 
 		// Reason tells why the path is not known.
 		Reason string `json:"reason"`
+	}
+
+	// UnresolvedDependency is a place in the configuration of a module where a
+	// dependency cannot be determined.
+	UnresolvedDependency struct {
+		// Range is the place in the configuration.
+		Range hcl.Range `json:"range"`
+
+		// Reason tells why the dependency is not known.
+		Reason string `json:"reason"`
+	}
+
+	// Env is the environment that Terragrunt runs with, where it differs from
+	// the environment of Terramate.
+	Env struct {
+		// Vars are environment variables that are set in addition to the ones
+		// of Terramate, or instead of them.
+		Vars map[string]string
+
+		// Features are the feature flags that the command line of Terragrunt
+		// sets, as KEY=VALUE.
+		Features []string
 	}
 )
 

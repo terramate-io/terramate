@@ -314,6 +314,122 @@ inputs = {
 			},
 		},
 		{
+			// Terragrunt replaces an extra_arguments block of an include
+			// with the one of the same name, under a deep merge too, so the
+			// var files of the include are not passed.
+			name: "extra_arguments that override the ones of a deep merged include",
+			layout: []string{
+				`f:parent.tfvars:a = 1`,
+				`f:app/child.tfvars:b = 2`,
+				`f:root.hcl:terraform {
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_parent_terragrunt_dir()}/parent.tfvars"]
+  }
+}
+`,
+				`f:app/terragrunt.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["${get_terragrunt_dir()}/child.tfvars"]
+  }
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/app"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/app/terragrunt.hcl"),
+						DependsOn:  paths("/app/child.tfvars", "/root.hcl"),
+					},
+				},
+			},
+		},
+		{
+			// OpenTofu renders a template with its own functions, so the
+			// files that a template reads are recorded separately.
+			name: "module depends on the files that its templates read",
+			layout: []string{
+				`f:abc/outer.tftpl:${templatefile("inner.tftpl", {})}-${file("outer.txt")}`,
+				`f:abc/inner.tftpl:${file("inner.txt")}`,
+				`f:abc/inner.txt:inner`,
+				`f:abc/outer.txt:outer`,
+				`f:abc/str.tftpl:${file("strread.txt")}`,
+				`f:abc/strread.txt:str`,
+				`f:abc/loop.tftpl:${file("${n}.txt")}`,
+				`f:abc/a.txt:a`,
+				`f:abc/b.txt:b`,
+				`f:abc/acct.tftpl:${file("fixed.txt")}-${id}`,
+				`f:abc/fixed.txt:fixed`,
+				`f:abc/terragrunt.hcl:` + prjSource + `
+locals {
+  str = templatestring(file("str.tftpl"), {})
+}
+
+inputs = {
+  outer = templatefile("outer.tftpl", {})
+  loop  = [for n in ["a", "b"] : templatefile("loop.tftpl", { n = n })]
+  acct  = templatefile("acct.tftpl", jsondecode(get_aws_account_id()))
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+						DependsOn: paths(
+							"/abc/a.txt",
+							"/abc/acct.tftpl",
+							"/abc/b.txt",
+							"/abc/fixed.txt",
+							"/abc/inner.tftpl",
+							"/abc/inner.txt",
+							"/abc/loop.tftpl",
+							"/abc/outer.tftpl",
+							"/abc/outer.txt",
+							"/abc/str.tftpl",
+							"/abc/strread.txt",
+						),
+					},
+				},
+			},
+		},
+		{
+			name: "module whose template reads a file whose path is not known",
+			layout: []string{
+				`f:abc/acct.tftpl:${file("${id}.txt")}`,
+				`f:abc/terragrunt.hcl:` + prjSource + `
+inputs = {
+  acct = templatefile("acct.tftpl", { id = get_aws_account_id() })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/abc"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
+						DependsOn:  paths("/abc/acct.tftpl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "Terramate does not call AWS for get_aws_account_id"},
+						},
+					},
+				},
+			},
+		},
+		{
 			// fileset joins the path and the pattern, so the pattern can
 			// select files below the path, or outside of it.
 			name: "module depends on the directory that the path and the pattern of fileset select",
@@ -1974,6 +2090,20 @@ func TestExtractorReportsWhyAFactIsNotKnown(t *testing.T) {
 			wantReason: "cannot determine terraform.source: the outputs and inputs of a dependency are not known to Terramate",
 		},
 		{
+			// Terragrunt evaluates the include blocks before the feature
+			// flags.
+			name: "include path that depends on a feature flag",
+			config: `feature "root" {
+  default = "root.hcl"
+}
+
+include "root" {
+  path = find_in_parent_folders(feature.root.value)
+}
+` + prjSource,
+			wantReason: "an include block cannot refer to the variable feature",
+		},
+		{
 			name: "source that depends on a feature flag without default",
 			config: `feature "module" {}
 
@@ -2150,6 +2280,134 @@ terraform {
 				strings.Join(modules[0].DependsOn.Strings(), "\n"))
 		})
 	}
+}
+
+// A dependency that cannot be determined only matters where the dependencies
+// are needed. Where they are not triggers of the module, the module is
+// loaded with the rest of its facts.
+func TestExtractorLoadsAModuleWhoseDependenciesAreNotKnown(t *testing.T) {
+	t.Parallel()
+
+	type testcase struct {
+		name       string
+		config     string
+		wantReason string
+		wantAfter  project.Paths
+	}
+
+	for _, tc := range []testcase{
+		{
+			name: "config_path",
+			config: `dependency "vpc" {
+  config_path = "../vpc-${get_aws_account_id()}"
+}
+
+dependency "db" {
+  config_path = "../db"
+}
+`,
+			wantReason: "cannot determine dependency.vpc.config_path: Terramate does not call AWS for get_aws_account_id",
+			wantAfter:  paths("/db"),
+		},
+		{
+			name: "enabled",
+			config: `dependency "vpc" {
+  config_path = "../vpc"
+  enabled     = get_aws_account_id() == "123"
+}
+`,
+			wantReason: "cannot determine dependency.vpc.enabled: Terramate does not call AWS for get_aws_account_id",
+		},
+		{
+			name: "dependencies.paths",
+			config: `dependencies {
+  paths = ["../vpc-${get_aws_account_id()}"]
+}
+`,
+			wantReason: "cannot determine dependencies.paths: Terramate does not call AWS for get_aws_account_id",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree([]string{
+				`f:data.txt:data`,
+				`f:app/terragrunt.hcl:` + prjSource + `
+locals {
+  data = file("../data.txt")
+}
+` + tc.config,
+			})
+			dir := project.NewPath("/app")
+
+			// The dependencies are not triggers of the module.
+			mod, isModule, err := tg.LoadModule(s.RootDir(), dir, "terragrunt.hcl", false)
+			assert.NoError(t, err)
+			assert.IsTrue(t, isModule)
+			assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
+			assert.EqualStrings(t, "/data.txt", strings.Join(mod.DependsOn.Strings(), ","))
+			assert.EqualStrings(t, strings.Join(tc.wantAfter.Strings(), ","), strings.Join(mod.After.Strings(), ","))
+			assert.EqualInts(t, 1, len(mod.UnresolvedDependencies))
+			assert.EqualStrings(t, tc.wantReason, mod.UnresolvedDependencies[0].Reason)
+			assert.EqualStrings(t, "terragrunt.hcl", filepath.Base(mod.UnresolvedDependencies[0].Range.Filename))
+
+			// The dependencies are triggers of the module.
+			_, _, err = tg.LoadModule(s.RootDir(), dir, "terragrunt.hcl", true)
+			assert.IsTrue(t, err != nil && strings.Contains(err.Error(), tc.wantReason),
+				"want an error that tells %q, got %v", tc.wantReason, err)
+		})
+	}
+}
+
+// Terramate passes its own environment to Terragrunt, with the variables
+// of terramate.config.run.env, and the command line of Terragrunt can set
+// feature flags.
+func TestExtractorLoadsAModuleInTheEnvironmentOfTerragrunt(t *testing.T) {
+	t.Parallel()
+
+	s := sandbox.NoGit(t, true)
+	s.BuildTree([]string{
+		`f:dev.txt:dev`,
+		`f:prod.txt:prod`,
+		`f:qa.txt:qa`,
+		`f:app/terragrunt.hcl:feature "env" {
+  default = "dev"
+}
+
+locals {
+  region = get_env("TM_TEST_TG_REGION", "eu")
+  data   = file("../${feature.env.value}.txt")
+}
+
+terraform {
+  source = "https://some.etc/${local.region}"
+}
+`,
+	})
+	dir := project.NewPath("/app")
+	load := func(env tg.Env) *tg.Module {
+		t.Helper()
+		mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), dir, "terragrunt.hcl", false, env)
+		assert.NoError(t, err)
+		return mod
+	}
+
+	mod := load(tg.Env{})
+	assert.EqualStrings(t, "https://some.etc/eu", mod.Source)
+	assert.EqualStrings(t, "/dev.txt", strings.Join(mod.DependsOn.Strings(), ","))
+	assert.EqualStrings(t, "TERRAGRUNT_FEATURE,TG_FEATURE,TM_TEST_TG_REGION", strings.Join(mod.Env, ","))
+
+	mod = load(tg.Env{Vars: map[string]string{"TM_TEST_TG_REGION": "us", "TG_FEATURE": "env=prod"}})
+	assert.EqualStrings(t, "https://some.etc/us", mod.Source)
+	assert.EqualStrings(t, "/prod.txt", strings.Join(mod.DependsOn.Strings(), ","))
+
+	// Since Terragrunt 1.2, the feature flags of the command line replace the
+	// ones of the environment.
+	mod = load(tg.Env{
+		Vars:     map[string]string{"TG_FEATURE": "env=prod"},
+		Features: []string{"env=qa"},
+	})
+	assert.EqualStrings(t, "/qa.txt", strings.Join(mod.DependsOn.Strings(), ","))
 }
 
 func TestExtractorRecordsTheFilesThatAreNotFound(t *testing.T) {

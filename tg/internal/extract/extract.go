@@ -55,6 +55,33 @@ type Facts struct {
 	// one of them is added, it is found instead. If one of them was
 	// deleted, it was found before.
 	Absent []string
+
+	// UnresolvedDependencies are the dependency blocks and the
+	// dependencies blocks whose paths, or whether they are enabled, could
+	// not be determined. Their dependencies are missing from Dependencies
+	// and DependenciesPaths; the other facts are complete.
+	UnresolvedDependencies []Undetermined
+
+	// Env are the environment variables that the configuration looks up.
+	// In another environment, the facts can differ.
+	Env []string
+}
+
+// ErrUndetermined is the kind of error of a value that a fact needs and
+// that cannot be determined.
+const ErrUndetermined errors.Kind = "the value cannot be determined"
+
+// Env is the environment that Terragrunt runs with, where it differs from
+// the environment of the process.
+type Env struct {
+	// Vars are environment variables that are set in addition to the ones
+	// of the process, or instead of them.
+	Vars map[string]string
+
+	// Features are the feature flags that the command line sets, as
+	// KEY=VALUE. If there are any, Terragrunt takes no feature flags from
+	// the environment.
+	Features []string
 }
 
 // Undetermined is a read whose path could not be determined.
@@ -80,8 +107,15 @@ func New() *Extractor {
 	return &Extractor{}
 }
 
-// Load reads the configuration file at the absolute path cfgfile.
+// Load reads the configuration file at the absolute path cfgfile, in the
+// environment of the process.
 func (x *Extractor) Load(cfgfile string) (*Facts, error) {
+	return x.LoadWithEnv(cfgfile, Env{})
+}
+
+// LoadWithEnv reads the configuration file at the absolute path cfgfile, in
+// the environment that env changes.
+func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	cfgfile = filepath.Clean(cfgfile)
 	f, err := x.parse(cfgfile)
 	if err != nil {
@@ -94,6 +128,8 @@ func (x *Extractor) Load(cfgfile string) (*Facts, error) {
 		reads:       map[string]struct{}{},
 		absent:      map[string]struct{}{},
 		readConfigs: map[string]*readConfig{},
+		env:         env,
+		envLookups:  map[string]struct{}{},
 	}
 	child := r.newScope(f, cfgfile)
 	if err := child.loadIncludes(); err != nil {
@@ -110,11 +146,28 @@ func (x *Extractor) Load(cfgfile string) (*Facts, error) {
 	}
 	facts := &Facts{IsModule: true, Source: source}
 
+	// A dependency that cannot be determined only leaves the dependencies
+	// incomplete. The caller decides if it needs them.
+	unresolved := func(err error) bool {
+		if !errors.IsKind(err, ErrUndetermined) {
+			return false
+		}
+		dep := Undetermined{Reason: err.Error()}
+		if e, ok := err.(*errors.Error); ok {
+			dep.Range, dep.Reason = e.FileRange, e.Description
+		}
+		facts.UnresolvedDependencies = append(facts.UnresolvedDependencies, dep)
+		return true
+	}
+
 	basedir := filepath.Dir(cfgfile)
 	for _, name := range merged.dependencyNames {
 		dep := merged.dependency[name]
 		dir, enabled, err := dep.resolve(name, basedir)
 		if err != nil {
+			if unresolved(err) {
+				continue
+			}
 			return nil, err
 		}
 		if enabled {
@@ -124,6 +177,9 @@ func (x *Extractor) Load(cfgfile string) (*Facts, error) {
 	for _, paths := range merged.dependenciesPaths {
 		dirs, err := paths.scope.needStrings(paths.attr, "dependencies.paths")
 		if err != nil {
+			if unresolved(err) {
+				continue
+			}
 			return nil, err
 		}
 		for _, dir := range dirs {
@@ -143,6 +199,7 @@ func (x *Extractor) Load(cfgfile string) (*Facts, error) {
 
 	facts.Reads = r.sortedReads()
 	facts.Absent = r.sortedAbsent()
+	facts.Env = sortedKeys(r.envLookups)
 	facts.Undetermined = r.undetermined
 	sort.SliceStable(facts.Undetermined, func(i, j int) bool {
 		a, b := facts.Undetermined[i].Range, facts.Undetermined[j].Range
@@ -177,6 +234,32 @@ type run struct {
 	reasons *[]string
 
 	readConfigs map[string]*readConfig
+
+	// env is the environment that Terragrunt runs with.
+	env Env
+
+	// envLookups are the environment variables that were looked up.
+	envLookups map[string]struct{}
+}
+
+// lookupEnv returns the environment variable that Terragrunt sees, and
+// records that it is looked up.
+func (r *run) lookupEnv(name string) (string, bool) {
+	r.envLookups[name] = struct{}{}
+	if val, ok := r.env.Vars[name]; ok {
+		return val, true
+	}
+	return os.LookupEnv(name)
+}
+
+// sortedKeys returns the keys of the set in order.
+func sortedKeys(set map[string]struct{}) []string {
+	var keys []string
+	for key := range set {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func (r *run) newScope(f *file, cfgPath string) *scope {
@@ -424,7 +507,7 @@ func (s *scope) needValue(attr *hclsyntax.Attribute, what string) (cty.Value, er
 		if reason == "" {
 			reason = "the value is not known"
 		}
-		return cty.NilVal, errors.E(attr.Expr.Range(), "cannot determine %s: %s", what, reason)
+		return cty.NilVal, errors.E(ErrUndetermined, attr.Expr.Range(), "cannot determine %s: %s", what, reason)
 	}
 	val, _ = val.UnmarkDeep()
 	return val, nil
@@ -505,6 +588,10 @@ func (s *scope) sweep() {
 			}
 		case rc.call.ExpandFinal:
 			s.sweepExpandedCall(rc.call)
+		case rendersTemplate(rc.call.Name):
+			// The template is rendered, so that the files that it reads
+			// are recorded too.
+			s.sweepRoot(rc.call, false)
 		case isReadingFunc(rc.call.Name):
 			s.sweepCall(rc)
 		default:

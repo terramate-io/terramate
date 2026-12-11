@@ -90,6 +90,13 @@ func (s *scope) functions(tofu map[string]function.Function) map[string]function
 		funcs[name] = s.tracked(name, tofu[name])
 		funcs[corePrefix+name] = funcs[name]
 	}
+	// The templates are rendered with the functions that record the files
+	// that they read.
+	templateFuncs := s.templateFuncs(tofu, 0)
+	for _, name := range []string{funcTemplatefile, funcTemplatestring} {
+		funcs[name] = templateFuncs[name]
+		funcs[corePrefix+name] = templateFuncs[name]
+	}
 
 	// Functions that read or locate files.
 	funcs[funcFindInParentFolders] = s.findInParentFoldersFunc()
@@ -427,7 +434,7 @@ func (s *scope) getEnvFunc() function.Function {
 				return cty.UnknownVal(cty.String),
 					errors.E("get_env expects 1 or 2 arguments but got %d", len(params))
 			}
-			val, ok := os.LookupEnv(params[0])
+			val, ok := s.run.lookupEnv(params[0])
 			switch {
 			case ok:
 				return cty.StringVal(val), nil

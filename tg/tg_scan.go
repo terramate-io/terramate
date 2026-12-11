@@ -51,15 +51,29 @@ func localSource(rel string) string {
 // The modules of dependency blocks are change triggers of the module only if
 // trackDependencies is set.
 func LoadModule(rootdir string, dir project.Path, fname string, trackDependencies bool) (*Module, bool, error) {
+	return LoadModuleWithEnv(rootdir, dir, fname, trackDependencies, Env{})
+}
+
+// LoadModuleWithEnv does what LoadModule does, in the environment that env
+// changes: the environment that Terragrunt runs with.
+func LoadModuleWithEnv(
+	rootdir string, dir project.Path, fname string, trackDependencies bool, env Env,
+) (*Module, bool, error) {
 	absDir := project.AbsPath(rootdir, dir.String())
 	cfgfile := filepath.Join(absDir, fname)
 
-	facts, err := extractor.Load(cfgfile)
+	facts, err := extractor.LoadWithEnv(cfgfile, extract.Env{Vars: env.Vars, Features: env.Features})
 	if err != nil {
 		return nil, false, errors.E(ErrParsing, err, "parsing module at %s", absDir)
 	}
 	if !facts.IsModule {
 		return nil, false, nil
+	}
+	if trackDependencies && len(facts.UnresolvedDependencies) > 0 {
+		// The dependencies are triggers of the module, so they must be
+		// known.
+		dep := facts.UnresolvedDependencies[0]
+		return nil, false, errors.E(ErrParsing, errors.E(dep.Range, dep.Reason), "parsing module at %s", absDir)
 	}
 
 	mod := &Module{
@@ -150,6 +164,13 @@ func LoadModule(rootdir string, dir project.Path, fname string, trackDependencie
 			Reason: read.Reason,
 		})
 	}
+	for _, dep := range facts.UnresolvedDependencies {
+		mod.UnresolvedDependencies = append(mod.UnresolvedDependencies, UnresolvedDependency{
+			Range:  dep.Range,
+			Reason: dep.Reason,
+		})
+	}
+	mod.Env = facts.Env
 	return mod, true, nil
 }
 
