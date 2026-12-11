@@ -130,6 +130,26 @@ type Env struct {
 	// feature flags from the environment. Terragrunt 0.82.0 takes both,
 	// and the command line wins.
 	Features []string
+
+	// CommandLine is the command line of Terragrunt, if it is known. If it
+	// is nil, the command and its arguments are not known, as they are only
+	// known when Terragrunt runs, and the --source flag is the one that the
+	// environment sets.
+	CommandLine *CommandLine
+}
+
+// CommandLine is the command line of Terragrunt, as the functions
+// get_terraform_command, get_terraform_cli_args and
+// get_terragrunt_source_cli_flag return it.
+type CommandLine struct {
+	// Command is the command that Terragrunt runs, e.g. plan.
+	Command string
+
+	// Args are the arguments of the command.
+	Args []string
+
+	// SourceFlag is the value of the --source flag.
+	SourceFlag string
 }
 
 // Undetermined is a read whose path could not be determined.
