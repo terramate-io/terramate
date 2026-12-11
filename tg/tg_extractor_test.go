@@ -2218,6 +2218,56 @@ inputs = {
 			},
 		},
 		{
+			// HCL evaluates both branches of a conditional before its
+			// condition, in a directive as in an expression.
+			name: "template that reads files in both branches of a conditional that is not known",
+			layout: []string{
+				`f:a.txt:a`,
+				`f:b.txt:b`,
+				`f:c.txt:c`,
+				`f:d.txt:d`,
+				`f:docs.tftpl:${enabled ? file("a.txt") : file("b.txt")}%{ if enabled }${file("c.txt")}%{ else }${file("d.txt")}%{ endif }`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", { enabled = dependency.b.outputs.enabled })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/a.txt", "/b.txt", "/c.txt", "/d.txt", "/docs.tftpl"),
+					},
+				},
+			},
+		},
+		{
+			name: "template that reads files in a conditional that is not known in a loop",
+			layout: []string{
+				`f:a.txt:a`,
+				`f:b.txt:b`,
+				`f:docs.tftpl:%{ for f in ["a.txt", "b.txt"] }%{ if enabled }${file(f)}%{ endif }%{ endfor }`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", { enabled = dependency.b.outputs.enabled })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/a.txt", "/b.txt", "/docs.tftpl"),
+					},
+				},
+			},
+		},
+		{
 			name: "template that reads known files in a loop and uses values that are not known",
 			layout: []string{
 				`f:a.txt:a`,
