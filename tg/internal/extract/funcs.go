@@ -493,6 +493,12 @@ func (s *scope) runCmd(params []string) (string, bool, error) {
 		case "--terragrunt-no-cache":
 			noCache = true
 		default:
+			if noCache && globalCache {
+				// Before Terragrunt 0.91, --terragrunt-no-cache is not an
+				// option, and is run as the command, which fails as well.
+				return "", true, errors.E("the --terragrunt-global-cache and --terragrunt-no-cache " +
+					"options of run_cmd cannot be used together")
+			}
 			dir := filepath.Dir(s.cfgPath)
 			key := cmdKey(dir, params, globalCache)
 			if s.run.sweeping {

@@ -822,6 +822,18 @@ terraform {
 			},
 		},
 		{
+			// Before 0.91.3, --terragrunt-no-cache is not an option, so
+			// Terragrunt runs it as the command, and fails.
+			name: "run_cmd with both cache options",
+			layout: []string{
+				`f:app/terragrunt.hcl:terraform {
+  source = "https://some.etc/${run_cmd("--terragrunt-global-cache", "--terragrunt-no-cache", "echo", "x")}"
+}
+`,
+			},
+			fails: true,
+		},
+		{
 			// Terragrunt stops at the first argument of try that does not
 			// fail. own has the file that the first argument reads, fallback
 			// has not.
