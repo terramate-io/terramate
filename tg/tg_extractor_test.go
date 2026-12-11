@@ -2095,6 +2095,151 @@ inputs = {
 				},
 			},
 		},
+
+		// Templates that read files in a loop.
+		{
+			name: "template that reads files in a loop over a list that is not known",
+			layout: []string{
+				`f:docs.tftpl:%{ for f in files }${file(f)}%{ endfor }`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", { files = dependency.b.outputs.files })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/docs.tftpl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "template that reads files in a for expression over a list that is not known",
+			layout: []string{
+				`f:docs.tftpl:${join(",", [for f in files : file(f)])}`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", { files = dependency.b.outputs.files })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/docs.tftpl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "template that reads files in a loop with variables that are not known",
+			layout: []string{
+				`f:docs.tftpl:%{ for f in files }${file(f)}%{ endfor }`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", dependency.b.outputs)
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/docs.tftpl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "template that reads files in a nested loop over a list that is not known",
+			layout: []string{
+				`f:docs.tftpl:%{ for d in dirs }%{ for f in files[d] }${file("${d}/${f}")}%{ endfor }%{ endfor }`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", { dirs = ["a"], files = dependency.b.outputs.files })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/docs.tftpl"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+						},
+					},
+				},
+			},
+		},
+		{
+			// A template renders both branches of a conditional, so the
+			// reads are recorded even if the condition is not known.
+			name: "template that reads a file in a conditional that is not known",
+			layout: []string{
+				`f:a.txt:a`,
+				`f:docs.tftpl:%{ if enabled }${file("a.txt")}%{ endif }`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", { enabled = dependency.b.outputs.enabled })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/a.txt", "/docs.tftpl"),
+					},
+				},
+			},
+		},
+		{
+			name: "template that reads known files in a loop and uses values that are not known",
+			layout: []string{
+				`f:a.txt:a`,
+				`f:b.txt:b`,
+				`f:docs.tftpl:%{ for f in ["a.txt", "b.txt"] }${file(f)}%{ endfor }-${name}`,
+				`f:terragrunt.hcl:` + prjSource + `
+inputs = {
+  docs = templatefile("docs.tftpl", { name = dependency.b.outputs.name })
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/terragrunt.hcl"),
+						DependsOn:  paths("/a.txt", "/b.txt", "/docs.tftpl"),
+					},
+				},
+			},
+		},
 		{
 			name: "module reading a file whose path is an expanded list",
 			layout: []string{
@@ -3445,6 +3590,84 @@ locals {
 	}
 }
 
+// A dependency on which Terragrunt fails is an error, also where the
+// dependencies are not needed. All verified versions fail on such a
+// config_path, also in a disabled block, on such an enabled, and on such a
+// path of dependencies.paths.
+func TestExtractorFailsOnADependencyThatFails(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		config string
+	}{
+		{
+			name: "config_path",
+			config: `dependency "vpc" {
+  config_path = file("missing.txt")
+}
+`,
+		},
+		{
+			name: "config_path of a local that fails",
+			config: `locals {
+  vpc = file("missing.txt")
+}
+
+dependency "vpc" {
+  config_path = local.vpc
+}
+`,
+		},
+		{
+			name: "config_path of a disabled block",
+			config: `dependency "vpc" {
+  config_path = file("missing.txt")
+  enabled     = false
+}
+`,
+		},
+		{
+			name: "config_path of a block that is not known to be enabled",
+			config: `dependency "vpc" {
+  config_path = file("missing.txt")
+  enabled     = get_aws_account_id() == "123"
+}
+`,
+		},
+		{
+			name: "enabled",
+			config: `dependency "vpc" {
+  config_path = "../vpc"
+  enabled     = file("missing.txt") == "true"
+}
+`,
+		},
+		{
+			name: "dependencies.paths",
+			config: `dependencies {
+  paths = ["../vpc", file("missing.txt")]
+}
+`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree([]string{
+				`f:vpc/terragrunt.hcl:` + prjSource,
+				`f:app/terragrunt.hcl:` + prjSource + tc.config,
+			})
+			for _, trackDependencies := range []bool{false, true} {
+				_, _, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"),
+					"terragrunt.hcl", trackDependencies)
+				assert.IsTrue(t, err != nil && strings.Contains(err.Error(), "missing.txt"),
+					"trackDependencies %t: want an error that names missing.txt, got %v", trackDependencies, err)
+			}
+		})
+	}
+}
+
 // Terramate passes its own environment to Terragrunt, with the variables
 // of terramate.config.run.env, and the command line of Terragrunt can set
 // feature flags.
@@ -3497,6 +3720,92 @@ terraform {
 		Features: []string{"env=qa"},
 	})
 	assert.EqualStrings(t, "/qa.txt", strings.Join(mod.DependsOn.Strings(), ","))
+}
+
+// The Terragrunt versions that fail on a configuration look up environment
+// variables and run commands too. In another environment they can load it,
+// with other facts, so the module keeps what they look up and run.
+func TestExtractorKeepsTheLookupsOfVersionsThatFail(t *testing.T) {
+	t.Parallel()
+
+	exe, err := os.Executable()
+	assert.NoError(t, err)
+
+	for _, tc := range []struct {
+		name         string
+		layout       []string
+		env          tg.Env
+		wantSource   string
+		wantEnv      string
+		wantCommands bool
+	}{
+		{
+			name: "autoinclude file that fails on a file named by a variable",
+			layout: []string{
+				`f:app/terragrunt.hcl:` + prjSource,
+				`f:app/terragrunt.autoinclude.hcl:terraform {
+  source = file(get_env("TM_TEST_TG_MODULE_FILE", "missing.txt"))
+}
+`,
+			},
+			wantSource: "https://some.etc/prj",
+			wantEnv:    "TM_TEST_TG_MODULE_FILE",
+		},
+		{
+			name: "autoinclude file that fails on a file named by a command",
+			layout: []string{
+				`f:app/terragrunt.hcl:` + prjSource,
+				fmt.Sprintf(`f:app/terragrunt.autoinclude.hcl:terraform {
+  source = file(run_cmd("--terragrunt-quiet", %q, %q, "TM_TEST_TG_CMD_FILE"))
+}
+`, filepath.ToSlash(exe), envSpyCommand),
+			},
+			env:          tg.Env{Vars: map[string]string{"TM_TEST_TG_CMD_FILE": "missing.txt"}},
+			wantSource:   "https://some.etc/prj",
+			wantCommands: true,
+		},
+		{
+			// Terragrunt 0.82.0 merges the feature flags of the environment
+			// into the ones of the command line, so it looks up another
+			// variable.
+			name: "feature flags of the environment that fail on a file named by a variable",
+			layout: []string{
+				`f:app/dev.txt:https://some.etc/dev`,
+				`f:app/terragrunt.hcl:feature "env" {
+  default = "dev"
+}
+
+terraform {
+  source = file(get_env("TM_TEST_TG_FILE_${upper(feature.env.value)}", "${feature.env.value}.txt"))
+}
+`,
+			},
+			env: tg.Env{
+				Vars:     map[string]string{"TG_FEATURE": "env=bad"},
+				Features: []string{"other=1"},
+			},
+			wantSource: "https://some.etc/dev",
+			wantEnv:    "TM_TEST_TG_FILE_BAD",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree(tc.layout)
+
+			mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"),
+				"terragrunt.hcl", false, tc.env)
+			assert.NoError(t, err)
+			assert.IsTrue(t, isModule)
+			assert.EqualStrings(t, tc.wantSource, mod.Source)
+			if tc.wantEnv != "" {
+				assert.IsTrue(t, slices.Contains(mod.Env, tc.wantEnv),
+					"%s is not in the environment of the module: %v", tc.wantEnv, mod.Env)
+			}
+			assert.IsTrue(t, mod.RunsCommands == tc.wantCommands,
+				"the module runs commands: %t, want %t", mod.RunsCommands, tc.wantCommands)
+		})
+	}
 }
 
 // get_terragrunt_source_cli_flag returns the value of the --source flag,

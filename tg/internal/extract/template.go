@@ -147,10 +147,99 @@ func (s *scope) renderTemplate(
 		Functions: s.templateFuncs(tofu, depth+1),
 	}
 	val, diags := expr.Value(ctx)
+	if !val.IsWhollyKnown() && skipsLoopReads(expr, ctx) {
+		// The files that a loop reads are not known.
+		s.run.unknownReads++
+	}
 	if diags.HasErrors() {
 		return cty.DynamicVal, diags
 	}
 	return val, nil
+}
+
+// skipsLoopReads tells if a loop of the template, whose value is not wholly
+// known, may not have called the functions in it that read files. A loop,
+// a for directive or a for expression, does not run over a collection that
+// is not known, nor for an element whose condition is not known. As for a
+// for expression in the configuration, a loop with a condition or with a
+// loop inside it that reads files is taken as skipped if a part of the value
+// of the template is not known.
+func skipsLoopReads(expr hclsyntax.Expression, ctx *hcl.EvalContext) bool {
+	w := &loopWalker{ctx: ctx}
+	_ = hclsyntax.Walk(expr, w)
+	return w.skipped
+}
+
+// loopWalker finds the outermost loops of a template that read files, and
+// tells if they may have been skipped.
+type loopWalker struct {
+	ctx *hcl.EvalContext
+
+	// depth is the number of loops around the node that is visited.
+	depth   int
+	skipped bool
+}
+
+// Enter implements hclsyntax.Walker.
+func (w *loopWalker) Enter(node hclsyntax.Node) hcl.Diagnostics {
+	loop, ok := node.(*hclsyntax.ForExpr)
+	if !ok {
+		return nil
+	}
+	w.depth++
+	if w.depth > 1 || w.skipped {
+		return nil
+	}
+	reads, nested := loopReads(loop)
+	switch {
+	case !reads:
+	case nested || loop.CondExpr != nil:
+		w.skipped = true
+	default:
+		// The collection of the outermost loop is in the scope of the
+		// template.
+		coll, _ := loop.CollExpr.Value(w.ctx)
+		w.skipped = !coll.IsKnown()
+	}
+	return nil
+}
+
+// Exit implements hclsyntax.Walker.
+func (w *loopWalker) Exit(node hclsyntax.Node) hcl.Diagnostics {
+	if _, ok := node.(*hclsyntax.ForExpr); ok {
+		w.depth--
+	}
+	return nil
+}
+
+// loopReads tells if the body of the loop calls a function that reads
+// files, and if such a call is in the body of a loop inside of it. The
+// collection of a loop is evaluated even if the loop is skipped.
+func loopReads(loop *hclsyntax.ForExpr) (reads, nested bool) {
+	for _, body := range loopBody(loop) {
+		reads = reads || readsFiles(body)
+		_ = hclsyntax.VisitAll(body, func(node hclsyntax.Node) hcl.Diagnostics {
+			if inner, ok := node.(*hclsyntax.ForExpr); ok {
+				for _, innerBody := range loopBody(inner) {
+					nested = nested || readsFiles(innerBody)
+				}
+			}
+			return nil
+		})
+	}
+	return reads, nested
+}
+
+// loopBody returns the expressions of the loop that are evaluated for each
+// element of its collection.
+func loopBody(loop *hclsyntax.ForExpr) []hclsyntax.Expression {
+	var body []hclsyntax.Expression
+	for _, expr := range []hclsyntax.Expression{loop.KeyExpr, loop.ValExpr, loop.CondExpr} {
+		if expr != nil {
+			body = append(body, expr)
+		}
+	}
+	return body
 }
 
 // templateMaxDepth returns how deep templates may call templatefile.
