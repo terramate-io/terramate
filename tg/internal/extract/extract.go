@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -344,10 +345,31 @@ type cmdResult struct {
 // records that it is looked up.
 func (r *run) lookupEnv(name string) (string, bool) {
 	r.envLookups[name] = struct{}{}
-	if val, ok := r.env.Vars[name]; ok {
+	if val, ok := lookupVar(r.env.Vars, name, runtime.GOOS == "windows"); ok {
 		return val, true
 	}
 	return os.LookupEnv(name)
+}
+
+// lookupVar returns the variable of vars named name. With fold, names are
+// compared case-insensitively, as on Windows. Of the variables whose names
+// differ only by case, the last in the order of their names is the one that
+// a command sees: they are appended to its environment in that order.
+func lookupVar(vars map[string]string, name string, fold bool) (string, bool) {
+	if !fold {
+		val, ok := vars[name]
+		return val, ok
+	}
+	match, found := "", false
+	for key := range vars {
+		if strings.EqualFold(key, name) && (!found || key > match) {
+			match, found = key, true
+		}
+	}
+	if !found {
+		return "", false
+	}
+	return vars[match], true
 }
 
 // sortedKeys returns the keys of the set in order.
