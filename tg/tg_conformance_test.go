@@ -61,6 +61,10 @@ type conformanceFixture struct {
 	// that report reads. They make sure that the comparison of the reads
 	// compares something.
 	reads []string
+
+	// fails tells that Terragrunt fails to render each unit of the fixture,
+	// so the extractor must fail to load it.
+	fails bool
 }
 
 // TestExtractorConformsToTerragrunt compares the facts of the extractor with
@@ -807,6 +811,17 @@ terraform {
 			reads: []string{"/other/terragrunt.hcl", "/deep/terragrunt.hcl"},
 		},
 		{
+			// Without an include, the functions of the include refer to the
+			// unit itself.
+			name: "path functions of the include without an include",
+			layout: []string{
+				`f:app/terragrunt.hcl:terraform {
+  source = "https://some.etc/${path_relative_to_include()}/${path_relative_from_include()}/${basename(get_parent_terragrunt_dir())}"
+}
+`,
+			},
+		},
+		{
 			// Terragrunt stops at the first argument of try that does not
 			// fail. own has the file that the first argument reads, fallback
 			// has not.
@@ -869,6 +884,11 @@ type terragruntUnit struct {
 func compareWithTerragrunt(t *testing.T, terragrunt, ver, rootdir string, fixture conformanceFixture) {
 	t.Helper()
 
+	if fixture.fails {
+		compareFailures(t, terragrunt, rootdir)
+		return
+	}
+
 	scanned, err := tg.ScanModulesWithExtractor(rootdir, project.NewPath("/"), false)
 	assert.NoError(t, err, "scanning with the extractor")
 	modules := map[project.Path]*tg.Module{}
@@ -923,6 +943,26 @@ func compareWithTerragrunt(t *testing.T, terragrunt, ver, rootdir string, fixtur
 	for _, read := range fixture.reads {
 		check.IsTrue(slices.Contains(reported, project.NewPath(read)),
 			"Terragrunt does not report %s as read, only %v", read, reported)
+	}
+}
+
+// compareFailures checks that the extractor fails to load each unit of the
+// project at rootdir, as Terragrunt fails to render it.
+func compareFailures(t *testing.T, terragrunt, rootdir string) {
+	t.Helper()
+	dirs := configDirs(t, rootdir)
+	assert.IsTrue(t, len(dirs) > 0, "the fixture has no unit")
+	for _, dir := range dirs {
+		absdir := project.AbsPath(rootdir, dir.String())
+		_, _, err := execTerragrunt(t, terragrunt, absdir, "render", "--json")
+		assert.Error(t, err, "%s: Terragrunt renders the unit, the fixture expects it to fail", dir)
+
+		fname := "terragrunt.hcl"
+		if _, err := os.Stat(filepath.Join(absdir, fname)); err != nil {
+			fname = "terragrunt.hcl.json"
+		}
+		_, _, err = tg.LoadModuleWithExtractor(rootdir, dir, fname, false)
+		assert.Error(t, err, "%s: Terragrunt fails to render the unit, the extractor loads it", dir)
 	}
 }
 
@@ -1080,6 +1120,15 @@ func findReads(t *testing.T, terragrunt, rootdir string) map[project.Path]projec
 // runTerragrunt runs a Terragrunt command in dir and returns what it prints.
 func runTerragrunt(t *testing.T, terragrunt, dir string, args ...string) []byte {
 	t.Helper()
+	stdout, stderr, err := execTerragrunt(t, terragrunt, dir, args...)
+	assert.NoError(t, err, "%s %s in %s:\n%s", filepath.Base(terragrunt), strings.Join(args, " "), dir, stderr)
+	return stdout
+}
+
+// execTerragrunt runs a Terragrunt command in dir and returns what it prints
+// to stdout and to stderr.
+func execTerragrunt(t *testing.T, terragrunt, dir string, args ...string) ([]byte, string, error) {
+	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), terragruntTimeout)
 	defer cancel()
@@ -1100,8 +1149,10 @@ func runTerragrunt(t *testing.T, terragrunt, dir string, args ...string) []byte 
 	cmd.Env = append(cmd.Env, "TG_NON_INTERACTIVE=true", "TG_NO_COLOR=true", "TG_LOG_LEVEL=error")
 
 	err := cmd.Run()
-	assert.NoError(t, err, "%s %s in %s:\n%s", filepath.Base(terragrunt), strings.Join(args, " "), dir, stderr.String())
-	return stdout.Bytes()
+	if ctx.Err() != nil {
+		t.Fatalf("%s %s in %s: %v", filepath.Base(terragrunt), strings.Join(args, " "), dir, ctx.Err())
+	}
+	return stdout.Bytes(), stderr.String(), err
 }
 
 // terragruntVersions returns the Terragrunt versions that the extractor is
