@@ -6468,11 +6468,13 @@ terraform {
 		done <- result{mod, isModule, err}
 	}()
 	var res result
+	finished := false
 	select {
 	case res = <-done:
+		finished = true
 	case <-time.After(time.Minute):
-		t.Fatal("loading the module does not finish")
 	}
+	assert.IsTrue(t, finished, "loading the module does not finish")
 	assert.NoError(t, res.err)
 	assert.IsTrue(t, res.isModule)
 	assert.EqualStrings(t, "https://some.etc/none", res.mod.Source)
