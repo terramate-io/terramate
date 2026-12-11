@@ -945,6 +945,58 @@ terraform {
 			},
 		},
 		{
+			// A null in the inputs replaces the input of the include. An
+			// inputs attribute that is null is not set.
+			name: "inputs that are null in a configuration read",
+			layout: []string{
+				`f:root.hcl:inputs = {
+  a = "x"
+  t = {
+    a = "x"
+    b = "y"
+  }
+}
+`,
+				`f:cfg/shallow.hcl:include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+inputs = {
+  a = null
+}
+`,
+				`f:cfg/deep.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+inputs = {
+  a = null
+  t = {
+    a = null
+  }
+}
+`,
+				`f:cfg/none.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+inputs = null
+`,
+				`f:app/terragrunt.hcl:locals {
+  shallow = read_terragrunt_config("../cfg/shallow.hcl").inputs
+  deep    = read_terragrunt_config("../cfg/deep.hcl").inputs
+  none    = read_terragrunt_config("../cfg/none.hcl").inputs
+}
+
+terraform {
+  source = "https://some.etc/${local.shallow.a == null ? "null" : local.shallow.a}-${local.deep.a == null ? "null" : local.deep.a}-${local.deep.t.a == null ? "null" : local.deep.t.a}-${local.deep.t.b}-${local.none.a}"
+}
+`,
+			},
+		},
+		{
 			// Terragrunt stops at the first argument of try that does not
 			// fail. own has the file that the first argument reads, fallback
 			// has not.
