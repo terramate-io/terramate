@@ -454,9 +454,24 @@ func (cfg *config) resolveSource() (source string, isSet, failed bool, err error
 func (dep *dependencyBlock) resolve(name, basedir string) (dir string, enabled bool, warn *Warning, err error) {
 	what := "dependency." + name
 	enabled, err = dep.isEnabled(what)
-	switch {
-	case err != nil && !errors.IsKind(err, ErrUndetermined):
+	if err != nil && !errors.IsKind(err, ErrUndetermined) {
 		return "", false, nil, err
+	}
+	var (
+		path      string
+		isSet     bool
+		pathErr   error
+		pathFails bool
+	)
+	if dep.configPath != nil {
+		path, isSet, pathFails, pathErr = dep.configPath.scope.needOptionalStringFailing(
+			dep.configPath.attr, what+".config_path")
+		if pathFails {
+			// Terragrunt fails on it, also in a disabled block.
+			return "", false, nil, failure(pathErr)
+		}
+	}
+	switch {
 	case err == nil && !enabled:
 		return "", false, nil, nil
 	case dep.configPath == nil:
@@ -464,9 +479,6 @@ func (dep *dependencyBlock) resolve(name, basedir string) (dir string, enabled b
 			return "", false, nil, err
 		}
 		return "", false, nil, errors.E(dep.rng, "%s has no config_path", what)
-	}
-	path, isSet, pathErr := dep.configPath.scope.needOptionalString(dep.configPath.attr, what+".config_path")
-	switch {
 	case pathErr == nil && !isSet:
 		return "", false, &Warning{
 			Range: dep.configPath.attr.Expr.Range(),
@@ -484,10 +496,14 @@ func (dep *dependencyBlock) resolve(name, basedir string) (dir string, enabled b
 }
 
 // isEnabled tells if the dependency block is enabled. The first enabled of
-// the merged blocks that is not null counts.
+// the merged blocks that is not null counts. An enabled on which Terragrunt
+// fails is an error that is not of kind ErrUndetermined.
 func (dep *dependencyBlock) isEnabled(what string) (bool, error) {
 	for _, ref := range dep.enabled {
-		enabled, isSet, err := ref.scope.needOptionalBool(ref.attr, what+".enabled")
+		enabled, isSet, failed, err := ref.scope.needOptionalBoolFailing(ref.attr, what+".enabled")
+		if failed {
+			return false, failure(err)
+		}
 		if err != nil {
 			return false, err
 		}
@@ -597,20 +613,27 @@ func (s *scope) needBool(attr *hclsyntax.Attribute, what string, def bool) (bool
 // needOptionalBool does what needBool does, and tells if the attribute is
 // set instead of giving it a default.
 func (s *scope) needOptionalBool(attr *hclsyntax.Attribute, what string) (val, isSet bool, err error) {
-	value, err := s.needValue(attr, what)
+	val, isSet, _, err = s.needOptionalBoolFailing(attr, what)
+	return val, isSet, err
+}
+
+// needOptionalBoolFailing does what needOptionalBool does, and tells if the
+// evaluation failed, as evalFailing does.
+func (s *scope) needOptionalBoolFailing(attr *hclsyntax.Attribute, what string) (val, isSet, failed bool, err error) {
+	value, failed, err := s.needValueFailing(attr, what)
 	if err != nil {
-		return false, false, err
+		return false, false, failed, err
 	}
 	if value.IsNull() {
-		return false, false, nil
+		return false, false, false, nil
 	}
 	switch {
 	case value.Type() == cty.Bool:
-		return value.True(), true, nil
+		return value.True(), true, false, nil
 	case value.Type() == cty.String && value.AsString() == "true":
-		return true, true, nil
+		return true, true, false, nil
 	case value.Type() == cty.String && value.AsString() == "false":
-		return false, true, nil
+		return false, true, false, nil
 	}
-	return false, false, errors.E(attr.Expr.Range(), "%s must be a boolean", what)
+	return false, false, false, errors.E(attr.Expr.Range(), "%s must be a boolean", what)
 }
