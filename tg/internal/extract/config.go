@@ -530,19 +530,39 @@ const featureFlagOption = "--feature"
 
 // featureFlags returns the feature flags that the command line or the
 // environment sets, in the order that Terragrunt applies them. Since
-// Terragrunt 1.2, the environment is ignored if the command line sets any.
+// Terragrunt 0.88.0, the environment is ignored if the command line sets
+// any. Terragrunt 0.82.0 applies the ones of the environment first, and the
+// ones of the command line over them, which mergeEnvFeatures selects.
 func (r *run) featureFlags() ([]envFeature, error) {
-	if len(r.env.Features) > 0 {
-		var flags []envFeature
-		for _, entry := range r.env.Features {
-			flag, err := parseFeature(featureFlagOption, entry)
-			if err != nil {
-				return nil, err
-			}
-			flags = append(flags, flag)
-		}
-		return flags, nil
+	if len(r.env.Features) == 0 {
+		return r.envFeatureFlags()
 	}
+	// The environment is looked up either way, since Terragrunt 0.82.0
+	// takes it.
+	envFlags, envErr := r.envFeatureFlags()
+	if len(envFlags) > 0 || envErr != nil {
+		r.envFeaturesIgnored = true
+	}
+	var flags []envFeature
+	if r.mergeEnvFeatures {
+		if envErr != nil {
+			return nil, envErr
+		}
+		flags = envFlags
+	}
+	for _, entry := range r.env.Features {
+		flag, err := parseFeature(featureFlagOption, entry)
+		if err != nil {
+			return nil, err
+		}
+		flags = append(flags, flag)
+	}
+	return flags, nil
+}
+
+// envFeatureFlags returns the feature flags that the environment sets, in
+// the order that Terragrunt applies them.
+func (r *run) envFeatureFlags() ([]envFeature, error) {
 	var flags []envFeature
 	for _, env := range []string{envFeatureVar, envFeatureDeprecated} {
 		val, ok := r.lookupEnv(env)

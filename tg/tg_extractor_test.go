@@ -2572,6 +2572,187 @@ terraform {
 	assert.EqualStrings(t, "/qa.txt", strings.Join(mod.DependsOn.Strings(), ","))
 }
 
+// Terragrunt 0.88.0 and later take only the feature flags of the command
+// line if it sets any. Terragrunt 0.82.0 merges them into the ones of the
+// environment. A change that changes the module in either version must
+// change it.
+func TestExtractorTakesFeatureFlagsAsEveryTerragruntVersion(t *testing.T) {
+	t.Parallel()
+
+	const flags = `feature "a" {
+  default = false
+}
+
+feature "b" {
+  default = false
+}
+`
+	const readsFiles = flags + `
+locals {
+  a = file("../a-${feature.a.value}.txt")
+  b = file("../b-${feature.b.value}.txt")
+}
+`
+	type testcase struct {
+		name     string
+		config   string
+		vars     map[string]string
+		features []string
+		// trackDeps tracks the dependencies as change triggers.
+		trackDeps bool
+
+		wantIsModule  bool
+		wantSource    string
+		wantDependsOn project.Paths
+		wantAfter     project.Paths
+		// wantDisagree tells if the versions disagree on something that
+		// cannot be combined.
+		wantDisagree bool
+	}
+
+	for _, tc := range []testcase{
+		{
+			name:          "file that a flag of TG_FEATURE selects",
+			config:        readsFiles + prjSource,
+			vars:          map[string]string{"TG_FEATURE": "a=true"},
+			features:      []string{"b=true"},
+			wantIsModule:  true,
+			wantSource:    "https://some.etc/prj",
+			wantDependsOn: paths("/a-false.txt", "/a-true.txt", "/b-true.txt"),
+		},
+		{
+			name:          "file that a flag of TERRAGRUNT_FEATURE selects",
+			config:        readsFiles + prjSource,
+			vars:          map[string]string{"TERRAGRUNT_FEATURE": "a=true"},
+			features:      []string{"b=true"},
+			wantIsModule:  true,
+			wantSource:    "https://some.etc/prj",
+			wantDependsOn: paths("/a-false.txt", "/a-true.txt", "/b-true.txt"),
+		},
+		{
+			// The command line wins in all versions.
+			name:          "flag that the command line and TG_FEATURE set",
+			config:        readsFiles + prjSource,
+			vars:          map[string]string{"TG_FEATURE": "a=true"},
+			features:      []string{"a=false", "b=true"},
+			wantIsModule:  true,
+			wantSource:    "https://some.etc/prj",
+			wantDependsOn: paths("/a-false.txt", "/b-true.txt"),
+		},
+		{
+			name:          "feature flags of the command line only",
+			config:        readsFiles + prjSource,
+			features:      []string{"b=true"},
+			wantIsModule:  true,
+			wantSource:    "https://some.etc/prj",
+			wantDependsOn: paths("/a-false.txt", "/b-true.txt"),
+		},
+		{
+			name: "source that a flag of TG_FEATURE selects",
+			config: flags + `
+terraform {
+  source = "https://some.etc/${feature.a.value}"
+}
+`,
+			vars:         map[string]string{"TG_FEATURE": "a=true"},
+			features:     []string{"b=true"},
+			wantIsModule: true,
+			wantSource:   "https://some.etc/false",
+			wantDisagree: true,
+		},
+		{
+			name: "module that a flag of TG_FEATURE makes no module",
+			config: flags + `
+terraform {
+  source = feature.a.value ? null : "https://some.etc/prj"
+}
+`,
+			vars:         map[string]string{"TG_FEATURE": "a=true"},
+			features:     []string{"b=true"},
+			wantIsModule: true,
+			wantSource:   "https://some.etc/prj",
+			wantDisagree: true,
+		},
+		{
+			name: "configuration that a flag of TG_FEATURE makes a module",
+			config: flags + `
+terraform {
+  source = feature.a.value ? "https://some.etc/prj" : null
+}
+`,
+			vars:         map[string]string{"TG_FEATURE": "a=true"},
+			features:     []string{"b=true"},
+			wantIsModule: true,
+			wantSource:   "https://some.etc/prj",
+			wantDisagree: true,
+		},
+		{
+			// A configuration that one version loads is loaded.
+			name: "configuration that fails with a flag of TG_FEATURE",
+			config: flags + `
+terraform {
+  source = feature.a.value ? run_cmd("--terragrunt-global-cache", "--terragrunt-no-cache", "echo", "x") : "https://some.etc/prj"
+}
+`,
+			vars:         map[string]string{"TG_FEATURE": "a=true"},
+			features:     []string{"b=true"},
+			wantIsModule: true,
+			wantSource:   "https://some.etc/prj",
+			wantDisagree: true,
+		},
+		{
+			// The dependency does not order the module, so that the
+			// dependencies of different versions form no cycle.
+			name: "dependency that a flag of TG_FEATURE enables",
+			config: flags + prjSource + `
+dependency "x" {
+  config_path = "../x"
+  enabled     = feature.a.value
+}
+`,
+			vars:          map[string]string{"TG_FEATURE": "a=true"},
+			features:      []string{"b=true"},
+			trackDeps:     true,
+			wantIsModule:  true,
+			wantSource:    "https://some.etc/prj",
+			wantDependsOn: paths("/x"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree([]string{
+				`f:a-false.txt:a`,
+				`f:a-true.txt:a`,
+				`f:b-false.txt:b`,
+				`f:b-true.txt:b`,
+				`f:x/terragrunt.hcl:` + prjSource,
+				`f:app/terragrunt.hcl:` + tc.config,
+			})
+			env := tg.Env{Vars: tc.vars, Features: tc.features}
+			mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", tc.trackDeps, env)
+			assert.NoError(t, err)
+			assert.IsTrue(t, isModule == tc.wantIsModule, "is module: want %t, got %t", tc.wantIsModule, isModule)
+			if !isModule {
+				return
+			}
+			assert.EqualStrings(t, tc.wantSource, mod.Source)
+			assert.EqualStrings(t, strings.Join(tc.wantDependsOn.Strings(), ","), strings.Join(mod.DependsOn.Strings(), ","))
+			assert.EqualStrings(t, strings.Join(tc.wantAfter.Strings(), ","), strings.Join(mod.After.Strings(), ","))
+			disagree := false
+			for _, read := range mod.UndeterminedReads {
+				disagree = disagree || strings.Contains(read.Reason, "Terragrunt versions disagree")
+			}
+			assert.IsTrue(t, disagree == tc.wantDisagree,
+				"versions disagree: want %t, got the undetermined reads %v", tc.wantDisagree, mod.UndeterminedReads)
+			if tc.vars != nil {
+				assert.IsTrue(t, slices.Contains(mod.Env, "TG_FEATURE") && slices.Contains(mod.Env, "TERRAGRUNT_FEATURE"),
+					"the module looks up the feature flags of the environment, got %v", mod.Env)
+			}
+		})
+	}
+}
+
 func TestExtractorRunsCommandsInTheEnvironmentOfTerragrunt(t *testing.T) {
 	t.Parallel()
 

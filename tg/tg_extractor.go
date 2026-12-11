@@ -200,6 +200,13 @@ func loadModuleWithEnv(
 		mod.After = append(mod.After, dep)
 		mod.DependencyBlocks = append(mod.DependencyBlocks, dep)
 	}
+	// The dependencies that only other Terragrunt versions have are change
+	// triggers, and do not order the module.
+	for _, depDir := range facts.OtherDependencies {
+		if trackDependencies && inProject(rootdir, depDir) {
+			dependsOn[project.PrjAbsPath(rootdir, depDir)] = struct{}{}
+		}
+	}
 	for _, depDir := range facts.DependenciesPaths {
 		if !inProject(rootdir, depDir) {
 			warnDependencyOutsideProject(mod, depDir, "dependencies.paths")
