@@ -697,8 +697,38 @@ terraform {
 			},
 			reads: []string{"/other/terragrunt.hcl", "/deep/terragrunt.hcl"},
 		},
+		{
+			// Terragrunt stops at the first argument of try that does not
+			// fail. own has the file that the first argument reads, fallback
+			// has not.
+			name: "try with configurations found in parent folders",
+			layout: []string{
+				`f:application.hcl:locals {
+  name = "parent"
+}
+`,
+				`f:own/application.hcl:locals {
+  name = "own"
+}
+`,
+				`f:own/terragrunt.hcl:` + tryUnit,
+				`f:fallback/terragrunt.hcl:` + tryUnit,
+			},
+			reads: []string{"/own/application.hcl", "/application.hcl"},
+		},
 	}
 }
+
+// tryUnit is a unit that reads configurations in try, with fallbacks.
+const tryUnit = `locals {
+  app = try(read_terragrunt_config("application.hcl"), read_terragrunt_config(find_in_parent_folders("application.hcl")))
+  env = try(read_terragrunt_config(find_in_parent_folders("env.hcl")), null)
+}
+
+terraform {
+  source = "https://some.etc/${local.app.locals.name}"
+}
+`
 
 // terragruntUnit is what Terragrunt reports about a unit.
 type terragruntUnit struct {
