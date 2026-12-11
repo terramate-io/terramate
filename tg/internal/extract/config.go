@@ -5,6 +5,7 @@ package extract
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -21,11 +22,15 @@ type readConfig struct {
 	run  *run
 	path string
 
+	// version is the version of the file that is read.
+	version fileVersion
+
 	// scope evaluates the configuration. It is nil if the configuration has
 	// no value to evaluate. If err is set, it holds what was loaded before
 	// the configuration failed to load.
 	scope *scope
 
+	loading    bool
 	evaluating bool
 	evaluated  bool
 
@@ -34,14 +39,17 @@ type readConfig struct {
 	err     error
 }
 
-// readConfig records, once, the files that the configuration at path reads.
-// Its value is not needed for that, so it is only evaluated when it is asked
-// for.
+// readConfig records, once for each version of the file, the files that the
+// configuration at path reads. Its value is not needed for that, so it is
+// only evaluated when it is asked for. Terragrunt reads the file again once a
+// command creates or changes it, so it is read again then, unless it is being
+// read, which is a cycle.
 func (r *run) readConfig(path string) *readConfig {
-	if read, ok := r.readConfigs[path]; ok {
+	current := versionOf(path)
+	if read, ok := r.readConfigs[path]; ok && (read.version == current || read.loading || read.evaluating) {
 		return read
 	}
-	read := &readConfig{run: r, path: path}
+	read := &readConfig{run: r, path: path, version: current}
 	r.readConfigs[path] = read
 
 	switch filepath.Base(path) {
@@ -64,6 +72,8 @@ func (r *run) readConfig(path string) *readConfig {
 	r.sweepCommands = true
 	defer func() { r.sweepCommands = sweepCommands }()
 	s := r.newScope(f, path)
+	read.loading = true
+	defer func() { read.loading = false }()
 	err = s.loadIncludes()
 	if err == nil {
 		err = s.loadAutoinclude()
@@ -76,6 +86,23 @@ func (r *run) readConfig(path string) *readConfig {
 	// scope is kept to sweep them, while the value is the error.
 	read.scope, read.err = s, err
 	return read
+}
+
+// fileVersion tells a version of a file from another, as far as its
+// modification time and size do.
+type fileVersion struct {
+	exists  bool
+	modTime int64
+	size    int64
+}
+
+// versionOf returns the version of the file at path.
+func versionOf(path string) fileVersion {
+	st, err := os.Stat(path)
+	if err != nil {
+		return fileVersion{}
+	}
+	return fileVersion{exists: true, modTime: st.ModTime().UnixNano(), size: st.Size()}
 }
 
 // sweep records the files that the configuration and its includes read,

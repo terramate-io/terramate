@@ -6317,3 +6317,67 @@ include "other" {
 		})
 	}
 }
+
+// Terragrunt 1.2.4 reads a configuration again after a command creates or
+// replaces it. Older versions evaluate the configuration more than once,
+// and their first read already finds what the command wrote.
+func TestExtractorReadsAConfigurationThatACommandWrites(t *testing.T) {
+	t.Parallel()
+
+	exe, err := os.Executable()
+	assert.NoError(t, err)
+
+	type testcase struct {
+		name       string
+		existing   bool
+		read       string
+		wantSource string
+	}
+
+	for _, tc := range []testcase{
+		{
+			name:       "configuration that a command creates",
+			read:       `can(read_terragrunt_config("cfg.hcl"))`,
+			wantSource: "https://some.etc/prj-false-true",
+		},
+		{
+			name:       "configuration that a command replaces",
+			existing:   true,
+			read:       `try(read_terragrunt_config("cfg.hcl").locals.name, "none")`,
+			wantSource: "https://some.etc/prj-old-none",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			// The spy writes an empty configuration. It runs after the
+			// first read, whose value it prints, and before the second.
+			cfg := filepath.Join(s.RootDir(), "app", "cfg.hcl")
+			layout := []string{
+				`f:app/terragrunt.hcl:locals {
+  before = ` + tc.read + `
+  create = run_cmd(` + fmt.Sprintf("%q, %q, %q", filepath.ToSlash(exe), spyCommand, filepath.ToSlash(cfg)) + `, "prj-${local.before}")
+  after  = "${local.create}-${` + tc.read + `}"
+}
+
+terraform {
+  source = "https://some.etc/${local.after}"
+}
+`,
+			}
+			if tc.existing {
+				layout = append(layout, `f:app/cfg.hcl:locals {
+  name = "old"
+}
+`)
+			}
+			s.BuildTree(layout)
+			mod, isModule, err := tg.LoadModuleWithExtractor(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
+			assert.NoError(t, err)
+			assert.IsTrue(t, isModule)
+			assert.EqualStrings(t, tc.wantSource, mod.Source)
+			assert.IsTrue(t, slices.Contains(mod.DependsOn, project.NewPath("/app/cfg.hcl")),
+				"the module does not depend on /app/cfg.hcl, only on %v", mod.DependsOn)
+		})
+	}
+}
