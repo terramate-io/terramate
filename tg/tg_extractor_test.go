@@ -37,6 +37,14 @@ func TestMain(m *testing.M) {
 		fmt.Println(os.Args[3])
 		os.Exit(0)
 	}
+	// The feature flags of the environment would change what the tests
+	// extract. TestExtractorTakesFeatureFlagsFromTheEnvironment sets them.
+	for _, env := range []string{"TG_FEATURE", "TERRAGRUNT_FEATURE"} {
+		if err := os.Unsetenv(env); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	os.Exit(m.Run())
 }
 
@@ -974,6 +982,71 @@ terraform {
 			},
 			want: want{
 				modules: tg.Modules{module("/")},
+			},
+		},
+
+		{
+			// As in Terragrunt 1.2, the configuration has the feature
+			// flags of the files that it includes, and its own defaults
+			// override theirs.
+			name: "feature flags of included files",
+			layout: []string{
+				`f:root.hcl:feature "module" {
+  default = "other"
+}
+
+feature "prefix" {
+  default = "https://some.etc"
+}
+`,
+				`f:app/terragrunt.hcl:include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+feature "module" {
+  default = "prj"
+}
+
+terraform {
+  source = "${feature.prefix.value}/${feature.module.value}"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					func() *tg.Module {
+						mod := module("/app")
+						mod.DependsOn = paths("/root.hcl")
+						return mod
+					}(),
+				},
+			},
+		},
+		{
+			name: "feature flags of an included file that is not merged",
+			layout: []string{
+				`f:root.hcl:feature "module" {
+  default = "other"
+}
+`,
+				`f:app/terragrunt.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "no_merge"
+}
+
+terraform {
+  source = "https://some.etc/${try(feature.module.value, "prj")}"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					func() *tg.Module {
+						mod := module("/app")
+						mod.DependsOn = paths("/root.hcl")
+						return mod
+					}(),
+				},
 			},
 		},
 
@@ -1958,6 +2031,123 @@ dependency "b" {
 			}
 			assert.IsTrue(t, !strings.HasSuffix(strings.TrimSpace(err.Error()), ":"),
 				"the error has no reason: %v", err)
+		})
+	}
+}
+
+// Terramate runs Terragrunt with its own environment, so a feature flag that
+// the environment sets has its value in Terragrunt too. The test changes the
+// environment, so it does not run in parallel.
+func TestExtractorTakesFeatureFlagsFromTheEnvironment(t *testing.T) {
+	const readsEnv = `feature "env" {
+  default = "dev"
+}
+
+locals {
+  env = read_terragrunt_config("${get_repo_root()}/${feature.env.value}.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.env.locals.name}"
+}
+`
+	type testcase struct {
+		name   string
+		env    map[string]string
+		config string
+
+		wantSource    string
+		wantDependsOn project.Paths
+		wantReason    string
+	}
+
+	for _, tc := range []testcase{
+		{
+			name:          "default",
+			config:        readsEnv,
+			wantSource:    "https://some.etc/dev",
+			wantDependsOn: paths("/dev.hcl"),
+		},
+		{
+			name:          "value set by TG_FEATURE",
+			env:           map[string]string{"TG_FEATURE": "other=x, env = prod "},
+			config:        readsEnv,
+			wantSource:    "https://some.etc/prod",
+			wantDependsOn: paths("/prod.hcl"),
+		},
+		{
+			name:          "value set by the deprecated TERRAGRUNT_FEATURE",
+			env:           map[string]string{"TG_FEATURE": "env=dev", "TERRAGRUNT_FEATURE": "env=prod"},
+			config:        readsEnv,
+			wantSource:    "https://some.etc/prod",
+			wantDependsOn: paths("/prod.hcl"),
+		},
+		{
+			name: "bool flag",
+			env:  map[string]string{"TG_FEATURE": "prod=true"},
+			config: `feature "prod" {
+  default = false
+}
+
+terraform {
+  source = "https://some.etc/${feature.prod.value ? "prod" : "dev"}"
+}
+`,
+			wantSource: "https://some.etc/prod",
+		},
+		{
+			name: "flag that is not declared",
+			env:  map[string]string{"TG_FEATURE": "extra=prod"},
+			config: `terraform {
+  source = "https://some.etc/${try(feature.extra.value, "dev")}"
+}
+`,
+			wantSource: "https://some.etc/prod",
+		},
+		{
+			name: "bool flag set to something else",
+			env:  map[string]string{"TG_FEATURE": "prod=maybe"},
+			config: `feature "prod" {
+  default = false
+}
+
+terraform {
+  source = "https://some.etc/${feature.prod.value ? "prod" : "dev"}"
+}
+`,
+			wantReason: `TG_FEATURE sets the feature flag prod, whose default is a bool, to "maybe"`,
+		},
+		{
+			name:       "value that is not a list of KEY=VALUE pairs",
+			env:        map[string]string{"TG_FEATURE": "env"},
+			config:     readsEnv,
+			wantReason: "TG_FEATURE is not a list of KEY=VALUE pairs, so Terragrunt does not run",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for env, val := range tc.env {
+				t.Setenv(env, val)
+			}
+			s := sandbox.New(t)
+			s.BuildTree([]string{
+				`f:dev.hcl:locals { name = "dev" }`,
+				`f:prod.hcl:locals { name = "prod" }`,
+				`f:app/terragrunt.hcl:` + tc.config,
+			})
+
+			modules, err := tg.ScanModules(s.RootDir(), project.NewPath("/"), true)
+			if tc.wantReason != "" {
+				assert.Error(t, err)
+				assert.IsTrue(t, strings.Contains(err.Error(), tc.wantReason),
+					"error %q does not tell %q", err, tc.wantReason)
+				return
+			}
+			assert.NoError(t, err)
+			assert.EqualInts(t, 1, len(modules))
+			assert.EqualStrings(t, tc.wantSource, modules[0].Source)
+			assert.EqualStrings(t,
+				strings.Join(tc.wantDependsOn.Strings(), "\n"),
+				strings.Join(modules[0].DependsOn.Strings(), "\n"))
 		})
 	}
 }

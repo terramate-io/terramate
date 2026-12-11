@@ -4,7 +4,11 @@
 package extract
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/hashicorp/go-version"
 	"github.com/terramate-io/hcl/v2/hclsyntax"
@@ -349,20 +353,85 @@ func (s *scope) namedBodyValues(body *hclsyntax.Body, top bool, only string) (ma
 }
 
 // featureValue returns the value of the variable feature. A feature flag has
-// its default value.
+// its default value, unless the environment sets it, as Terragrunt 1.2
+// evaluates it: the configuration of the unit also has the feature flags of
+// the files that it includes and merges, and its own defaults override
+// theirs.
 func (s *scope) featureValue() (cty.Value, []string) {
 	if s.featureVal != nil {
 		return *s.featureVal, s.featureReasons
 	}
+
+	var (
+		names    []string
+		defaults = map[string]cty.Value{}
+		reasons  []string
+	)
+	addDefaults := func(sc *scope) {
+		flagNames, flagDefaults, flagReasons := sc.featureDefaults()
+		for _, name := range flagNames {
+			if _, ok := defaults[name]; !ok {
+				names = append(names, name)
+			}
+			defaults[name] = flagDefaults[name]
+		}
+		reasons = append(reasons, flagReasons...)
+	}
+	if s.includedBy == nil && !s.loadingIncludes {
+		for _, inc := range s.includes {
+			if inc.strategy != strategyNoMerge {
+				addDefaults(inc.scope)
+			}
+		}
+	}
+	addDefaults(s)
+
+	values := map[string]cty.Value{}
+	for _, name := range names {
+		values[name] = defaults[name]
+	}
+	set, err := featuresFromEnv()
+	if err != nil {
+		val := cty.DynamicVal
+		s.featureVal, s.featureReasons = &val, []string{err.Error()}
+		return val, s.featureReasons
+	}
+	for _, flag := range set {
+		def, declared := defaults[flag.name]
+		val, reason := flagValue(flag, def, declared)
+		if reason != "" {
+			reasons = append(reasons, reason)
+		}
+		values[flag.name] = val
+	}
+
+	features := map[string]cty.Value{}
+	for name, val := range values {
+		features[name] = cty.ObjectVal(map[string]cty.Value{
+			"name":  cty.StringVal(name),
+			"value": val,
+		})
+	}
+	val := cty.ObjectVal(features)
+	s.featureVal, s.featureReasons = &val, unique(reasons)
+	return val, s.featureReasons
+}
+
+// featureDefaults returns the default values of the feature flags of the
+// file, in the order of the file.
+func (s *scope) featureDefaults() ([]string, map[string]cty.Value, []string) {
 	if s.evaluatingFeature {
 		// Terragrunt evaluates the defaults without the variable feature.
-		return cty.DynamicVal, []string{"the default of a feature flag refers to the variable feature"}
+		return nil, nil, []string{"the default of a feature flag refers to the variable feature"}
 	}
 	s.evaluatingFeature = true
 	defer func() { s.evaluatingFeature = false }()
 
-	features := map[string]cty.Value{}
-	var reasons []string
+	var (
+		names   []string
+		reasons []string
+	)
+	defaults := map[string]cty.Value{}
 	for _, block := range s.file.features {
 		if len(block.Labels) == 0 {
 			continue
@@ -376,11 +445,73 @@ func (s *scope) featureValue() (cty.Value, []string) {
 		} else {
 			reasons = append(reasons, "the feature flag "+name+" has no default")
 		}
-		features[name] = cty.ObjectVal(map[string]cty.Value{"value": val})
+		if _, ok := defaults[name]; !ok {
+			names = append(names, name)
+		}
+		defaults[name] = val
 	}
-	val := cty.ObjectVal(features)
-	s.featureVal, s.featureReasons = &val, unique(reasons)
-	return val, s.featureReasons
+	return names, defaults, reasons
+}
+
+// flagValue returns the value of a feature flag that the environment sets.
+// Terragrunt takes the value as a bool if the default of the flag is a bool,
+// and as a string otherwise.
+func flagValue(flag envFeature, def cty.Value, declared bool) (cty.Value, string) {
+	if !declared {
+		return cty.StringVal(flag.value), ""
+	}
+	switch def.Type() {
+	case cty.DynamicPseudoType:
+		// The reason why the default is not known is already recorded.
+		return cty.DynamicVal, ""
+	case cty.Bool:
+		b, err := strconv.ParseBool(flag.value)
+		if err != nil {
+			return cty.DynamicVal, fmt.Sprintf("%s sets the feature flag %s, whose default is a bool, to %q",
+				flag.env, flag.name, flag.value)
+		}
+		return cty.BoolVal(b), ""
+	default:
+		return cty.StringVal(flag.value), ""
+	}
+}
+
+// Environment variables that set feature flags, as KEY=VALUE pairs separated
+// by commas. A flag that the deprecated one sets overrides the other one.
+const (
+	envFeatureVar        = "TG_FEATURE"
+	envFeatureDeprecated = "TERRAGRUNT_FEATURE"
+)
+
+// envFeature is a feature flag that the environment sets.
+type envFeature struct {
+	env   string
+	name  string
+	value string
+}
+
+// featuresFromEnv returns the feature flags that the environment sets, in
+// the order that Terragrunt applies them.
+func featuresFromEnv() ([]envFeature, error) {
+	var flags []envFeature
+	for _, env := range []string{envFeatureVar, envFeatureDeprecated} {
+		val, ok := os.LookupEnv(env)
+		if !ok || val == "" {
+			continue
+		}
+		for _, entry := range strings.Split(val, ",") {
+			parts := strings.Split(entry, "=")
+			if len(parts) != 2 {
+				return nil, errors.E("%s is not a list of KEY=VALUE pairs, so Terragrunt does not run", env)
+			}
+			flags = append(flags, envFeature{
+				env:   env,
+				name:  strings.TrimSpace(parts[0]),
+				value: strings.TrimSpace(parts[1]),
+			})
+		}
+	}
+	return flags, nil
 }
 
 // constraintCheckFunc returns the function constraint_check, which tells if
