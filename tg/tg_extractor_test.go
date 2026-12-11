@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -2493,10 +2494,21 @@ func TestExtractorRunsCommandsOnlyWhenNeeded(t *testing.T) {
 		config string
 		// root is the configuration that config includes, if any.
 		root string
+		// files are more files of the project. They can have commands too.
+		files []string
 		// wantRan tells which of the commands of the configurations are
 		// expected to run.
 		wantRan []bool
+		// wantDependsOn are files that the module must depend on.
+		wantDependsOn []string
+		// wantUndetermined is the number of reads that are not determined.
+		wantUndetermined int
+		// wantReason is part of the reason of each read that is not
+		// determined.
+		wantReason string
 	}
+
+	const reasonNoCommand = "Terramate does not run commands that no fact needs"
 
 	const includeRoot = `include "root" {
   path   = find_in_parent_folders("root.hcl")
@@ -2531,29 +2543,118 @@ inputs = {
 			wantRan: []bool{false, false},
 		},
 		{
+			// The read is not determined instead.
 			name: "command that the path of a read file depends on",
 			config: prjSource + `
 inputs = {
   doc = try(file("${%[1]s}.txt"), "")
 }
 `,
-			wantRan: []bool{true},
+			wantRan:          []bool{false},
+			wantUndetermined: 1,
+			wantReason:       reasonNoCommand,
 		},
 		{
-			// The collection of a for expression is evaluated outside of the
-			// scope of its variables, even if they are named like variables of
-			// the configuration.
-			name: "command in the body of a for expression whose collection lists files",
-			config: prjSource + `
-locals {
-  dir = get_terragrunt_dir()
+			// The output of the command is known once a fact needs it.
+			name: "command that a fact and the path of a read file depend on",
+			config: `terraform {
+  source = "https://some.etc/${%[1]s}"
 }
 
 inputs = {
-  docs = [for local in fileset(local.dir, "*.hcl") : %[1]s]
+  doc = file("${%[1]s}.txt")
 }
 `,
-			wantRan: []bool{false},
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/mod/prj.txt"},
+		},
+		{
+			name: "command of a local that a fact and the path of a read file depend on",
+			config: `locals {
+  name = %[1]s
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+
+inputs = {
+  doc = file("${local.name}.txt")
+}
+`,
+			wantRan:       []bool{true},
+			wantDependsOn: []string{"/mod/prj.txt"},
+		},
+		{
+			// Without the output of the command, the fallback may be read.
+			name: "command in an argument of try before a read",
+			config: prjSource + `
+inputs = {
+  doc = try(%[1]s, file("fallback.txt"))
+}
+`,
+			wantRan:       []bool{false},
+			wantDependsOn: []string{"/mod/fallback.txt"},
+		},
+		{
+			name:  "command next to a read in a for expression",
+			files: []string{`f:mod/a.txt:a`},
+			config: prjSource + `
+inputs = {
+  docs = [for name in ["a"] : { doc = file("${name}.txt"), id = %[1]s }]
+}
+`,
+			wantRan:       []bool{false},
+			wantDependsOn: []string{"/mod/a.txt"},
+		},
+		{
+			// try stops at an argument that is not known, so the read is not
+			// determined.
+			name: "command in an argument of try before a read in a for expression",
+			config: prjSource + `
+inputs = {
+  docs = [for name in ["a"] : try(%[1]s, file("${name}.txt"))]
+}
+`,
+			wantRan:          []bool{false},
+			wantUndetermined: 1,
+		},
+		{
+			name:  "command in a variable of a template that the template does not use",
+			files: []string{`f:mod/static.tftpl:static`},
+			config: prjSource + `
+inputs = {
+  doc = templatefile("static.tftpl", { unused = %[1]s })
+}
+`,
+			wantRan:       []bool{false},
+			wantDependsOn: []string{"/mod/static.tftpl"},
+		},
+		{
+			name:  "command in a variable that a template reads a file with",
+			files: []string{`f:mod/name.tftpl:${file("${name}.txt")}`},
+			config: prjSource + `
+inputs = {
+  doc = templatefile("name.tftpl", { name = %[1]s })
+}
+`,
+			wantRan:          []bool{false},
+			wantDependsOn:    []string{"/mod/name.tftpl"},
+			wantUndetermined: 1,
+			wantReason:       reasonNoCommand,
+		},
+		{
+			name:  "command in a variable that a template passes to try before a read",
+			files: []string{`f:mod/try.tftpl:${try(name, file("fallback.txt"))}`},
+			config: prjSource + `
+inputs = {
+  doc = templatefile("try.tftpl", { name = %[1]s })
+}
+`,
+			wantRan:          []bool{false},
+			wantDependsOn:    []string{"/mod/try.tftpl"},
+			wantUndetermined: 1,
+			wantReason:       reasonNoCommand,
 		},
 		{
 			name: "command with the options of Terragrunt",
@@ -2626,6 +2727,43 @@ inputs = {
 			wantRan: []bool{false, false},
 		},
 		{
+			name: "command in an argument of try before a read in a configuration that is read and that no fact depends on",
+			root: `locals {
+  doc = try(%[1]s, file("${get_terragrunt_dir()}/fallback.txt"))
+}
+`,
+			config: prjSource + `
+inputs = {
+  common = read_terragrunt_config(find_in_parent_folders("root.hcl"))
+}
+`,
+			wantRan:       []bool{false},
+			wantDependsOn: []string{"/root.hcl", "/fallback.txt"},
+		},
+		{
+			// The files that the included file reads are not known.
+			name: "command in the include of a configuration that is read and that no fact depends on",
+			files: []string{
+				`f:other/unit.hcl:include {
+  path = "${%[1]s}.hcl"
+}
+`,
+				`f:other/prj.hcl:locals {
+  doc = file("data.txt")
+}
+`,
+			},
+			config: prjSource + `
+inputs = {
+  other = read_terragrunt_config("../other/unit.hcl")
+}
+`,
+			wantRan:          []bool{false},
+			wantDependsOn:    []string{"/other/unit.hcl"},
+			wantUndetermined: 1,
+			wantReason:       reasonNoCommand,
+		},
+		{
 			// A configuration that is read is evaluated as a whole.
 			name: "commands of a configuration that is read and that the source depends on",
 			root: `locals {
@@ -2676,6 +2814,9 @@ terraform {
 			if tc.root != "" {
 				layout = append(layout, `f:root.hcl:`+withCalls(tc.root))
 			}
+			for _, file := range tc.files {
+				layout = append(layout, withCalls(file))
+			}
 			s.BuildTree(layout)
 
 			modules, err := tg.ScanModulesWithExtractor(s.RootDir(), project.NewPath("/"), true)
@@ -2686,6 +2827,17 @@ terraform {
 			for i, want := range tc.wantRan {
 				_, err := os.Stat(markers[i])
 				assert.IsTrue(t, (err == nil) == want, "command %d ran: %t, want %t", i, err == nil, want)
+			}
+			mod := modules[0]
+			for _, file := range tc.wantDependsOn {
+				assert.IsTrue(t, slices.Contains(mod.DependsOn, project.NewPath(file)),
+					"the module does not depend on %s, only on %v", file, mod.DependsOn)
+			}
+			assert.EqualInts(t, tc.wantUndetermined, len(mod.UndeterminedReads),
+				"undetermined reads: %+v", mod.UndeterminedReads)
+			for _, read := range mod.UndeterminedReads {
+				assert.IsTrue(t, strings.Contains(read.Reason, tc.wantReason),
+					"the reason %q does not tell %q", read.Reason, tc.wantReason)
 			}
 		})
 	}

@@ -18,6 +18,7 @@ import (
 
 // readConfig is a configuration that is read with read_terragrunt_config.
 type readConfig struct {
+	run  *run
 	path string
 
 	// scope evaluates the configuration. It is nil if the configuration has
@@ -39,7 +40,7 @@ func (r *run) readConfig(path string) *readConfig {
 	if read, ok := r.readConfigs[path]; ok {
 		return read
 	}
-	read := &readConfig{path: path}
+	read := &readConfig{run: r, path: path}
 	r.readConfigs[path] = read
 
 	switch filepath.Base(path) {
@@ -50,6 +51,7 @@ func (r *run) readConfig(path string) *readConfig {
 		return read
 	}
 
+	r.readConfigsToSweep = append(r.readConfigsToSweep, read)
 	f, err := r.x.parse(path)
 	if err != nil {
 		read.err = err
@@ -61,13 +63,25 @@ func (r *run) readConfig(path string) *readConfig {
 		return read
 	}
 	read.scope = s
+	return read
+}
 
+// sweep records the files that the configuration and its includes read. If
+// its includes cannot be determined, the files that they read cannot be
+// either.
+func (read *readConfig) sweep() {
+	if read.scope == nil {
+		if errors.IsKind(read.err, ErrUndetermined) {
+			read.run.addUndeterminedErr(read.err)
+		}
+		return
+	}
+	s := read.scope
 	s.sweep()
 	for _, inc := range s.includes {
-		r.read(inc.path)
+		s.run.read(inc.path)
 		inc.scope.sweep()
 	}
-	return read
 }
 
 // value returns what read_terragrunt_config returns for the configuration,

@@ -32,10 +32,7 @@ func (c *cmdCache) run(dir string, command []string, noCache, globalCache bool) 
 	if noCache {
 		return runCommand(dir, command)
 	}
-	key := strings.Join(command, "\x00")
-	if !globalCache {
-		key = dir + "\x00" + key
-	}
+	key := cmdKey(dir, command, globalCache)
 
 	c.mu.Lock()
 	if c.entries == nil {
@@ -52,6 +49,15 @@ func (c *cmdCache) run(dir string, command []string, noCache, globalCache bool) 
 		entry.out, entry.err = runCommand(dir, command)
 	})
 	return entry.out, entry.err
+}
+
+// cmdKey returns the key that the result of a command is kept by.
+func cmdKey(dir string, command []string, globalCache bool) string {
+	key := strings.Join(command, "\x00")
+	if !globalCache {
+		key = dir + "\x00" + key
+	}
+	return key
 }
 
 func runCommand(dir string, command []string) (string, error) {

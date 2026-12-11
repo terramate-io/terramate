@@ -130,6 +130,7 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 		readConfigs: map[string]*readConfig{},
 		env:         env,
 		envLookups:  map[string]struct{}{},
+		cmdResults:  map[string]cmdResult{},
 	}
 	child := r.newScope(f, cfgfile)
 	if err := child.loadIncludes(); err != nil {
@@ -152,11 +153,7 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 		if !errors.IsKind(err, ErrUndetermined) {
 			return false
 		}
-		dep := Undetermined{Reason: err.Error()}
-		if e, ok := err.(*errors.Error); ok {
-			dep.Range, dep.Reason = e.FileRange, e.Description
-		}
-		facts.UnresolvedDependencies = append(facts.UnresolvedDependencies, dep)
+		facts.UnresolvedDependencies = append(facts.UnresolvedDependencies, undeterminedOf(err))
 		return true
 	}
 
@@ -191,10 +188,17 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 		merged.extraArgs[name].trackVarFiles(basedir)
 	}
 
+	// The facts are complete. What the sweep evaluates is only used to find
+	// the files that are read, so it runs no commands.
+	r.sweeping = true
 	child.sweep()
 	for _, inc := range child.includes {
 		facts.Includes = append(facts.Includes, inc.path)
 		inc.scope.sweep()
+	}
+	// A sweep can read more configurations, which are swept in turn.
+	for i := 0; i < len(r.readConfigsToSweep); i++ {
+		r.readConfigsToSweep[i].sweep()
 	}
 
 	facts.Reads = r.sortedReads()
@@ -235,11 +239,29 @@ type run struct {
 
 	readConfigs map[string]*readConfig
 
+	// readConfigsToSweep are the configurations that are read, in the
+	// order that they are first read. They are swept after the facts.
+	readConfigsToSweep []*readConfig
+
+	// sweeping is set once the facts are complete and the reads of the
+	// configuration are swept.
+	sweeping bool
+
+	// cmdResults are the results of the commands that run_cmd ran for the
+	// facts, by their cache key.
+	cmdResults map[string]cmdResult
+
 	// env is the environment that Terragrunt runs with.
 	env Env
 
 	// envLookups are the environment variables that were looked up.
 	envLookups map[string]struct{}
+}
+
+// cmdResult is the result of a command that run_cmd ran.
+type cmdResult struct {
+	out string
+	err error
 }
 
 // lookupEnv returns the environment variable that Terragrunt sees, and
@@ -282,6 +304,23 @@ func (r *run) reason(format string, args ...any) {
 	if r.reasons != nil {
 		*r.reasons = append(*r.reasons, fmt.Sprintf(format, args...))
 	}
+}
+
+// undeterminedOf returns where and why a value cannot be determined, as the
+// error of kind ErrUndetermined tells.
+func undeterminedOf(err error) Undetermined {
+	u := Undetermined{Reason: err.Error()}
+	if e, ok := err.(*errors.Error); ok {
+		u.Range, u.Reason = e.FileRange, e.Description
+	}
+	return u
+}
+
+// addUndeterminedErr records that the reads cannot be determined where and
+// why the error of kind ErrUndetermined tells.
+func (r *run) addUndeterminedErr(err error) {
+	u := undeterminedOf(err)
+	r.addUndetermined(u.Range, []string{u.Reason})
 }
 
 func (r *run) addUndetermined(rng hcl.Range, reasons []string) {
