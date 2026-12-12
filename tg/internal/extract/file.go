@@ -57,6 +57,10 @@ type readCall struct {
 	// tries are the calls of try and can that the call is in, the
 	// outermost first.
 	tries []tryArg
+
+	// loads is set when Terragrunt evaluates the call to load the
+	// configuration, and not only to run the unit.
+	loads bool
 }
 
 // tryArg is a call of try or can, and the argument of it that holds a call
@@ -157,7 +161,12 @@ func parseFile(path string) (*file, error) {
 		}
 	}
 
-	f.collectReads(body)
+	for _, attr := range body.Attributes {
+		f.collectAttrReads(attr, evaluatedToLoad(attr.Name))
+	}
+	for _, block := range body.Blocks {
+		f.collectReads(block.Body, evaluatedToLoad(block.Type))
+	}
 	sort.SliceStable(f.reads, func(i, j int) bool {
 		return f.reads[i].call.Range().Start.Byte < f.reads[j].call.Range().Start.Byte
 	})
@@ -165,21 +174,28 @@ func parseFile(path string) (*file, error) {
 }
 
 // collectReads finds the calls to the functions that read or locate files in
-// body, wherever they are.
-func (f *file) collectReads(body *hclsyntax.Body) {
+// body, which is the one of a block, and in the blocks in it. loads tells if
+// Terragrunt evaluates the block to load the configuration.
+func (f *file) collectReads(body *hclsyntax.Body, loads bool) {
 	for _, attr := range body.Attributes {
-		_ = hclsyntax.Walk(attr.Expr, &readCollector{file: f, attr: attr.Expr})
+		f.collectAttrReads(attr, loads)
 	}
 	for _, block := range body.Blocks {
-		f.collectReads(block.Body)
+		f.collectReads(block.Body, loads)
 	}
+}
+
+// collectAttrReads does what collectReads does for an attribute.
+func (f *file) collectAttrReads(attr *hclsyntax.Attribute, loads bool) {
+	_ = hclsyntax.Walk(attr.Expr, &readCollector{file: f, attr: attr.Expr, loads: loads})
 }
 
 // readCollector collects the function calls of the expression of an
 // attribute.
 type readCollector struct {
-	file *file
-	attr hclsyntax.Expression
+	file  *file
+	attr  hclsyntax.Expression
+	loads bool
 
 	// fors are the for expressions around the node that is visited.
 	fors []*hclsyntax.ForExpr
@@ -214,6 +230,7 @@ func (c *readCollector) Enter(node hclsyntax.Node) hcl.Diagnostics {
 			root:   c.attr,
 			scoped: usesScopedVariable(node, c.fors),
 			tries:  c.tryArgs(node),
+			loads:  c.loads,
 		}
 		if read.scoped && len(c.fors) > 0 {
 			// The variable is most likely the one of a for expression.

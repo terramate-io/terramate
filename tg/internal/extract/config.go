@@ -133,7 +133,12 @@ func (read *readConfig) sweep() {
 	if read.scope == nil {
 		return
 	}
-	for _, path := range read.scope.sweepConfig() {
+	// read_terragrunt_config evaluates the configuration as a whole.
+	scopes, included := read.scope.configScopes()
+	for _, sc := range scopes {
+		sc.sweep(func(readCall) bool { return true })
+	}
+	for _, path := range included {
 		read.run.read(path)
 	}
 }

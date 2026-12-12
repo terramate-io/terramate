@@ -4308,9 +4308,10 @@ func TestScanModulesWithAFileThatFailsOnItsOwn(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name    string
-		config  string
-		wantErr bool
+		name        string
+		config      string
+		autoinclude string
+		wantErr     bool
 	}{
 		{
 			name: "included",
@@ -4328,8 +4329,58 @@ func TestScanModulesWithAFileThatFailsOnItsOwn(t *testing.T) {
 			config: `locals { root = file("../../terragrunt.hcl") }`,
 		},
 		{
+			name:   "included by a configuration that a local reads",
+			config: `locals { cfg = read_terragrunt_config("../cfg/cfg.hcl") }`,
+		},
+		{
+			name:   "included by a configuration that another one reads",
+			config: `locals { cfg = read_terragrunt_config("../cfg/outer.hcl") }`,
+		},
+		{
+			name:   "read by a local at a path that a command gives",
+			config: `locals { root = file(run_cmd("echo", "-n", "../../terragrunt.hcl")) }`,
+		},
+		{
+			name: "read by a local at a path that the command of another local gives",
+			config: `locals {
+  up   = run_cmd("echo", "-n", "../..")
+  root = file("${local.up}/terragrunt.hcl")
+}
+`,
+		},
+		{
+			name:   "read by a local that catches the error at a path that a command gives",
+			config: `locals { root = try(read_terragrunt_config(run_cmd("echo", "-n", "../../terragrunt.hcl")), null) }`,
+		},
+		{
+			name: "read by a block at a path that a command gives",
+			config: `exclude {
+  if      = file(run_cmd("echo", "-n", "../../terragrunt.hcl")) == ""
+  actions = ["all"]
+}
+`,
+		},
+		{
+			name:   "included by a configuration that a local reads at a path that a command gives",
+			config: `locals { cfg = read_terragrunt_config(run_cmd("echo", "-n", "../cfg/cfg.hcl")) }`,
+		},
+		{
+			name:        "read by a local of the autoinclude",
+			autoinclude: `locals { root = file("../../terragrunt.hcl") }`,
+		},
+		{
 			name:    "read by the inputs",
 			config:  `inputs = { root = file("../../terragrunt.hcl") }`,
+			wantErr: true,
+		},
+		{
+			name:    "read by the inputs at a path that a command gives",
+			config:  `inputs = { root = file(run_cmd("echo", "-n", "../../terragrunt.hcl")) }`,
+			wantErr: true,
+		},
+		{
+			name:    "included by a configuration that the inputs read",
+			config:  `inputs = { name = read_terragrunt_config("../cfg/cfg.hcl").locals.name }`,
 			wantErr: true,
 		},
 		{
@@ -4340,11 +4391,24 @@ func TestScanModulesWithAFileThatFailsOnItsOwn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := sandbox.NoGit(t, true)
-			s.BuildTree([]string{
+			layout := []string{
 				`f:prj/terragrunt.hcl:locals { env = find_in_parent_folders("env.hcl") }`,
 				`f:prj/dev/env.hcl:`,
+				`f:prj/dev/cfg/cfg.hcl:include "root" {
+  path = "../../terragrunt.hcl"
+}
+
+locals {
+  name = "cfg"
+}
+`,
+				`f:prj/dev/cfg/outer.hcl:locals { cfg = read_terragrunt_config("cfg.hcl") }`,
 				"f:prj/dev/app/terragrunt.hcl:" + prjSource + tc.config,
-			})
+			}
+			if tc.autoinclude != "" {
+				layout = append(layout, "f:prj/dev/app/terragrunt.autoinclude.hcl:"+tc.autoinclude)
+			}
+			s.BuildTree(layout)
 			modules, err := tg.ScanModules(s.RootDir(), project.NewPath("/"), true)
 			if tc.wantErr {
 				assert.IsTrue(t, err != nil && strings.Contains(err.Error(), "env.hcl"),

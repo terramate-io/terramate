@@ -23,6 +23,18 @@ var evaluatedBlocks = map[string]struct{}{
 	"errors":       {},
 }
 
+// evaluatedToLoad tells if Terragrunt evaluates the block or attribute of a
+// configuration to load it: one of the evaluatedBlocks, or one that has a
+// check of its own. In the JSON syntax, some of the blocks are attributes.
+func evaluatedToLoad(name string) bool {
+	switch name {
+	case "locals", "feature", "include":
+		return true
+	}
+	_, ok := evaluatedBlocks[name]
+	return ok
+}
+
 // checkValues fails if a value fails that Terragrunt evaluates to load the
 // configuration, also if no fact needs it: the default of a feature flag, a
 // local, or a value of the evaluatedBlocks, of the file or of a file that it
