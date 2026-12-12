@@ -63,6 +63,8 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
 - Fix Terragrunt change detection being off when the stacks only have `terragrunt.hcl.json` files.
 - Fix Terramate taking a repository without a remote as one with a remote when the git config has a key that contains `remote.`, e.g. `includeIf "hasconfig:remote.*.url:..."`.
   Commands then failed with `unable to reach remote default branch`.
+- Fix change detection missing a changed local Terraform module when two modules call different modules with the same relative source, e.g. `../common`.
+- Fix change detection parsing a local Terraform module again for every stack that uses it. Each module is now checked once per command.
 
 ## 0.17.4
 
