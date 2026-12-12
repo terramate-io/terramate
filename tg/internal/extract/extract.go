@@ -480,14 +480,23 @@ func (x *Extractor) load(cfgfile string, env Env, opts loadOptions) (*Facts, *ru
 	if err := child.checkValues(); err != nil {
 		return nil, r, err
 	}
-	facts.LoadReads = r.loadReads()
-	facts.Includes = child.sweepConfig()
-	// A sweep can read more configurations, which are swept in turn.
-	for i := 0; i < len(r.readConfigsToSweep); i++ {
-		r.readConfigsToSweep[i].sweep()
+	// What Terragrunt reads to load the configuration is swept first, to
+	// tell it from what it reads to run the unit.
+	var scopes []*scope
+	scopes, facts.Includes = child.configScopes()
+	swept := 0
+	sweep := func(loads bool) []string {
+		for _, sc := range scopes {
+			sc.sweep(func(rc readCall) bool { return rc.loads == loads })
+		}
+		// A sweep can read more configurations, which are swept in turn.
+		for ; swept < len(r.readConfigsToSweep); swept++ {
+			r.readConfigsToSweep[swept].sweep()
+		}
+		return r.sortedReads()
 	}
-
-	facts.Reads = r.sortedReads()
+	facts.LoadReads = sweep(true)
+	facts.Reads = sweep(false)
 	facts.Absent = r.sortedAbsent()
 	facts.Env = sortedKeys(r.envLookups)
 	facts.RunsCommands = r.runsCommands
@@ -784,23 +793,6 @@ func (r *run) sortedAbsent() []string {
 	}
 	sort.Strings(absent)
 	return absent
-}
-
-// loadReads returns the files that are read so far, and the ones that the
-// configurations among them include, which are only recorded as reads once the
-// configurations are swept.
-func (r *run) loadReads() []string {
-	reads := r.sortedReads()
-	for _, read := range r.readConfigsToSweep {
-		if read.scope == nil {
-			continue
-		}
-		for _, inc := range read.scope.includes {
-			reads = append(reads, inc.path)
-		}
-	}
-	slices.Sort(reads)
-	return slices.Compact(reads)
 }
 
 func (r *run) sortedReads() []string {
@@ -1116,11 +1108,14 @@ func (s *scope) needStrings(attr *hclsyntax.Attribute, what string) ([]string, e
 	return strs, nil
 }
 
-// sweep records the paths of all calls to reading functions in the file,
-// wherever they are.
-func (s *scope) sweep() {
+// sweep records the paths of the calls to reading functions in the file that
+// match, wherever they are.
+func (s *scope) sweep(match func(readCall) bool) {
 	sweptRoots := map[hclsyntax.Expression]struct{}{}
 	for _, rc := range s.file.reads {
+		if !match(rc) {
+			continue
+		}
 		if !rc.scoped && s.notEvaluated(rc.tries) {
 			// Terragrunt does not call the function.
 			continue

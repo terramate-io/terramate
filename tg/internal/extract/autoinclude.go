@@ -121,31 +121,30 @@ func mergeValues(base, override map[string]cty.Value, deep bool) map[string]cty.
 	return vals
 }
 
-// sweepConfig records the files that the file of the scope, its includes and
-// their autoincludes read. It returns the files that are included, which are
-// parts of the configuration, and the ones that failed to load.
-func (s *scope) sweepConfig() []string {
-	s.sweep()
+// configScopes returns the scopes of the files that make up the
+// configuration: the file of the scope, its includes, and their autoincludes
+// with their includes. It also returns the files that are included, which
+// are parts of the configuration, and the ones that failed to load.
+func (s *scope) configScopes() ([]*scope, []string) {
 	scopes := []*scope{s}
 	included := slices.Clone(s.notLoaded)
 	for _, inc := range s.includes {
 		included = append(included, inc.path)
 		included = append(included, inc.scope.notLoaded...)
-		inc.scope.sweep()
 		scopes = append(scopes, inc.scope)
 	}
-	for _, sc := range scopes {
+	for _, sc := range slices.Clone(scopes) {
 		auto := sc.autoinclude
 		if auto == nil {
 			continue
 		}
 		included = append(included, auto.file.path)
 		included = append(included, auto.notLoaded...)
-		auto.sweep()
+		scopes = append(scopes, auto)
 		for _, inc := range auto.includes {
 			included = append(included, inc.path)
-			inc.scope.sweep()
+			scopes = append(scopes, inc.scope)
 		}
 	}
-	return included
+	return scopes, included
 }
