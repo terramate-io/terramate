@@ -1498,6 +1498,15 @@ include "a" {
   path = "../incl/source.hcl"
 }
 `,
+				`f:cfg/cfg.hcl:include "a" {
+  path = "../incl/locals.hcl"
+}
+`,
+				`f:read/terragrunt.hcl:` + prjSource + `
+locals {
+  a = read_terragrunt_config("../cfg/cfg.hcl")
+}
+`,
 				`f:feature/terragrunt.hcl:` + prjSource + `
 feature "a" {
   default = file("missing.txt")
@@ -1545,6 +1554,30 @@ errors {
 `,
 			},
 			fails: true,
+		},
+		{
+			// read_terragrunt_config fails if a local of a file that the
+			// configuration includes fails, so that try takes the fallback.
+			name: "try of a configuration read whose include has a local that fails",
+			layout: []string{
+				`f:incl/locals.hcl:locals { a = file("missing.txt") }`,
+				`f:cfg/cfg.hcl:include "a" {
+  path = "../incl/locals.hcl"
+}
+
+locals {
+  name = "cfg"
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  name = try(read_terragrunt_config("../cfg/cfg.hcl").locals.name, "fallback")
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+`,
+			},
 		},
 		{
 			// Since 1.2.4, Terragrunt does not evaluate an include that it

@@ -4163,6 +4163,12 @@ func TestExtractorFailsOnAValueThatNoFactNeeds(t *testing.T) {
 			wantErr: "missing.txt",
 		},
 		{
+			name:    "local of a file that a configuration read includes",
+			config:  prjSource + `locals { a = read_terragrunt_config("../cfg/cfg.hcl") }`,
+			root:    `locals { a = file("missing.txt") }`,
+			wantErr: "missing.txt",
+		},
+		{
 			name:   "local whose failure try catches",
 			config: prjSource + `locals { a = try(file("missing.txt"), "") }`,
 		},
@@ -4213,6 +4219,7 @@ locals {
 			s.BuildTree([]string{
 				`f:a/terragrunt.hcl:` + prjSource,
 				`f:root.hcl:` + tc.root,
+				`f:cfg/cfg.hcl:` + includeRoot,
 				`f:app/terragrunt.hcl:` + tc.config,
 			})
 			for _, trackDependencies := range []bool{false, true} {
