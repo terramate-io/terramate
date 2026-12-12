@@ -63,7 +63,8 @@ furies:
 dockers:
   - dockerfile: hack/release/Dockerfile
     image_templates:
-      - "ghcr.io/terramate-io/{{.ProjectName}}:latest"
+      # A prerelease is not the latest image: an empty name is skipped.
+      - "{{ if not .Prerelease }}ghcr.io/terramate-io/{{.ProjectName}}:latest{{ end }}"
       - "ghcr.io/terramate-io/{{.ProjectName}}:{{.Version}}"
 
 checksum:
