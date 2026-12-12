@@ -114,6 +114,7 @@ func combineFacts(cfgfile string, split versionSplit, facts *Facts, err error, o
 		DependenciesPaths:           facts.DependenciesPaths,
 		Includes:                    slices.Clone(facts.Includes),
 		Reads:                       unionPaths(facts.Reads, older.Reads),
+		LoadReads:                   unionPaths(facts.LoadReads, older.LoadReads),
 		Undetermined:                slices.Clone(facts.Undetermined),
 		UnresolvedDependencies:      facts.UnresolvedDependencies,
 		UnresolvedDependenciesPaths: facts.UnresolvedDependenciesPaths,

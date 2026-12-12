@@ -62,6 +62,28 @@ func TestCreateAllTerragrunt(t *testing.T) {
 			wantOrder: []string{"."},
 		},
 		{
+			// Terragrunt fails on the second module, so no stack is created.
+			name: "terragrunt module with a local that fails and that nothing uses",
+			layout: []string{
+				`f:a/terragrunt.hcl:terraform {
+  source = "github.com/some/repo"
+}
+`,
+				`f:b/terragrunt.hcl:terraform {
+  source = "github.com/some/repo"
+}
+
+locals {
+  app = read_terragrunt_config("app.hcl")
+}
+`,
+			},
+			want: RunExpected{
+				StderrRegexes: []string{string(tg.ErrParsing), `evaluating local\.app`},
+				Status:        1,
+			},
+		},
+		{
 			// Terragrunt removed the inputs of a dependency in 1.0.
 			name: "terragrunt module that uses the inputs of a dependency",
 			layout: []string{
