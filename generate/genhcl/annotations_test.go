@@ -523,6 +523,136 @@ d = {
 }`,
 		},
 		{
+			name: "lines that are joined with the first line of an element",
+			layout: []string{`f:stack/gen.tm:generate_hcl "main.tf" {
+  content {
+    a = (
+      var.a # tflint-ignore: on_a
+    )
+    # tflint-ignore: on_b
+    b = var.b || (
+      # tflint-ignore: on_c
+      var.c ||
+      var.d # tflint-ignore: on_d
+    )
+    b2 = (var.b ||
+      var.c) # tflint-ignore: on_last
+    c = (
+      "known" # tflint-ignore: on_known
+    )
+    d = [
+      (
+        var.d # tflint-ignore: on_item
+      ),
+    ]
+    e = {
+      f = (
+        var.f # tflint-ignore: on_f
+      )
+    }
+    g = foo(var.a, (
+      var.g # tflint-ignore: on_g
+    ))
+    tm_dynamic "block" {
+      attributes = {
+        h = (
+          var.h # tflint-ignore: on_h
+        )
+      }
+    }
+  }
+}`},
+			want: `# tflint-ignore: on_a
+a = (var.a)
+# tflint-ignore: on_b, on_c, on_d
+b = var.b || (var.c || var.d)
+# tflint-ignore: on_last
+b2 = (var.b || var.c)
+# tflint-ignore: on_known
+c = "known"
+d = [
+  # tflint-ignore: on_item
+  (var.d),
+]
+e = {
+  # tflint-ignore: on_f
+  f = (var.f)
+}
+g = foo(var.a,
+  # tflint-ignore: on_g
+(var.g))
+block {
+  # tflint-ignore: on_h
+  h = (var.h)
+}`,
+		},
+		{
+			name: "opening line of a list, object or function in parentheses",
+			layout: []string{`f:stack/gen.tm:generate_hcl "main.tf" {
+  content {
+    a = (
+      [ # tflint-ignore: on_open
+        # tflint-ignore: on_item
+        var.a,
+      ]
+    )
+    b = (
+      { # tflint-ignore: on_known
+        b = 1
+      }
+    )
+    c = (
+      var.c # tflint-ignore: on_condition
+      ? { # tflint-ignore: on_true
+        c = var.c
+      }
+      : {}
+    )
+    d = (
+      [var.d] # tflint-ignore: on_line
+    )
+    e = (
+      tm_concat([1], [2]) # tflint-ignore: on_tm
+    )
+    f = (
+      foo( # tflint-ignore: on_foo
+        # tflint-ignore: on_arg
+        var.f,
+      )
+    )
+  }
+}`},
+			want: `# tflint-ignore: on_open
+a = ([
+  # tflint-ignore: on_item
+  var.a,
+])
+# tflint-ignore: on_known
+b = {
+  b = 1
+}
+# tflint-ignore: on_condition, on_true
+c = (var.c ? {
+  c = var.c
+} : {})
+# tflint-ignore: on_line
+d = ([
+  # tflint-ignore: on_line
+  var.d,
+])
+# tflint-ignore: on_tm
+e = [
+  # tflint-ignore: on_tm
+  1,
+  # tflint-ignore: on_tm
+  2,
+]
+# tflint-ignore: on_foo
+f = (foo(
+  # tflint-ignore: on_arg
+var.f))`,
+		},
+		{
 			name: "checkov annotations go above of the expression, inside of its block",
 			layout: []string{`f:stack/gen.tm:generate_hcl "main.tf" {
   content {
@@ -812,6 +942,73 @@ d = null`)
 	})
 
 	assert.EqualInts(t, 0, len(got[1].UnplacedAnnotations()))
+}
+
+func TestGenerateHCLAnnotationsOfJoinedLinesWithoutEffect(t *testing.T) {
+	t.Parallel()
+
+	// These annotations don't hide any issue in the source, or the line they
+	// apply to isn't joined with the first one. If they were placed above of the
+	// attribute, then they would start to hide its issues.
+	got := loadAnnotated(t, []string{`f:stack/gen.tm:generate_hcl "main.tf" {
+  content {
+    a = (
+      var.a
+    ) # tflint-ignore: closing_parenthesis
+    b = foo(
+      var.b
+    ) # tflint-ignore: closing_call
+    c = (
+      var.c # trivy:ignore:not-an-element
+    )
+    d = [var.d] == (
+      var.d # tflint-ignore: last_line
+    )
+    e = true ? 1 : (
+      2 # tflint-ignore: not_selected
+    )
+    e2 = true ? 1 : (
+      2) # tflint-ignore: after_not_selected
+    e3 = (
+      foo([1]) ? 1
+      : { # tflint-ignore: after_split
+        b = 1
+      }
+    )
+    f = [
+    ] # tflint-ignore: closing_bracket
+  }
+}`})
+	assert.EqualInts(t, 1, len(got))
+	assertHCLEquals(t, got[0].Body(), `a = (var.a)
+b = foo(var.b)
+c = (var.c)
+d = [
+  var.d,
+] == (var.d)
+e  = 1
+e2 = 1
+e3 = (foo([
+  1,
+  ]) ? 1 : {
+  b = 1
+})
+f = [
+]`)
+
+	var unplaced []string
+	for _, annotation := range got[0].UnplacedAnnotations() {
+		unplaced = append(unplaced, annotation.Text)
+	}
+	test.AssertDiff(t, unplaced, []string{
+		"# tflint-ignore: closing_parenthesis",
+		"# tflint-ignore: closing_call",
+		"# trivy:ignore:not-an-element",
+		"# tflint-ignore: last_line",
+		"# tflint-ignore: after_not_selected",
+		"# tflint-ignore: after_split",
+		"# tflint-ignore: closing_bracket",
+	})
 }
 
 func TestGenerateHCLAnnotationsThatDoNotCoverAllLines(t *testing.T) {

@@ -507,9 +507,9 @@ func copyBody(
 			return errors.E(err, attr.Expr.Range())
 		}
 
-		attrLine := attr.Range.Start.Line
-		appendTokens(dest, notes.place(append(ofBlock[i], notes.above(attrLine, line)...)))
-		dest.SetAttributeRaw(attr.Name, notes.tokensForExpr(attr.Expr, newexpr, attrLine, eval))
+		above, tokens := notes.ofElement(attr.Range.Start.Line, line, attr.Expr, newexpr, eval)
+		appendTokens(dest, notes.place(append(ofBlock[i], above...)))
+		dest.SetAttributeRaw(attr.Name, tokens)
 	}
 
 	for i, block := range src.Blocks {
