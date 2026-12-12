@@ -45,6 +45,8 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
   - Terramate decrypts no SOPS files. It runs `run_cmd()`, and calls AWS for `get_aws_account_id()` and the other `get_aws_*()` functions, only when it needs the result.
     A value it cannot know is an error only if an `include`, a needed `dependency` or the source of a module uses it.
     A value on which Terragrunt fails, e.g. a local that reads a missing file, is an error, as before.
+  - Terramate does not assume IAM roles, e.g. of `iam_role` or `TG_IAM_ASSUME_ROLE`. The result of a `get_aws_*()` function is then not known,
+    so a module whose source uses it fails to load. See [#2415](https://github.com/terramate-io/terramate/issues/2415).
   - A relative path in `file()` resolves against the directory of the file that contains the call, as in Terragrunt.
   - A `dependency` block that overrides an included block by name only counts with its own path.
   - A Terragrunt configuration that cannot be read is an error, unless a module includes it or reads it to load, directly or through a configuration that it reads to load.
