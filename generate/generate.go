@@ -461,8 +461,12 @@ func (g *gState) addUnplacedAnnotations(annotations []genhcl.UnplacedAnnotation)
 // warnUnplacedAnnotations must be called after all stacks are generated.
 func (g *gState) warnUnplacedAnnotations() {
 	for _, rng := range slices.Sorted(maps.Keys(g.unplaced)) {
-		printer.Stderr.Warnf("%s: linter annotation is not part of the generated code: %s",
-			rng, g.unplaced[rng].Text)
+		annotation := g.unplaced[rng]
+		msg := "linter annotation is not part of the generated code"
+		if annotation.Partial {
+			msg = "linter annotation does not apply to all lines of the generated code"
+		}
+		printer.Stderr.Warnf("%s: %s: %s", rng, msg, annotation.Text)
 	}
 }
 

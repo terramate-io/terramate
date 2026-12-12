@@ -5,7 +5,11 @@ package hcl
 
 import (
 	"bytes"
+	"cmp"
 	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/terramate-io/hcl/v2"
 	"github.com/terramate-io/hcl/v2/hclsyntax"
@@ -83,16 +87,71 @@ func LinterAnnotations(src []byte, filename string, within hcl.Range) []LinterAn
 			token.Range.End.Byte > within.End.Byte {
 			continue
 		}
-		if kind, ok := linterAnnotationKind(token.Bytes); ok {
-			annotations = append(annotations, LinterAnnotation{
-				Kind:  kind,
-				Text:  string(bytes.TrimSpace(token.Bytes)),
-				Range: token.Range,
-				Line:  annotatedLine(tokens, i),
-			})
+		if _, ok := linterAnnotationKind(token.Bytes); ok {
+			annotations = append(annotations, splitComment(token, annotatedLine(tokens, i))...)
 		}
 	}
 	return annotations
+}
+
+// splitComment returns the annotations of a comment that applies to the given
+// line. This is a single one for the whole comment, unless it has annotations of
+// Checkov and of another linter. These are split, because they need to be at
+// different places.
+func splitComment(comment hclsyntax.Token, line int) []LinterAnnotation {
+	type match struct {
+		start     int
+		isCheckov bool
+	}
+	var matches []match
+	for _, annotation := range linterAnnotations {
+		for _, loc := range annotation.pattern.FindAllIndex(comment.Bytes, -1) {
+			matches = append(matches, match{loc[0], annotation.kind == CheckovAnnotation})
+		}
+	}
+	slices.SortFunc(matches, func(a, b match) int { return cmp.Compare(a.start, b.start) })
+
+	starts := []int{0}
+	for i := 1; i < len(matches); i++ {
+		if matches[i].isCheckov != matches[i-1].isCheckov {
+			starts = append(starts, matches[i].start)
+		}
+	}
+
+	var annotations []LinterAnnotation
+	for i, start := range starts {
+		text, rng := comment.Bytes[start:], comment.Range
+		rng.Start = advance(rng.Start, comment.Bytes[:start])
+		if i+1 < len(starts) {
+			text = comment.Bytes[start:starts[i+1]]
+			rng.End = advance(rng.Start, text)
+		}
+		kind, _ := linterAnnotationKind(text)
+		annotation := LinterAnnotation{
+			Kind:  kind,
+			Text:  string(bytes.TrimSpace(text)),
+			Range: rng,
+			Line:  line,
+		}
+		if len(starts) > 1 {
+			words := strings.Join(strings.Fields(annotation.Text), " ")
+			annotation.Text = "# " + strings.Trim(words, "#/* ")
+		}
+		annotations = append(annotations, annotation)
+	}
+	return annotations
+}
+
+// advance returns the position after the given text.
+func advance(pos hcl.Pos, text []byte) hcl.Pos {
+	pos.Byte += len(text)
+	if i := bytes.LastIndexByte(text, '\n'); i >= 0 {
+		pos.Line += bytes.Count(text, []byte("\n"))
+		pos.Column = 1
+		text = text[i+1:]
+	}
+	pos.Column += utf8.RuneCount(text)
+	return pos
 }
 
 // annotatedLine returns the line that the comment at tokens[pos] applies to, or

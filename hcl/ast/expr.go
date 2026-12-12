@@ -30,6 +30,16 @@ func TokensForExpression(expr hcl.Expression) hclwrite.Tokens {
 	return tokens
 }
 
+// TokensForExpressionFunc is like [TokensForExpression], but it uses the tokens
+// that override returns for expr or any of its sub-expressions, if they are not
+// nil. The expressions inside of templates are not overridden.
+func TokensForExpressionFunc(expr hcl.Expression, override func(hcl.Expression) hclwrite.Tokens) hclwrite.Tokens {
+	builder := tokenBuilder{override: override}
+	builder.fromExpr(expr)
+	builder.tokens[0].SpacesBefore = 0
+	return append(builder.tokens, eof())
+}
+
 func tokensForExpression(expr hcl.Expression) hclwrite.Tokens {
 	builder := tokenBuilder{}
 	builder.fromExpr(expr)
@@ -37,7 +47,8 @@ func tokensForExpression(expr hcl.Expression) hclwrite.Tokens {
 }
 
 type tokenBuilder struct {
-	tokens hclwrite.Tokens
+	tokens   hclwrite.Tokens
+	override func(hcl.Expression) hclwrite.Tokens
 }
 
 func (builder *tokenBuilder) add(tokens ...*hclwrite.Token) {
@@ -45,6 +56,12 @@ func (builder *tokenBuilder) add(tokens ...*hclwrite.Token) {
 }
 
 func (builder *tokenBuilder) fromExpr(expr hcl.Expression) {
+	if builder.override != nil {
+		if tokens := builder.override(expr); tokens != nil {
+			builder.add(tokens...)
+			return
+		}
+	}
 	switch e := expr.(type) {
 	case *hclsyntax.LiteralValueExpr:
 		builder.literalTokens(e)
@@ -185,7 +202,7 @@ func (builder *tokenBuilder) templateTokens(tmpl *hclsyntax.TemplateExpr) {
 
 func (builder *tokenBuilder) templateWrapTokens(tmpl *hclsyntax.TemplateWrapExpr) {
 	builder.add(oquote(), interpBegin())
-	builder.fromExpr(tmpl.Wrapped)
+	builder.add(tokensForExpression(tmpl.Wrapped)...)
 	builder.add(interpEnd(), cquote())
 }
 
@@ -322,9 +339,9 @@ func (builder *tokenBuilder) forExprTokens(forExpr *hclsyntax.ForExpr) {
 		builder.add(ident(forExpr.ValVar, 1))
 	}
 	builder.add(ident("in", 1))
-	in := tokensForExpression(forExpr.CollExpr)
-	in[0].SpacesBefore = 1
-	builder.add(in...)
+	in := len(builder.tokens)
+	builder.fromExpr(forExpr.CollExpr)
+	builder.tokens[in].SpacesBefore = 1
 	builder.add(colon())
 	if forExpr.KeyExpr != nil {
 		builder.fromExpr(forExpr.KeyExpr)

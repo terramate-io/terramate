@@ -118,8 +118,9 @@ func (h HCL) Asserts() []config.Assert {
 }
 
 // UnplacedAnnotations returns the linter annotations of the content block that
-// are missing in the generated code, because they are inside of an expression
-// that has no counterpart there, like the arguments of a tm_ function.
+// are missing in all or in some lines of the generated code. This is the case if
+// they are inside of an expression that has no counterpart there, like the
+// arguments of a tm_ function, or if linters ignore them in the source.
 func (h HCL) UnplacedAnnotations() []UnplacedAnnotation {
 	return h.unplaced
 }
@@ -386,14 +387,14 @@ func EvalBlocks(
 
 		evalctx.SetFunction(stdlib.Name("hcl_expression"), stdlib.HCLExpressionFunc())
 
-		notes := newAnnotations(nil)
-		if linterAnnotationsEnabled(root.Tree()) {
-			notes = newAnnotations(hclBlock.Annotations)
-		}
 		gen := hclwrite.NewEmptyFile()
 		blockBody, ok := hclBlock.Content.Body.(*hclsyntax.Body)
 		if !ok {
 			panic(errors.E(errors.ErrInternal, "unexpected block body type"))
+		}
+		notes := newAnnotations(nil, blockBody)
+		if linterAnnotationsEnabled(root.Tree()) {
+			notes = newAnnotations(hclBlock.Annotations, blockBody)
 		}
 		if err := copyBody(gen.Body(), blockBody, evalctx, notes, 0); err != nil {
 			return nil, evalErr(root.Tree().RootDir(), ErrContentEval, hclBlock, err)

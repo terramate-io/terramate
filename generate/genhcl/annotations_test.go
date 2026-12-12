@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
 	"github.com/madlambda/spells/assert"
 
 	"github.com/terramate-io/terramate/config"
 	"github.com/terramate-io/terramate/generate/genhcl"
 	"github.com/terramate-io/terramate/project"
 	"github.com/terramate-io/terramate/stack"
+	"github.com/terramate-io/terramate/test"
 	"github.com/terramate-io/terramate/test/sandbox"
 )
 
@@ -122,10 +122,13 @@ locals {
 			name: "checkov annotations stay inside of the block",
 			layout: []string{`f:stack/gen.tm:generate_hcl "main.tf" {
   content {
-    resource "a" "b" { # checkov:skip=CKV_1:on open
+    resource "a" "b" {
       # checkov:skip=CKV_2:alone
 
       a = 1
+      nested { # checkov:skip=CKV_1:on open
+        b = 1
+      } # checkov:skip=CKV_5:on close
       # bridgecrew:skip=CKV_3:at the end
     }
     resource "a" "empty" {
@@ -134,9 +137,13 @@ locals {
   }
 }`},
 			want: `resource "a" "b" {
-  # checkov:skip=CKV_1:on open
   # checkov:skip=CKV_2:alone
   a = 1
+  nested {
+    # checkov:skip=CKV_1:on open
+    b = 1
+  }
+  # checkov:skip=CKV_5:on close
   # bridgecrew:skip=CKV_3:at the end
 }
 resource "a" "empty" {
@@ -158,6 +165,43 @@ resource "a" "empty" {
 			want: `# checkov:skip=CKV_1:reason
 # tflint-ignore: rule_a, rule_b, rule_c # too new # trivy:exp:2030-01-01:ignore:rule # old:
 a = 1`,
+		},
+		{
+			name: "comments for Checkov and another linter are split",
+			layout: []string{`f:stack/gen.tm:generate_hcl "main.tf" {
+  content {
+    resource "a" "b" {
+      # trivy:ignore:unused # checkov:skip=CKV_1:above blank line
+
+      a = 1 # why: tflint-ignore: on_a # checkov:skip=CKV_2:on a
+      nested { /* checkov:skip=CKV_3:on nested
+        tflint-ignore: on_nested */
+        b = 1
+      }
+    }
+    tm_dynamic "block" {
+      content { # trivy:ignore:on-block # checkov:skip=CKV_4:on block
+        c = 1
+      }
+    }
+  }
+}`},
+			want: `resource "a" "b" {
+  # checkov:skip=CKV_1:above blank line
+  # why: tflint-ignore: on_a
+  a = 1
+  # checkov:skip=CKV_2:on a
+  # tflint-ignore: on_nested
+  nested {
+    # checkov:skip=CKV_3:on nested
+    b = 1
+  }
+}
+# trivy:ignore:on-block
+block {
+  # checkov:skip=CKV_4:on block
+  c = 1
+}`,
 		},
 		{
 			name: "annotations of Trivy get a line each",
@@ -378,6 +422,67 @@ c = {
   ],
   # tflint-ignore: on_c
 var.c)`,
+		},
+		{
+			name: "annotations of TFLint cover all lines of an expression that is split",
+			layout: []string{`f:stack/gen.tm:generate_hcl "main.tf" {
+  content {
+    a = foo([var.a], var.b, var.c) # tflint-ignore: on_a
+    b = foo(var.a, [var.b]) # tflint-ignore: on_b
+    c = [for x in var.a : { b = x }] # tflint-ignore: on_c
+    d = [var.a] == [var.b] # tflint-ignore: on_d
+    e = "${jsonencode([var.a])}" # tflint-ignore: on_e
+    f = foo([var.a], var.b, # tflint-ignore: on_f
+      var.c)
+    g = { x = tm_concat([1], [2]) } # tflint-ignore: on_g
+  }
+}`},
+			want: `# tflint-ignore: on_a
+a = foo([
+  # tflint-ignore: on_a
+  var.a,
+  ],
+  # tflint-ignore: on_a
+  var.b,
+  # tflint-ignore: on_a
+var.c)
+# tflint-ignore: on_b
+b = foo(var.a, [
+  # tflint-ignore: on_b
+  var.b,
+])
+# tflint-ignore: on_c
+c = [for x in var.a : {
+  # tflint-ignore: on_c
+  b = x
+}]
+# tflint-ignore: on_d
+d = [
+  # tflint-ignore: on_d
+  var.a,
+  ] == [
+  # tflint-ignore: on_d
+  var.b,
+]
+# tflint-ignore: on_e
+e = "${jsonencode([var.a])}"
+# tflint-ignore: on_f
+f = foo([
+  # tflint-ignore: on_f
+  var.a,
+  ],
+  # tflint-ignore: on_f
+var.b, var.c)
+# tflint-ignore: on_g
+g = {
+  # tflint-ignore: on_g
+  x = [
+    # tflint-ignore: on_g
+    1,
+    # tflint-ignore: on_g
+    2,
+  ]
+}`,
 		},
 		{
 			name: "conditionals",
@@ -699,17 +804,87 @@ d = null`)
 		assert.EqualStrings(t, "/stack/gen.tm", annotation.Range.Path().String())
 		unplaced = append(unplaced, fmt.Sprintf("%d: %s", annotation.Range.Start().Line(), annotation.Text))
 	}
-	want := []string{
+	test.AssertDiff(t, unplaced, []string{
 		"5: # tflint-ignore: in_function",
 		"12: # tflint-ignore: above_blank_line",
 		"16: # trivy:ignore:end-of-element",
 		"38: # tflint-ignore: end_of_content",
-	}
-	if diff := cmp.Diff(want, unplaced); diff != "" {
-		t.Errorf("unplaced annotations (-want +got):\n%s", diff)
-	}
+	})
 
 	assert.EqualInts(t, 0, len(got[1].UnplacedAnnotations()))
+}
+
+func TestGenerateHCLAnnotationsThatDoNotCoverAllLines(t *testing.T) {
+	t.Parallel()
+
+	got := loadAnnotated(t, []string{`f:stack/gen.tm:generate_hcl "main.tf" {
+  content {
+    # There is no valid place for a comment above of the else branch.
+    a = var.a ? [1] : var.b # tflint-ignore: on_a
+    b = var.a ? var.b : [1] # tflint-ignore: on_b
+    c = var.a ? [1] : var.b # trivy:ignore:on-c
+  }
+}`})
+	assert.EqualInts(t, 1, len(got))
+	assertHCLEquals(t, got[0].Body(), `# tflint-ignore: on_a
+a = var.a ? [
+  # tflint-ignore: on_a
+  1,
+] : var.b
+# tflint-ignore: on_b
+b = var.a ? var.b : [
+  # tflint-ignore: on_b
+  1,
+]
+# trivy:ignore:on-c
+c = var.a ? [
+  1,
+] : var.b`)
+
+	unplaced := got[0].UnplacedAnnotations()
+	assert.EqualInts(t, 1, len(unplaced), "annotations: %v", unplaced)
+	assert.EqualStrings(t, "# tflint-ignore: on_a", unplaced[0].Text)
+	assert.IsTrue(t, unplaced[0].Partial, "annotation must be partially placed")
+}
+
+func TestGenerateHCLAnnotationsThatCheckovIgnores(t *testing.T) {
+	t.Parallel()
+
+	// Checkov only reads the lines between the first and the last one of a
+	// top-level block.
+	got := loadAnnotated(t, []string{`f:stack/gen.tm:generate_hcl "main.tf" {
+  content {
+    resource "a" "b" { # tflint-ignore: on_block # checkov:skip=CKV_1:on open
+      a = 1
+      b = 1
+    } # checkov:skip=CKV_2:on close
+    tm_dynamic "resource" { # checkov:skip=CKV_3:on open
+      labels = ["a", "c"]
+      content {
+        a = 1
+      }
+    }
+  }
+}`})
+	assert.EqualInts(t, 1, len(got))
+	assertHCLEquals(t, got[0].Body(), `# tflint-ignore: on_block
+resource "a" "b" {
+  a = 1
+  b = 1
+}
+resource "a" "c" {
+  a = 1
+}`)
+
+	var unplaced []string
+	for _, annotation := range got[0].UnplacedAnnotations() {
+		unplaced = append(unplaced, annotation.Text)
+	}
+	test.AssertDiff(t, unplaced, []string{
+		"# checkov:skip=CKV_1:on open",
+		"# checkov:skip=CKV_2:on close",
+		"# checkov:skip=CKV_3:on open",
+	})
 }
 
 func TestGenerateHCLAnnotationsAreOptIn(t *testing.T) {
