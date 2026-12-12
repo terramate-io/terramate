@@ -393,14 +393,17 @@ func EvalBlocks(
 			panic(errors.E(errors.ErrInternal, "unexpected block body type"))
 		}
 		notes := newAnnotations(nil, blockBody)
-		if linterAnnotationsEnabled(root.Tree()) {
-			notes = newAnnotations(hclBlock.Annotations, blockBody)
+		if hclBlock.Annotations != nil && linterAnnotationsEnabled(root.Tree()) {
+			notes = newAnnotations(hclBlock.Annotations(), blockBody)
 		}
 		if err := copyBody(gen.Body(), blockBody, evalctx, notes, 0); err != nil {
 			return nil, evalErr(root.Tree().RootDir(), ErrContentEval, hclBlock, err)
 		}
 
-		formatted, err := fmt.FormatMultiline(string(gen.Bytes()), hclBlock.Range.HostPath())
+		// The tokens are written as they are, because gen.Bytes() would format
+		// all of the code, only to format it again.
+		code := gen.BuildTokens(nil).Bytes()
+		formatted, err := fmt.FormatMultiline(string(code), hclBlock.Range.HostPath())
 		if err != nil {
 			panic(errors.E(err,
 				"internal error: formatting generated code for generate_hcl %q:%s", name, string(gen.Bytes()),
@@ -505,7 +508,7 @@ func copyBody(
 		}
 
 		attrLine := attr.Range.Start.Line
-		dest.AppendUnstructuredTokens(notes.place(append(ofBlock[i], notes.above(attrLine, line)...)))
+		appendTokens(dest, notes.place(append(ofBlock[i], notes.above(attrLine, line)...)))
 		dest.SetAttributeRaw(attr.Name, notes.tokensForExpr(attr.Expr, newexpr, attrLine, eval))
 	}
 
@@ -517,7 +520,7 @@ func copyBody(
 		}
 	}
 
-	dest.AppendUnstructuredTokens(notes.place(ofBlock[len(elements)]))
+	appendTokens(dest, notes.place(ofBlock[len(elements)]))
 
 	return nil
 }
@@ -533,7 +536,7 @@ func appendBlock(
 		return appendDynamicBlocks(target, block, eval, notes, above)
 	}
 
-	target.AppendUnstructuredTokens(notes.place(above))
+	appendTokens(target, notes.place(above))
 	targetBlock := target.AppendNewBlock(block.Type, block.Labels)
 	if block.Body != nil {
 		err := copyBody(targetBlock.Body(), block.Body, eval, notes, block.TypeRange.Start.Line)
@@ -570,9 +573,9 @@ func appendDynamicBlock(
 		}
 	}
 
-	destination.AppendUnstructuredTokens(notes.place(blockNotes.above))
+	appendTokens(destination, notes.place(blockNotes.above))
 	newblock := destination.AppendBlock(hclwrite.NewBlock(genBlockType, labels))
-	newblock.Body().AppendUnstructuredTokens(notes.place(blockNotes.inside))
+	appendTokens(newblock.Body(), notes.place(blockNotes.inside))
 
 	attributeNames := map[string]struct{}{}
 	if attrs.attributes != nil {
@@ -714,10 +717,18 @@ func setBodyAttributes(body *hclwrite.Body, attrs []tmAttribute) error {
 			continue
 		}
 		attr = last[attr.name]
-		body.AppendUnstructuredTokens(attr.above)
+		appendTokens(body, attr.above)
 		body.SetAttributeRaw(attr.name, attr.tokens)
 	}
 	return nil
+}
+
+// appendTokens adds the tokens to the body. The body has no use for an empty node
+// if there are none, which is the most common case.
+func appendTokens(body *hclwrite.Body, tokens hclwrite.Tokens) {
+	if len(tokens) > 0 {
+		body.AppendUnstructuredTokens(tokens)
+	}
 }
 
 func appendDynamicBlocks(

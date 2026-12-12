@@ -4,6 +4,8 @@
 package genhcl
 
 import (
+	"cmp"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -29,7 +31,9 @@ import (
 // to. An element is an attribute, a block, an item of an object or of a list, or
 // an argument of a function.
 type annotations struct {
-	all []hcl.LinterAnnotation
+	all    []hcl.LinterAnnotation         // in source order
+	byLine map[int][]hcl.LinterAnnotation // by the line they apply to
+
 	// The following sets have the position of the first byte of an annotation.
 
 	// done are the annotations that were placed or that belong to code that is
@@ -54,25 +58,41 @@ type UnplacedAnnotation struct {
 func newAnnotations(all []hcl.LinterAnnotation, content *hclsyntax.Body) *annotations {
 	a := &annotations{
 		all:     all,
+		byLine:  map[int][]hcl.LinterAnnotation{},
 		done:    map[int]bool{},
 		partial: map[int]bool{},
 		ignored: map[int]bool{},
 	}
+	if len(all) == 0 {
+		return a
+	}
+
+	// Checkov only reads the lines between the first and the last one of a
+	// top-level block. If other annotations were placed, then they would start
+	// to hide issues.
+	ignoredLines := map[int]bool{}
+	for _, block := range content.Blocks {
+		ignoredLines[block.TypeRange.Start.Line] = true
+		ignoredLines[block.CloseBraceRange.End.Line] = true
+	}
 	for _, annotation := range all {
-		if annotation.Kind != hcl.CheckovAnnotation {
-			continue
-		}
-		// Checkov only reads the lines between the first and the last one of a
-		// top-level block. If other annotations were placed, then they would
-		// start to hide issues.
-		line := annotation.Range.Start.Line
-		for _, block := range content.Blocks {
-			if line == block.TypeRange.Start.Line || line == block.CloseBraceRange.End.Line {
-				a.ignored[annotation.Range.Start.Byte] = true
-			}
+		a.byLine[annotation.Line] = append(a.byLine[annotation.Line], annotation)
+		if annotation.Kind == hcl.CheckovAnnotation && ignoredLines[annotation.Range.Start.Line] {
+			a.ignored[annotation.Range.Start.Byte] = true
 		}
 	}
 	return a
+}
+
+// within returns the annotations that start in the given range.
+func (a *annotations) within(rng hhcl.Range) []hcl.LinterAnnotation {
+	search := func(pos int) int {
+		i, _ := slices.BinarySearchFunc(a.all, pos, func(annotation hcl.LinterAnnotation, pos int) int {
+			return cmp.Compare(annotation.Range.Start.Byte, pos)
+		})
+		return i
+	}
+	return a.all[search(rng.Start.Byte):search(rng.End.Byte)]
 }
 
 // unplaced returns the annotations that are missing in all or in some lines of
@@ -97,10 +117,11 @@ func (a *annotations) unplaced(rootdir string, origin info.Range) []UnplacedAnno
 
 // skip marks the annotations of source code that is not generated.
 func (a *annotations) skip(rng hhcl.Range) {
-	for _, annotation := range a.all {
-		if contains(rng, annotation) || annotation.Line == rng.Start.Line {
-			a.done[annotation.Range.Start.Byte] = true
-		}
+	for _, annotation := range a.within(rng) {
+		a.done[annotation.Range.Start.Byte] = true
+	}
+	for _, annotation := range a.byLine[rng.Start.Line] {
+		a.done[annotation.Range.Start.Byte] = true
 	}
 }
 
@@ -113,8 +134,8 @@ func (a *annotations) skip(rng hhcl.Range) {
 // them for the line of the parent, so its annotations are repeated.
 func (a *annotations) above(line, parentLine int) []hcl.LinterAnnotation {
 	var res []hcl.LinterAnnotation
-	for _, annotation := range a.all {
-		if annotation.Line == line && appliesBelow(annotation, parentLine) {
+	for _, annotation := range a.byLine[line] {
+		if appliesBelow(annotation, parentLine) {
 			res = append(res, annotation)
 		}
 	}
@@ -138,10 +159,10 @@ func appliesBelow(annotation hcl.LinterAnnotation, parentLine int) bool {
 // they go above of, with the remaining ones last.
 func (a *annotations) ofBlock(body hhcl.Range, nested []hhcl.Range, elements []hhcl.Range) [][]hcl.LinterAnnotation {
 	res := make([][]hcl.LinterAnnotation, len(elements)+1)
-	for _, annotation := range a.all {
+	for _, annotation := range a.within(body) {
 		isNested := func(rng hhcl.Range) bool { return contains(rng, annotation) }
 		if annotation.Kind != hcl.CheckovAnnotation || a.ignored[annotation.Range.Start.Byte] ||
-			!contains(body, annotation) || slices.ContainsFunc(nested, isNested) {
+			slices.ContainsFunc(nested, isNested) {
 			continue
 		}
 
@@ -180,11 +201,10 @@ func (a *annotations) ofDynamicBlock(block *hclsyntax.Block, above []hcl.LinterA
 	}
 
 	res := dynamicBlockAnnotations{above: slices.Clone(above)}
-	for _, annotation := range a.all {
-		if line := block.TypeRange.Start.Line; annotation.Line != line &&
-			lines[annotation.Line] && appliesBelow(annotation, line) {
-			res.above = append(res.above, annotation)
-		}
+	parentLine := block.TypeRange.Start.Line
+	delete(lines, parentLine)
+	for _, line := range slices.Sorted(maps.Keys(lines)) {
+		res.above = append(res.above, a.above(line, parentLine)...)
 	}
 	res.inside = a.ofBlock(block.Body.SrcRange, nested, nil)[0]
 	return res
@@ -264,10 +284,11 @@ func joinAnnotations(comments []string) string {
 // tm_ function, can't be placed.
 func (a *annotations) tokensForExpr(orig, evaluated hhcl.Expression, parentLine int, eval hcl.Evaluator) hclwrite.Tokens {
 	rng := orig.Range()
-	if !slices.ContainsFunc(a.all, func(annotation hcl.LinterAnnotation) bool {
-		return annotation.Line >= rng.Start.Line && annotation.Line <= rng.End.Line &&
-			appliesBelow(annotation, parentLine)
-	}) {
+	hasAnnotation := false
+	for line := rng.Start.Line; line <= rng.End.Line && !hasAnnotation; line++ {
+		hasAnnotation = len(a.above(line, parentLine)) > 0
+	}
+	if !hasAnnotation {
 		return tokensWithoutEOF(evaluated)
 	}
 

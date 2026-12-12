@@ -380,9 +380,10 @@ type GenHCLBlock struct {
 	StackFilters []StackFilterConfig
 	// Content block.
 	Content *hcl.Block
-	// Annotations are the linter annotations of the content block, in source
-	// order.
-	Annotations []LinterAnnotation
+	// Annotations returns the linter annotations of the content block, in source
+	// order. They are only read from the source on the first call, because most
+	// of the time they are not needed. It is nil if the source is not available.
+	Annotations func() []LinterAnnotation
 	// Asserts represents all assert blocks
 	Asserts []AssertConfig
 

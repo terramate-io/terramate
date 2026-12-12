@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/terramate-io/hcl/v2"
@@ -66,13 +67,23 @@ func linterAnnotationKind(text []byte) (LinterAnnotationKind, bool) {
 	return 0, false
 }
 
-// LinterAnnotations returns the linter annotations of src that are within the
-// given range, in source order. It returns nil if src is not available.
-func LinterAnnotations(src []byte, filename string, within hcl.Range) []LinterAnnotation {
+// LinterAnnotations returns a function that returns the linter annotations of src
+// that are within the given range, in source order. They are read on the first
+// call. There are none if src is not available.
+func LinterAnnotations(src []byte, filename string, within hcl.Range) func() []LinterAnnotation {
+	return sync.OnceValue(func() []LinterAnnotation {
+		return readLinterAnnotations(src, filename, within)
+	})
+}
+
+func readLinterAnnotations(src []byte, filename string, within hcl.Range) []LinterAnnotation {
 	if len(src) < within.End.Byte {
 		return nil
 	}
-	if _, ok := linterAnnotationKind(src[within.Start.Byte:within.End.Byte]); !ok {
+	// Most code has no annotations. This is checked with the text that all of the
+	// patterns have in common, because regular expressions are slow for it.
+	code := src[within.Start.Byte:within.End.Byte]
+	if !bytes.Contains(code, []byte("ignore:")) && !bytes.Contains(code, []byte(":skip=")) {
 		return nil
 	}
 
