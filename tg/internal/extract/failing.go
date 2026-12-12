@@ -19,14 +19,14 @@ var evaluatedBlocks = map[string]struct{}{
 	"terraform":    {},
 	"dependency":   {},
 	"dependencies": {},
-	"feature":      {},
 	"exclude":      {},
 	"errors":       {},
 }
 
 // checkValues fails if a value fails that Terragrunt evaluates to load the
-// configuration, also if no fact needs it: a local, or a value of the
-// evaluatedBlocks, of the file or of a file that it includes and merges.
+// configuration, also if no fact needs it: the default of a feature flag, a
+// local, or a value of the evaluatedBlocks, of the file or of a file that it
+// includes and merges.
 //
 // Terragrunt before 1.2.4 also fails on an include that is not merged, and
 // 1.2.4 does not evaluate it, so it is not checked. A value that Terramate
@@ -49,6 +49,10 @@ func (s *scope) checkValues() error {
 
 // checkOwnValues does what checkValues does for the file of the scope.
 func (s *scope) checkOwnValues() error {
+	if _, _, reasons, failed := s.featureDefaults(); failed {
+		return errors.E(s.file.features[0].DefRange(), "evaluating the defaults of the feature flags: %s",
+			strings.Join(unique(reasons), "; "))
+	}
 	locals := make([]*hclsyntax.Attribute, 0, len(s.file.locals))
 	for _, attr := range s.file.locals {
 		locals = append(locals, attr)

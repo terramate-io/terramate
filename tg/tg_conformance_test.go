@@ -1512,6 +1512,15 @@ feature "a" {
   default = file("missing.txt")
 }
 `,
+				`f:feature-ref/terragrunt.hcl:` + prjSource + `
+feature "a" {
+  default = "a"
+}
+
+feature "b" {
+  default = feature.a.value
+}
+`,
 				`f:arguments/terragrunt.hcl:terraform {
   source = "https://some.etc/prj"
 

@@ -4120,6 +4120,18 @@ func TestExtractorFailsOnAValueThatNoFactNeeds(t *testing.T) {
 			wantErr: "missing.txt",
 		},
 		{
+			// Terragrunt evaluates the defaults without the variable.
+			name: "default of a feature flag that refers to another feature flag",
+			config: prjSource + `feature "a" {
+  default = "a"
+}
+feature "b" {
+  default = feature.a.value
+}
+`,
+			wantErr: "variable feature",
+		},
+		{
 			name: "arguments of a terraform block",
 			config: `terraform {
   source = "https://some.etc/prj"
