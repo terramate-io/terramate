@@ -33,6 +33,7 @@ import (
 	"github.com/terramate-io/terramate/hcl"
 	"github.com/terramate-io/terramate/hcl/eval"
 	"github.com/terramate-io/terramate/hcl/info"
+	"github.com/terramate-io/terramate/printer"
 	"github.com/terramate-io/terramate/project"
 	"github.com/terramate-io/terramate/stack"
 	"github.com/terramate-io/terramate/stdlib"
@@ -83,6 +84,11 @@ type gState struct {
 	resolveAPI resolve.API
 	wg         sync.WaitGroup
 	workchan   chan *config.Tree
+
+	// unplaced has the linter annotations that are missing in the generated
+	// code, as a genhcl.UnplacedAnnotation per range string. They are collected
+	// because all stacks that a block is generated for report the same ones.
+	unplaced sync.Map
 
 	registry *config.Registry
 	// Workdir -> name -> bundle
@@ -333,6 +339,8 @@ func (g *gState) Do(
 	mergeSuccessesByDir(report)
 	report.Sort()
 
+	g.warnUnplacedAnnotations()
+
 	return report
 }
 
@@ -434,6 +442,21 @@ func (g *gState) loadComponentSources(root *config.Root, targetTree *config.Tree
 }
 
 // stackGenerate assumes cfg is a stack.
+func (g *gState) warnUnplacedAnnotations() {
+	var warnings []string
+	g.unplaced.Range(func(rng, annotation any) bool {
+		warnings = append(warnings, fmt.Sprintf(
+			"%s: linter annotation is not part of the generated code: %s",
+			rng, annotation.(genhcl.UnplacedAnnotation).Text,
+		))
+		return true
+	})
+	sort.Strings(warnings)
+	for _, warning := range warnings {
+		printer.Stderr.Warn(warning)
+	}
+}
+
 func (g *gState) stackGenerate(
 	root *config.Root,
 	cfg *config.Tree,
@@ -504,6 +527,12 @@ func (g *gState) stackGenerate(
 		if !file.Condition() {
 			logger.Trace().Msg("condition is false, ignoring file")
 			continue
+		}
+
+		if genHCL, ok := file.(genhcl.HCL); ok {
+			for _, annotation := range genHCL.UnplacedAnnotations() {
+				g.unplaced.Store(annotation.Range.String(), annotation)
+			}
 		}
 
 		body := file.Header() + file.Body()

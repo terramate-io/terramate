@@ -376,6 +376,9 @@ type GenHCLBlock struct {
 	StackFilters []StackFilterConfig
 	// Content block.
 	Content *hcl.Block
+	// Annotations are the comments of the content block that linters read, in
+	// source order.
+	Annotations hclsyntax.Tokens
 	// Asserts represents all assert blocks
 	Asserts []AssertConfig
 
@@ -756,6 +759,16 @@ func (p *TerramateParser) ParsedBodies() map[string]*hclsyntax.Body {
 	return parsed
 }
 
+// source returns the content of a file that was parsed by this parser or that
+// was imported, directly or not. It returns nil for any other file.
+func (p *TerramateParser) source(filename string) []byte {
+	file, ok := p.hclparser.Files()[filename]
+	if !ok {
+		return nil
+	}
+	return file.Bytes
+}
+
 // Imports returns all import blocks.
 func (p *TerramateParser) Imports() (ast.Blocks, error) {
 	errs := errors.L()
@@ -951,6 +964,11 @@ func (p *TerramateParser) handleImport(importBlock *ast.Block) error {
 		}
 
 		p.addParsedFile(p.dir, external, file)
+
+		// Keep the source of the imported blocks, see [TerramateParser.source].
+		for fname, hclfile := range importParser.hclparser.Files() {
+			p.hclparser.AddFile(fname, hclfile)
+		}
 	}
 	return nil
 }

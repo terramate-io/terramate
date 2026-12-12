@@ -1008,6 +1008,10 @@ func processTmGenFiles(root *Root, parentTree *Tree, cfgdir string, files []stri
 			Lets:    ast.NewMergedBlock("lets", []string{}),
 			Asserts: nil,
 			Content: block,
+			Annotations: hcl.LinterAnnotations(content, fname, hhcl.Range{
+				Start: hhcl.InitialPos,
+				End:   hhcl.Pos{Byte: len(content)},
+			}),
 		}
 
 		parentTree.Node.Generate.HCLs = append(parentTree.Node.Generate.HCLs, implicitGenBlock)
