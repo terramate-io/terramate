@@ -606,9 +606,9 @@ func (tree *Tree) resolveTerragruntModule() {
 		tree.tgModule = mod
 	} else {
 		// The configuration failed to load, or it is not a module. An
-		// error is ignored if another module includes the file: it is a
-		// part of that module and not a module of its own, unless the
-		// environment of its stack makes it one.
+		// error is ignored if another module includes the file, or reads
+		// it to load: it is a part of that module and not a module of its
+		// own, unless the environment of its stack makes it one.
 		tgFile := filepath.Join(tree.HostDir(), tree.TgRootFile)
 		root := tree.Root()
 		root.tgmu.Lock()

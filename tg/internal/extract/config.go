@@ -194,7 +194,21 @@ var shallowMergeLevels = map[string]int{
 func (s *scope) readValue() (cty.Value, []string, bool) {
 	val, reasons, failed := s.configValue()
 	vals, mergedReasons, mergedFailed := s.withIncludeValues(val.AsValueMap(), nil)
-	return cty.ObjectVal(vals), unique(append(reasons, mergedReasons...)), failed || mergedFailed
+	reasons, failed = append(reasons, mergedReasons...), failed || mergedFailed
+	// The locals of the includes are no part of the value, but Terragrunt
+	// evaluates them too. An include that is not merged is not checked, as
+	// checkValues has it.
+	for _, inc := range s.includes {
+		if inc.strategy == strategyNoMerge {
+			continue
+		}
+		for name := range inc.scope.file.locals {
+			if l := inc.scope.local(name); l.failed {
+				reasons, failed = append(reasons, l.reasons...), true
+			}
+		}
+	}
+	return cty.ObjectVal(vals), unique(reasons), failed
 }
 
 // withIncludeValues merges vals, which are the values of the file of the

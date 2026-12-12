@@ -57,6 +57,11 @@ type Facts struct {
 	// exists.
 	Reads []string
 
+	// LoadReads are the ones of Reads that the values read that Terragrunt
+	// evaluates to load the configuration. Reads also has the ones of the
+	// values that it evaluates to run the unit, like the inputs.
+	LoadReads []string
+
 	// Undetermined are the reads whose path could not be determined.
 	Undetermined []Undetermined
 
@@ -406,6 +411,10 @@ func (x *Extractor) load(cfgfile string, env Env, opts loadOptions) (*Facts, *ru
 		return nil, r, err
 	}
 	if !isModule {
+		r.sweeping = true
+		if err := child.checkValues(); err != nil {
+			return nil, r, err
+		}
 		return &Facts{}, r, nil
 	}
 	if err := merged.checkNullConfigPaths(); err != nil {
@@ -467,6 +476,10 @@ func (x *Extractor) load(cfgfile string, env Env, opts loadOptions) (*Facts, *ru
 	// The facts are complete. What the sweep evaluates is only used to find
 	// the files that are read, so it runs no commands.
 	r.sweeping = true
+	if err := child.checkValues(); err != nil {
+		return nil, r, err
+	}
+	facts.LoadReads = r.sortedReads()
 	facts.Includes = child.sweepConfig()
 	// A sweep can read more configurations, which are swept in turn.
 	for i := 0; i < len(r.readConfigsToSweep); i++ {

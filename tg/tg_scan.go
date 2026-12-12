@@ -205,9 +205,10 @@ func LoadModuleWithEnv(
 	for path := range dependsOn {
 		mod.DependsOn = append(mod.DependsOn, path)
 	}
-	// Only the included files are parts of the configuration of the module.
-	// A file that the module reads is not: it may be a module of its own.
-	for _, file := range facts.Includes {
+	// The files that are included or read to load the module are parts of
+	// its configuration. A file that is only read to run it, like the ones
+	// that the inputs read, is not: it may be a module of its own.
+	for _, file := range slices.Concat(facts.Includes, facts.LoadReads) {
 		if inProject(rootdir, file) {
 			mod.FilesProcessed[project.AbsPath(rootdir, project.PrjAbsPath(rootdir, file).String())] = struct{}{}
 		}
@@ -288,8 +289,8 @@ func ScanModules(rootdir string, dir project.Path, trackDependencies bool) (Modu
 		modules = append(modules, mod)
 	}
 
-	// A file that fails on its own is fine if a module includes it: it is
-	// then a part of the configuration of that module.
+	// A file that fails on its own is fine if a module includes it, or reads
+	// it to load: it is then a part of the configuration of that module.
 	errs := errors.L()
 	for _, cfgfile := range cfgfiles {
 		if _, ok := filesProcessed[cfgfile]; !ok {

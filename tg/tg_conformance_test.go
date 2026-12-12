@@ -1466,6 +1466,149 @@ dependencies {
 			fails: true,
 		},
 		{
+			// Terragrunt evaluates the locals, the defaults of the feature
+			// flags and these blocks of a unit and of the files that it
+			// merges, whatever uses them.
+			name: "values that fail and that no other value uses",
+			layout: []string{
+				`f:incl/locals.hcl:locals { a = file("missing.txt") }`,
+				`f:incl/source.hcl:terraform { source = file("missing.txt") }`,
+				`f:local/terragrunt.hcl:` + prjSource + `
+locals {
+  a = read_terragrunt_config("missing.hcl")
+}
+`,
+				`f:env/terragrunt.hcl:` + prjSource + `
+locals {
+  a = get_env("TM_TEST_NOT_SET")
+}
+`,
+				`f:cycle/terragrunt.hcl:` + prjSource + `
+locals {
+  a = local.a
+}
+`,
+				`f:included-local/terragrunt.hcl:` + prjSource + `
+include "a" {
+  path = "../incl/locals.hcl"
+}
+`,
+				`f:included-source/terragrunt.hcl:` + prjSource + `
+include "a" {
+  path = "../incl/source.hcl"
+}
+`,
+				`f:cfg/cfg.hcl:include "a" {
+  path = "../incl/locals.hcl"
+}
+`,
+				`f:read/terragrunt.hcl:` + prjSource + `
+locals {
+  a = read_terragrunt_config("../cfg/cfg.hcl")
+}
+`,
+				`f:feature/terragrunt.hcl:` + prjSource + `
+feature "a" {
+  default = file("missing.txt")
+}
+`,
+				`f:feature-ref/terragrunt.hcl:` + prjSource + `
+feature "a" {
+  default = "a"
+}
+
+feature "b" {
+  default = feature.a.value
+}
+`,
+				`f:arguments/terragrunt.hcl:terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "a" {
+    commands  = ["plan"]
+    arguments = [file("missing.txt")]
+  }
+}
+`,
+				`f:hook/terragrunt.hcl:terraform {
+  source = "https://some.etc/prj"
+
+  before_hook "a" {
+    commands = ["plan"]
+    execute  = [file("missing.txt")]
+  }
+}
+`,
+				`f:mock/terragrunt.hcl:` + prjSource + `
+dependency "a" {
+  config_path  = "../a"
+  enabled      = false
+  mock_outputs = { b = file("missing.txt") }
+}
+`,
+				`f:exclude/terragrunt.hcl:` + prjSource + `
+exclude {
+  if      = file("missing.txt")
+  actions = ["all"]
+}
+`,
+				`f:exclude-json/terragrunt.hcl.json:{
+  "terraform": {"source": "https://some.etc/prj"},
+  "exclude": {"if": "${file(\"missing.txt\")}", "actions": ["all"]}
+}
+`,
+				`f:errors/terragrunt.hcl:` + prjSource + `
+errors {
+  retry "a" {
+    retryable_errors   = [file("missing.txt")]
+    max_attempts       = 1
+    sleep_interval_sec = 1
+  }
+}
+`,
+			},
+			fails: true,
+		},
+		{
+			// read_terragrunt_config fails if a local of a file that the
+			// configuration includes fails, so that try takes the fallback.
+			name: "try of a configuration read whose include has a local that fails",
+			layout: []string{
+				`f:incl/locals.hcl:locals { a = file("missing.txt") }`,
+				`f:cfg/cfg.hcl:include "a" {
+  path = "../incl/locals.hcl"
+}
+
+locals {
+  name = "cfg"
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  name = try(read_terragrunt_config("../cfg/cfg.hcl").locals.name, "fallback")
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+`,
+			},
+		},
+		{
+			// Since 1.2.4, Terragrunt does not evaluate an include that it
+			// does not merge.
+			name:    "local that fails in an include that is not merged",
+			failsIn: []string{"0.82.0", "0.88.0", "0.91.3", "1.0.0"},
+			layout: []string{
+				`f:root.hcl:locals { a = file("missing.txt") }`,
+				`f:app/terragrunt.hcl:` + prjSource + `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "no_merge"
+}
+`,
+			},
+		},
+		{
 			// Before 1.2.4, Terragrunt loads a unit whose dependency block
 			// sets config_path to null without the dependency, if no deep
 			// merge merges the block. Since 1.2.4 it rejects such a block,

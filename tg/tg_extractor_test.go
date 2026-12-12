@@ -1325,11 +1325,10 @@ locals {
   arn     = get_aws_caller_identity_arn()
   user    = get_aws_caller_identity_user_id()
   future  = function_of_the_future("value")
-  unset   = get_env("` + unsetEnvVar + `")
-  cycle   = local.cycle
 }
 
 inputs = {
+  unset   = get_env("` + unsetEnvVar + `")
   vpc_id  = dependency.b.outputs.vpc_id
   account = local.account
   unit    = values.name
@@ -4050,6 +4049,311 @@ dependency "vpc" {
 				assert.IsTrue(t, err != nil && strings.Contains(err.Error(), "missing.txt"),
 					"trackDependencies %t: want an error that names missing.txt, got %v", trackDependencies, err)
 			}
+		})
+	}
+}
+
+// All verified Terragrunt versions evaluate the locals, the defaults of the
+// feature flags, and the terraform, dependency, exclude and errors blocks of
+// a unit and of the files that it merges, whatever uses them, and fail on a
+// value that fails.
+func TestExtractorFailsOnAValueThatNoFactNeeds(t *testing.T) {
+	t.Parallel()
+
+	const includeRoot = `include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+`
+	for _, tc := range []struct {
+		name   string
+		config string
+		root   string
+		// wantErr is a part of the error. If it is empty, the
+		// configuration is a module.
+		wantErr string
+	}{
+		{
+			name:    "local that reads a missing configuration",
+			config:  prjSource + `locals { a = read_terragrunt_config("missing.hcl") }`,
+			wantErr: "missing.hcl",
+		},
+		{
+			name:    "local that finds no file",
+			config:  prjSource + `locals { a = find_in_parent_folders("missing.hcl") }`,
+			wantErr: "missing.hcl",
+		},
+		{
+			name:    "local that takes a variable that is not set",
+			config:  prjSource + `locals { a = get_env("TM_TEST_NOT_SET") }`,
+			wantErr: "TM_TEST_NOT_SET",
+		},
+		{
+			name:    "local that refers to a local that does not exist",
+			config:  prjSource + `locals { a = local.missing }`,
+			wantErr: "missing",
+		},
+		{
+			name:    "local that refers to itself",
+			config:  prjSource + `locals { a = local.a }`,
+			wantErr: "refers to itself",
+		},
+		{
+			name:    "local of a configuration without source",
+			config:  `locals { a = file("missing.txt") }`,
+			wantErr: "missing.txt",
+		},
+		{
+			name:    "local of an included file",
+			config:  prjSource + includeRoot,
+			root:    `locals { a = file("missing.txt") }`,
+			wantErr: "missing.txt",
+		},
+		{
+			name:    "source of an included file that the unit overrides",
+			config:  prjSource + includeRoot,
+			root:    `terraform { source = file("missing.txt") }`,
+			wantErr: "missing.txt",
+		},
+		{
+			name:    "default of a feature flag",
+			config:  prjSource + "feature \"a\" {\n  default = file(\"missing.txt\")\n}\n",
+			wantErr: "missing.txt",
+		},
+		{
+			// Terragrunt evaluates the defaults without the variable.
+			name: "default of a feature flag that refers to another feature flag",
+			config: prjSource + `feature "a" {
+  default = "a"
+}
+feature "b" {
+  default = feature.a.value
+}
+`,
+			wantErr: "variable feature",
+		},
+		{
+			name: "arguments of a terraform block",
+			config: `terraform {
+  source = "https://some.etc/prj"
+  extra_arguments "a" {
+    commands  = ["plan"]
+    arguments = [file("missing.txt")]
+  }
+}
+`,
+			wantErr: "missing.txt",
+		},
+		{
+			name: "mock outputs of a dependency that is disabled",
+			config: prjSource + `dependency "a" {
+  config_path  = "../a"
+  enabled      = false
+  mock_outputs = { b = file("missing.txt") }
+}
+`,
+			wantErr: "missing.txt",
+		},
+		{
+			name: "exclude block",
+			config: prjSource + `exclude {
+  if      = file("missing.txt")
+  actions = ["all"]
+}
+`,
+			wantErr: "missing.txt",
+		},
+		{
+			name: "errors block",
+			config: prjSource + `errors {
+  retry "a" {
+    retryable_errors   = [file("missing.txt")]
+    max_attempts       = 1
+    sleep_interval_sec = 1
+  }
+}
+`,
+			wantErr: "missing.txt",
+		},
+		{
+			name:    "local of a file that a configuration read includes",
+			config:  prjSource + `locals { a = read_terragrunt_config("../cfg/cfg.hcl") }`,
+			root:    `locals { a = file("missing.txt") }`,
+			wantErr: "missing.txt",
+		},
+		{
+			name:   "local whose failure try catches",
+			config: prjSource + `locals { a = try(file("missing.txt"), "") }`,
+		},
+		{
+			name:   "local whose failure is in a branch that is not taken",
+			config: prjSource + `locals { a = true ? "" : file("missing.txt") }`,
+		},
+		{
+			// The embedded library did not evaluate the inputs.
+			name:   "inputs",
+			config: prjSource + `inputs = { a = file("missing.txt") }`,
+		},
+		{
+			// Terramate does not run it, so it does not know that it fails.
+			name:   "local whose command fails",
+			config: prjSource + `locals { a = run_cmd("false") }`,
+		},
+		{
+			name:   "local that calls a function not known to Terramate",
+			config: prjSource + `locals { a = function_of_the_future() }`,
+		},
+		{
+			// Terragrunt 1.0.0 and later evaluate it.
+			name: "local that refers to a dependency",
+			config: prjSource + `dependency "a" {
+  config_path = "../a"
+}
+locals {
+  b = dependency.a.outputs.b
+}
+`,
+		},
+		{
+			// Terragrunt 1.2.4 does not evaluate an include that it does
+			// not merge.
+			name: "local of an included file that is not merged",
+			config: prjSource + `include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "no_merge"
+}
+`,
+			root: `locals { a = file("missing.txt") }`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree([]string{
+				`f:a/terragrunt.hcl:` + prjSource,
+				`f:root.hcl:` + tc.root,
+				`f:cfg/cfg.hcl:` + includeRoot,
+				`f:app/terragrunt.hcl:` + tc.config,
+			})
+			for _, trackDependencies := range []bool{false, true} {
+				_, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"),
+					"terragrunt.hcl", trackDependencies)
+				if tc.wantErr == "" {
+					assert.NoError(t, err)
+					assert.IsTrue(t, isModule, "the configuration is a module")
+					continue
+				}
+				assert.IsTrue(t, err != nil && strings.Contains(err.Error(), tc.wantErr),
+					"trackDependencies %t: want an error that has %q, got %v", trackDependencies, tc.wantErr, err)
+			}
+		})
+	}
+}
+
+// In the JSON syntax, a block that no fact comes from is an attribute.
+func TestExtractorFailsOnAValueThatNoFactNeedsInJSON(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		config  string
+		wantErr bool
+	}{
+		{
+			name:    "exclude",
+			config:  `"exclude": {"if": "${file(\"missing.txt\")}", "actions": ["all"]}`,
+			wantErr: true,
+		},
+		{
+			name: "errors",
+			config: `"errors": {"retry": {"a": {"retryable_errors": ["${file(\"missing.txt\")}"],` +
+				` "max_attempts": 1, "sleep_interval_sec": 1}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "locals",
+			config:  `"locals": {"a": "${file(\"missing.txt\")}"}`,
+			wantErr: true,
+		},
+		{
+			name:   "exclude that does not fail",
+			config: `"exclude": {"if": false, "actions": ["all"]}`,
+		},
+		{
+			name:   "inputs",
+			config: `"inputs": {"a": "${file(\"missing.txt\")}"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree([]string{
+				`f:app/terragrunt.hcl.json:{"terraform": {"source": "https://some.etc/prj"}, ` + tc.config + `}`,
+			})
+			_, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl.json", false)
+			if tc.wantErr {
+				assert.IsTrue(t, err != nil && strings.Contains(err.Error(), "missing.txt"),
+					"want an error that names missing.txt, got %v", err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.IsTrue(t, isModule, "the configuration is a module")
+		})
+	}
+}
+
+// A file that fails on its own is no error if a module includes it, or reads
+// or locates it to load: it is then a part of that module. Its functions can
+// need the directory of the module. A file that only the inputs read is not.
+func TestScanModulesWithAFileThatFailsOnItsOwn(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		config  string
+		wantErr bool
+	}{
+		{
+			name: "included",
+			config: `include "root" {
+  path = find_in_parent_folders("terragrunt.hcl")
+}
+`,
+		},
+		{
+			name:   "located by a local",
+			config: `locals { root = dirname(find_in_parent_folders("terragrunt.hcl")) }`,
+		},
+		{
+			name:   "read by a local",
+			config: `locals { root = file("../../terragrunt.hcl") }`,
+		},
+		{
+			name:    "read by the inputs",
+			config:  `inputs = { root = file("../../terragrunt.hcl") }`,
+			wantErr: true,
+		},
+		{
+			name:    "not read",
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree([]string{
+				`f:prj/terragrunt.hcl:locals { env = find_in_parent_folders("env.hcl") }`,
+				`f:prj/dev/env.hcl:`,
+				"f:prj/dev/app/terragrunt.hcl:" + prjSource + tc.config,
+			})
+			modules, err := tg.ScanModules(s.RootDir(), project.NewPath("/"), true)
+			if tc.wantErr {
+				assert.IsTrue(t, err != nil && strings.Contains(err.Error(), "env.hcl"),
+					"want an error that names env.hcl, got %v", err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.EqualInts(t, 1, len(modules))
+			assert.EqualStrings(t, "/prj/dev/app", modules[0].Path.String())
 		})
 	}
 }

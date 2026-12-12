@@ -231,7 +231,7 @@ func TestListChangedStacks(t *testing.T) {
 			name: "Terragrunt stack that checks for a path below a file: another file changed",
 			repobuilder: func(t *testing.T) repository {
 				t.Helper()
-				return terragruntStacksReadingDirectoriesRepo(t, `fileexists("${get_terragrunt_dir()}/terragrunt.hcl/x")`, `[]`, "other.txt", false)
+				return terragruntStacksReadingDirectoriesRepo(t, `try(fileexists("${get_terragrunt_dir()}/terragrunt.hcl/x"), false)`, `[]`, "other.txt", false)
 			},
 			want: listTestResult{
 				list: []string{"/tg-stack-a", "/tg-stack-b"},
