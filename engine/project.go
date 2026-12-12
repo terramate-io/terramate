@@ -81,6 +81,7 @@ func NewProject(ctx context.Context, wd string, loadTerragruntModules bool, pars
 		if err != nil {
 			return nil, false, err
 		}
+		setTerragruntEnv(cfg, nil)
 
 		if err := loadYAMLConfigs(cfg); err != nil {
 			return nil, false, err
@@ -110,6 +111,7 @@ func NewProject(ctx context.Context, wd string, loadTerragruntModules bool, pars
 	if !rootfound {
 		return nil, false, nil
 	}
+	setTerragruntEnv(rootcfg, nil)
 
 	if err := loadYAMLConfigs(rootcfg); err != nil {
 		return nil, false, err

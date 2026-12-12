@@ -9,8 +9,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/gruntwork-io/terragrunt/config"
-	"github.com/rs/zerolog/log"
 	"github.com/terramate-io/terramate/errors"
 )
 
@@ -22,8 +20,12 @@ type ListResult struct {
 	TmGenFiles []string
 	OtherFiles []string
 	TgRootFile string
-	Dirs       []string
-	Skipped    []string
+	// TgUnreadRootFile is the other default Terragrunt configuration file
+	// of the directory, if it has both. Terramate does not read it, as
+	// TgRootFile takes precedence.
+	TgUnreadRootFile string
+	Dirs             []string
+	Skipped          []string
 }
 
 // AddFile adds a file to the ListResult. It classifies the file accordingly.
@@ -36,13 +38,24 @@ func (r *ListResult) AddFile(name string) {
 	case strings.HasSuffix(name, tmgenExt) && len(name) > len(tmgenExt):
 		r.TmGenFiles = append(r.TmGenFiles, name)
 	case isTerragruntRootConfig(name):
-		if r.TgRootFile != "" {
-			log.Warn().Msgf("multiple Terragrunt root files found: %s and %s (overriding)", r.TgRootFile, name)
-		}
-		r.TgRootFile = name
+		r.addTgRootFile(name)
 	default:
 		r.OtherFiles = append(r.OtherFiles, name)
 	}
+}
+
+// addTgRootFile adds a default Terragrunt configuration file. In a directory
+// with both, terragrunt.hcl takes precedence over terragrunt.hcl.json, as it
+// does in Terragrunt 1.2.3 and later, whatever the order of the listing.
+func (r *ListResult) addTgRootFile(name string) {
+	if r.TgRootFile == "" {
+		r.TgRootFile = name
+		return
+	}
+	if slices.Index(terragruntRootConfigNames, name) < slices.Index(terragruntRootConfigNames, r.TgRootFile) {
+		r.TgRootFile, name = name, r.TgRootFile
+	}
+	r.TgUnreadRootFile = name
 }
 
 // AddDir adds a directory to the ListResult. It classifies the directory accordingly.
@@ -102,6 +115,10 @@ func isTerramateFile(filename string) bool {
 	}
 }
 
+// terragruntRootConfigNames are the default names of a Terragrunt
+// configuration file, by precedence.
+var terragruntRootConfigNames = []string{"terragrunt.hcl", "terragrunt.hcl.json"}
+
 func isTerragruntRootConfig(filename string) bool {
-	return slices.Contains(config.DefaultTerragruntConfigPaths, filename)
+	return slices.Contains(terragruntRootConfigNames, filename)
 }

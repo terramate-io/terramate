@@ -177,6 +177,19 @@ func AssertConfigEquals(t *testing.T, got, want []config.Assert) {
 	}
 }
 
+// PosOf returns the position of the first substr in content as "line,column",
+// both counted from 1, the way HCL diagnostics report a position.
+func PosOf(t testing.TB, content, substr string) string {
+	t.Helper()
+
+	i := strings.Index(content, substr)
+	assert.IsTrue(t, i >= 0, "%q is not in %q", substr, content)
+	before := content[:i]
+	line := strings.Count(before, "\n") + 1
+	column := i - strings.LastIndex(before, "\n")
+	return fmt.Sprintf("%d,%d", line, column)
+}
+
 // AssertEqualPos checks if two ast.Pos are equal.
 func AssertEqualPos(t *testing.T, got, want info.Pos, fmtargs ...any) {
 	t.Helper()
