@@ -5,6 +5,7 @@
 package fmt
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -282,6 +283,11 @@ func fmtListExpr(tokens hclwrite.Tokens, isInsideObject bool) (hclwrite.Tokens, 
 	for searchCommentOrNl {
 		switch tokens[elemIndex].Type {
 		case hclsyntax.TokenComment:
+			// A comment on its own line belongs to what comes after the list,
+			// so it must not move to the line of the closing bracket.
+			if hasNewlineBeforeToken && !endsWithNewline(newTokens) {
+				newTokens = append(newTokens, newlineToken())
+			}
 			newTokens = append(newTokens, tokens[elemIndex])
 			elemIndex++
 		case hclsyntax.TokenNewline:
@@ -301,7 +307,9 @@ func fmtListExpr(tokens hclwrite.Tokens, isInsideObject bool) (hclwrite.Tokens, 
 			// this handle scenarios like:
 			// { a = []\nb = [] }
 
-			newTokens = append(newTokens, newlineToken())
+			if !endsWithNewline(newTokens) {
+				newTokens = append(newTokens, newlineToken())
+			}
 			return newTokens, elemIndex
 		}
 	case hclsyntax.TokenComma, hclsyntax.TokenCBrack, hclsyntax.TokenCParen:
@@ -524,6 +532,12 @@ func newlineToken() *hclwrite.Token {
 		Type:  hclsyntax.TokenNewline,
 		Bytes: []byte("\n"),
 	}
+}
+
+// endsWithNewline tells if the last token ends the line, which is also the case
+// for the comments that start with # or //.
+func endsWithNewline(tokens hclwrite.Tokens) bool {
+	return bytes.HasSuffix(tokens[len(tokens)-1].Bytes, []byte("\n"))
 }
 
 func trimNewlines(tokens hclwrite.Tokens) hclwrite.Tokens {

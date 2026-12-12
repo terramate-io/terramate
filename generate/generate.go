@@ -7,10 +7,12 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -33,6 +35,7 @@ import (
 	"github.com/terramate-io/terramate/hcl"
 	"github.com/terramate-io/terramate/hcl/eval"
 	"github.com/terramate-io/terramate/hcl/info"
+	"github.com/terramate-io/terramate/printer"
 	"github.com/terramate-io/terramate/project"
 	"github.com/terramate-io/terramate/stack"
 	"github.com/terramate-io/terramate/stdlib"
@@ -83,6 +86,12 @@ type gState struct {
 	resolveAPI resolve.API
 	wg         sync.WaitGroup
 	workchan   chan *config.Tree
+
+	// unplaced has the linter annotations that are missing in the generated
+	// code, by their range. They are collected because all stacks that a block is
+	// generated for report the same ones.
+	unplaced   map[string]genhcl.UnplacedAnnotation
+	unplacedMu sync.Mutex
 
 	registry *config.Registry
 	// Workdir -> name -> bundle
@@ -333,6 +342,8 @@ func (g *gState) Do(
 	mergeSuccessesByDir(report)
 	report.Sort()
 
+	g.warnUnplacedAnnotations()
+
 	return report
 }
 
@@ -433,6 +444,32 @@ func (g *gState) loadComponentSources(root *config.Root, targetTree *config.Tree
 	return nil
 }
 
+func (g *gState) addUnplacedAnnotations(annotations []genhcl.UnplacedAnnotation) {
+	if len(annotations) == 0 {
+		return
+	}
+	g.unplacedMu.Lock()
+	defer g.unplacedMu.Unlock()
+	if g.unplaced == nil {
+		g.unplaced = make(map[string]genhcl.UnplacedAnnotation)
+	}
+	for _, annotation := range annotations {
+		g.unplaced[annotation.Range.String()] = annotation
+	}
+}
+
+// warnUnplacedAnnotations must be called after all stacks are generated.
+func (g *gState) warnUnplacedAnnotations() {
+	for _, rng := range slices.Sorted(maps.Keys(g.unplaced)) {
+		annotation := g.unplaced[rng]
+		msg := "linter annotation is not part of the generated code"
+		if annotation.Partial {
+			msg = "linter annotation does not apply to all lines of the generated code"
+		}
+		printer.Stderr.Warnf("%s: %s: %s", rng, msg, annotation.Text)
+	}
+}
+
 // stackGenerate assumes cfg is a stack.
 func (g *gState) stackGenerate(
 	root *config.Root,
@@ -504,6 +541,10 @@ func (g *gState) stackGenerate(
 		if !file.Condition() {
 			logger.Trace().Msg("condition is false, ignoring file")
 			continue
+		}
+
+		if genHCL, ok := file.(genhcl.HCL); ok {
+			g.addUnplacedAnnotations(genHCL.UnplacedAnnotations())
 		}
 
 		body := file.Header() + file.Body()

@@ -398,11 +398,48 @@ var = {
 			want: `
 var = {
   a = [
-  ] // c2
+  ]
+  // c2
   /* c3 */
   b = 666 // c4
 
   // c5
+}
+`,
+		},
+		{
+			name: "comment above item after a list inside an object stays above the item",
+			input: `
+var = {
+  a = [1]
+  # about b
+  b = 2
+}
+`,
+			want: `
+var = {
+  a = [
+    1,
+  ]
+  # about b
+  b = 2
+}
+`,
+		},
+		{
+			name: "comment on the line of a list inside an object stays on the line",
+			input: `
+var = {
+  a = [1] # about a
+  b = 2
+}
+`,
+			want: `
+var = {
+  a = [
+    1,
+  ] # about a
+  b = 2
 }
 `,
 		},

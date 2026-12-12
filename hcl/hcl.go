@@ -256,6 +256,10 @@ const (
 // GenerateRootConfig represents the AST node for the `terramate.config.generate` block.
 type GenerateRootConfig struct {
 	HCLMagicHeaderCommentStyle *string
+
+	// HCLLinterAnnotations enables that linter annotations are part of the
+	// generated code.
+	HCLLinterAnnotations bool
 }
 
 // CloudConfig represents Terramate cloud configuration.
@@ -376,6 +380,10 @@ type GenHCLBlock struct {
 	StackFilters []StackFilterConfig
 	// Content block.
 	Content *hcl.Block
+	// Annotations returns the linter annotations of the content block, in source
+	// order. They are only read from the source on the first call, because most
+	// of the time they are not needed. It is nil if the source is not available.
+	Annotations func() []LinterAnnotation
 	// Asserts represents all assert blocks
 	Asserts []AssertConfig
 
@@ -756,6 +764,16 @@ func (p *TerramateParser) ParsedBodies() map[string]*hclsyntax.Body {
 	return parsed
 }
 
+// source returns the content of a file that was parsed by this parser or that
+// was imported, directly or not. It returns nil for any other file.
+func (p *TerramateParser) source(filename string) []byte {
+	file, ok := p.hclparser.Files()[filename]
+	if !ok {
+		return nil
+	}
+	return file.Bytes
+}
+
 // Imports returns all import blocks.
 func (p *TerramateParser) Imports() (ast.Blocks, error) {
 	errs := errors.L()
@@ -951,6 +969,11 @@ func (p *TerramateParser) handleImport(importBlock *ast.Block) error {
 		}
 
 		p.addParsedFile(p.dir, external, file)
+
+		// Keep the source of the imported blocks, see [TerramateParser.source].
+		for fname, hclfile := range importParser.hclparser.Files() {
+			p.hclparser.AddFile(fname, hclfile)
+		}
 	}
 	return nil
 }
@@ -1661,6 +1684,17 @@ func parseGenerateRootConfig(cfg *GenerateRootConfig, generateBlock *ast.MergedB
 			}
 
 			cfg.HCLMagicHeaderCommentStyle = &str
+
+		case "hcl_linter_annotations":
+			if value.Type() != cty.Bool {
+				errs.Append(attrErr(attr,
+					"terramate.config.generate.hcl_linter_annotations is not a bool but %q",
+					value.Type().FriendlyName(),
+				))
+				continue
+			}
+
+			cfg.HCLLinterAnnotations = value.True()
 
 		default:
 			errs.Append(errors.E(
