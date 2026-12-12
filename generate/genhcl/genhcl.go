@@ -8,7 +8,6 @@ import (
 	"context"
 	stdfmt "fmt"
 	"path"
-	"slices"
 	"sort"
 
 	"github.com/gobwas/glob"
@@ -385,7 +384,7 @@ func EvalBlocks(
 		if !ok {
 			panic(errors.E(errors.ErrInternal, "unexpected block body type"))
 		}
-		if err := copyBody(gen.Body(), blockBody, evalctx, notes, notes.tokens); err != nil {
+		if err := copyBody(gen.Body(), blockBody, evalctx, notes, 0); err != nil {
 			return nil, evalErr(root.Tree().RootDir(), ErrContentEval, hclBlock, err)
 		}
 
@@ -462,24 +461,30 @@ func loadGenHCLBlocks(root *config.Root, st *config.Stack, cfgdir project.Path) 
 //
 // Returns an error if the evaluation fails.
 //
-// The inside tokens are the annotations that are inside of the src body.
+// The line is where the block of the src body starts, or zero if the body is the
+// whole file.
 func copyBody(
 	dest *hclwrite.Body,
 	src *hclsyntax.Body,
 	eval hcl.Evaluator,
 	notes *annotations,
-	inside hclsyntax.Tokens,
+	line int,
 ) error {
 	attrs := ast.SortRawAttributes(ast.AsHCLAttributes(src.Attributes))
 
-	elements := make([]element, 0, len(attrs)+len(src.Blocks))
+	var elements, nested []hhcl.Range
 	for _, attr := range attrs {
-		elements = append(elements, element{Range: attr.Range})
+		elements = append(elements, attr.Range)
 	}
 	for _, block := range src.Blocks {
-		elements = append(elements, element{Range: block.Range(), isBlock: true})
+		elements = append(elements, block.Range())
+		nested = append(nested, block.Body.SrcRange)
 	}
-	owned, rest := attach(inside, elements)
+	body := src.SrcRange
+	if line == 0 {
+		body.Start.Byte = 0
+	}
+	ofBlock := notes.ofBlock(body, nested, elements)
 
 	for i, attr := range attrs {
 		newexpr, _, err := eval.PartialEval(attr.Expr)
@@ -487,18 +492,20 @@ func copyBody(
 			return errors.E(err, attr.Expr.Range())
 		}
 
-		dest.AppendUnstructuredTokens(notes.place(owned[i]))
-		dest.SetAttributeRaw(attr.Name, notes.tokensForExpr(attr.Expr, newexpr, attr.Range.Start.Line, eval))
+		attrLine := attr.Range.Start.Line
+		dest.AppendUnstructuredTokens(notes.place(append(ofBlock[i], notes.above(attrLine, line)...)))
+		dest.SetAttributeRaw(attr.Name, notes.tokensForExpr(attr.Expr, newexpr, attrLine, eval))
 	}
 
 	for i, block := range src.Blocks {
-		err := appendBlock(dest, block, eval, notes, owned[len(attrs)+i])
+		above := append(ofBlock[len(attrs)+i], notes.above(block.TypeRange.Start.Line, line)...)
+		err := appendBlock(dest, block, eval, notes, above)
 		if err != nil {
 			return err
 		}
 	}
 
-	dest.AppendUnstructuredTokens(notes.place(rest))
+	dest.AppendUnstructuredTokens(notes.place(ofBlock[len(elements)]))
 
 	return nil
 }
@@ -508,16 +515,16 @@ func appendBlock(
 	block *hclsyntax.Block,
 	eval hcl.Evaluator,
 	notes *annotations,
-	owned hclsyntax.Tokens,
+	above []hcl.LinterAnnotation,
 ) error {
 	if block.Type == "tm_dynamic" {
-		return appendDynamicBlocks(target, block, eval, notes, owned)
+		return appendDynamicBlocks(target, block, eval, notes, above)
 	}
 
-	target.AppendUnstructuredTokens(notes.place(owned))
+	target.AppendUnstructuredTokens(notes.place(above))
 	targetBlock := target.AppendNewBlock(block.Type, block.Labels)
 	if block.Body != nil {
-		err := copyBody(targetBlock.Body(), block.Body, eval, notes, notes.insideOf(block))
+		err := copyBody(targetBlock.Body(), block.Body, eval, notes, block.TypeRange.Start.Line)
 		if err != nil {
 			return err
 		}
@@ -532,7 +539,7 @@ func appendDynamicBlock(
 	attrs dynBlockAttributes,
 	contentBlock *hclsyntax.Block,
 	notes *annotations,
-	above, inside hclsyntax.Tokens,
+	blockNotes dynamicBlockAnnotations,
 ) error {
 	var labels []string
 	if attrs.labels != nil {
@@ -551,9 +558,9 @@ func appendDynamicBlock(
 		}
 	}
 
-	destination.AppendUnstructuredTokens(notes.place(above))
+	destination.AppendUnstructuredTokens(notes.place(blockNotes.above))
 	newblock := destination.AppendBlock(hclwrite.NewBlock(genBlockType, labels))
-	newblock.Body().AppendUnstructuredTokens(notes.place(inside))
+	newblock.Body().AppendUnstructuredTokens(notes.place(blockNotes.inside))
 
 	attributeNames := map[string]struct{}{}
 	if attrs.attributes != nil {
@@ -562,7 +569,19 @@ func appendDynamicBlock(
 			return errors.E(ErrDynamicAttrsEval, err, attrs.attributes.Range())
 		}
 
-		attrNotes := notes.ofDynamicAttributes(attrs.attributes, evaluator)
+		// The items of the original object, which have the annotations.
+		var origItems []hclsyntax.ObjectConsItem
+		var origKeys map[string]int
+		if obj, ok := attrs.attributes.Expr.(*hclsyntax.ObjectConsExpr); ok {
+			origItems = obj.Items
+			origKeys = objectKeys(obj, evaluator)
+		}
+		tokensForAttr := func(origin int, found bool, value hhcl.Expression) (above, tokens hclwrite.Tokens) {
+			if !found || origin >= len(origItems) {
+				return nil, tokensWithoutEOF(value)
+			}
+			return notes.tokensForItem(origItems[origin], value, attrs.attributes.SrcRange.Start.Line, evaluator)
+		}
 
 		tmAttrs := []tmAttribute{}
 		switch objectExpr := attrsExpr.(type) {
@@ -581,7 +600,8 @@ func appendDynamicBlock(
 				if key.Type() != cty.String {
 					panic("unreachable")
 				}
-				above, tokens := attrNotes.tokensForItem(key.AsString(), &hclsyntax.LiteralValueExpr{Val: val})
+				origin, found := origKeys[key.AsString()]
+				above, tokens := tokensForAttr(origin, found, &hclsyntax.LiteralValueExpr{Val: val})
 				tmAttrs = append(tmAttrs, tmAttribute{
 					name:   key.AsString(),
 					above:  above,
@@ -591,7 +611,7 @@ func appendDynamicBlock(
 			}
 
 		case *hclsyntax.ObjectConsExpr:
-			for _, item := range objectExpr.Items {
+			for i, item := range objectExpr.Items {
 				keyVal, err := evaluator.Eval(item.KeyExpr)
 				if err != nil {
 					return errors.E(ErrDynamicAttrsEval, err,
@@ -614,7 +634,7 @@ func appendDynamicBlock(
 						ast.TokensForExpression(item.ValueExpr),
 					)
 				}
-				above, tokens := attrNotes.tokensForItem(keyVal.AsString(), valExpr)
+				above, tokens := tokensForAttr(i, true, valExpr)
 				tmAttrs = append(tmAttrs, tmAttribute{
 					name:   keyVal.AsString(),
 					above:  above,
@@ -632,7 +652,6 @@ func appendDynamicBlock(
 		if err != nil {
 			return err
 		}
-		newblock.Body().AppendUnstructuredTokens(notes.place(attrNotes.rest))
 
 		for _, attr := range tmAttrs {
 			attributeNames[attr.name] = struct{}{}
@@ -650,7 +669,7 @@ func appendDynamicBlock(
 				)
 			}
 		}
-		err := copyBody(newblock.Body(), contentBlock.Body, evaluator, notes, notes.insideOf(contentBlock))
+		err := copyBody(newblock.Body(), contentBlock.Body, evaluator, notes, contentBlock.TypeRange.Start.Line)
 		if err != nil {
 			return err
 		}
@@ -667,12 +686,22 @@ type tmAttribute struct {
 }
 
 func setBodyAttributes(body *hclwrite.Body, attrs []tmAttribute) error {
+	// If a name is duplicated then the last value wins, at the first position.
+	last := make(map[string]tmAttribute, len(attrs))
+	for _, attr := range attrs {
+		last[attr.name] = attr
+	}
+
 	for _, attr := range attrs {
 		if !hclsyntax.ValidIdentifier(attr.name) {
 			return errors.E(ErrParsing, attr.info,
 				"tm_dynamic.attributes key %q is not a valid HCL identifier",
 				attr.name)
 		}
+		if body.GetAttribute(attr.name) != nil {
+			continue
+		}
+		attr = last[attr.name]
 		body.AppendUnstructuredTokens(attr.above)
 		body.SetAttributeRaw(attr.name, attr.tokens)
 	}
@@ -684,7 +713,7 @@ func appendDynamicBlocks(
 	dynblock *hclsyntax.Block,
 	evaluator hcl.Evaluator,
 	notes *annotations,
-	owned hclsyntax.Tokens,
+	above []hcl.LinterAnnotation,
 ) error {
 	errs := errors.L()
 	if len(dynblock.Labels) != 1 {
@@ -709,8 +738,7 @@ func appendDynamicBlocks(
 
 	genBlockType := dynblock.Labels[0]
 
-	above, inside := notes.ofDynamicBlock(dynblock)
-	above = append(slices.Clone(owned), above...)
+	blockNotes := notes.ofDynamicBlock(dynblock, above)
 
 	if attrs.condition != nil {
 		condition, err := evaluator.Eval(attrs.condition.Expr)
@@ -721,7 +749,7 @@ func appendDynamicBlocks(
 			return errors.E(ErrDynamicConditionEval, "want boolean got %s", condition.Type().FriendlyName())
 		}
 		if !condition.True() {
-			notes.skip(dynblock, owned)
+			notes.skip(dynblock.Range())
 			return nil
 		}
 	}
@@ -751,7 +779,7 @@ func appendDynamicBlocks(
 		}
 
 		return appendDynamicBlock(target, evaluator,
-			genBlockType, attrs, contentBlock, notes, above, inside)
+			genBlockType, attrs, contentBlock, notes, blockNotes)
 	}
 
 	iterator := genBlockType
@@ -772,7 +800,7 @@ func appendDynamicBlocks(
 	}
 
 	if foreach.LengthInt() == 0 {
-		notes.skip(dynblock, owned)
+		notes.skip(dynblock.Range())
 	}
 
 	var tmDynamicErr error
@@ -784,7 +812,7 @@ func appendDynamicBlocks(
 		})
 
 		if err := appendDynamicBlock(target, evaluator,
-			genBlockType, attrs, contentBlock, notes, above, inside); err != nil {
+			genBlockType, attrs, contentBlock, notes, blockNotes); err != nil {
 			tmDynamicErr = err
 			return true
 		}

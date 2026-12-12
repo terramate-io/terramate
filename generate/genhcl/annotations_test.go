@@ -4,8 +4,10 @@
 package genhcl_test
 
 import (
+	"fmt"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/madlambda/spells/assert"
 
 	"github.com/terramate-io/terramate/config"
@@ -75,31 +77,46 @@ b = "# tflint-ignore: in_string"`,
     resource "a" "b" { # tflint-ignore: on_open
       b = 1 # trivy:ignore:on-b
       a = 2
-    } # trivy:ignore:on-close
-    locals { a = 1 } # tflint-ignore: one_line
+    }
   }
 }`},
-			want: `# trivy:ignore:on-close
-# tflint-ignore: on_open
+			want: `# tflint-ignore: on_open
 resource "a" "b" {
   a = 2
   # trivy:ignore:on-b
   b = 1
-}
-# tflint-ignore: one_line
-locals {
-  a = 1
 }`,
 		},
 		{
-			name: "annotation on the line of content belongs to the first element",
+			// Trivy ignores the issues of everything inside of an element, while
+			// TFLint only ignores the issues of a single line.
+			name: "elements that are split into multiple lines repeat the annotations of TFLint",
 			layout: []string{`f:stack/gen.tm:generate_hcl "main.tf" {
-  content { # tflint-ignore: on_a
-    a = 1
+  content {
+    locals { a = var.a } # tflint-ignore: on_locals # trivy:ignore:on-locals
+    b = [var.b, { c = var.c }] # tflint-ignore: on_b
+    d = [var.d] # trivy:ignore:on-d
   }
 }`},
-			want: `# tflint-ignore: on_a
-a = 1`,
+			want: `# tflint-ignore: on_b
+b = [
+  # tflint-ignore: on_b
+  var.b,
+  # tflint-ignore: on_b
+  {
+    # tflint-ignore: on_b
+    c = var.c
+  },
+]
+# trivy:ignore:on-d
+d = [
+  var.d,
+]
+# tflint-ignore: on_locals # trivy:ignore:on-locals
+locals {
+  # tflint-ignore: on_locals # trivy:ignore:on-locals
+  a = var.a
+}`,
 		},
 		{
 			name: "checkov annotations stay inside of the block",
@@ -127,18 +144,34 @@ resource "a" "empty" {
 }`,
 		},
 		{
-			// TFLint only reads the annotation that is directly above.
-			name: "the annotation of TFLint is the closest one",
+			// TFLint and Trivy only read the line above, so there is no order of
+			// separate lines that works for both.
+			name: "annotations of an element with one of TFLint share a line",
 			layout: []string{`f:stack/gen.tm:generate_hcl "main.tf" {
   content {
-    # tflint-ignore: rule
+    # checkov:skip=CKV_1:reason
+    # tflint-ignore: rule_a, rule_b # too new
     # trivy:exp:2030-01-01:ignore:rule
-    a = 1 # tfsec:ignore:rule
+    a = 1 /* old: tflint-ignore: rule_c */
   }
 }`},
-			want: `# trivy:exp:2030-01-01:ignore:rule
-# tfsec:ignore:rule
-# tflint-ignore: rule
+			want: `# checkov:skip=CKV_1:reason
+# tflint-ignore: rule_a, rule_b, rule_c # too new # trivy:exp:2030-01-01:ignore:rule # old:
+a = 1`,
+		},
+		{
+			name: "annotations of Trivy get a line each",
+			layout: []string{`f:stack/gen.tm:generate_hcl "main.tf" {
+  content {
+    # trivy:ignore:rule-a
+    # internal
+    # tfsec:ignore:rule-b
+    a = 1 // trivy:ignore:rule-c
+  }
+}`},
+			want: `# trivy:ignore:rule-a
+# tfsec:ignore:rule-b
+// trivy:ignore:rule-c
 a = 1`,
 		},
 		{
@@ -203,7 +236,6 @@ func TestGenerateHCLAnnotationsInsideExpressions(t *testing.T) {
       }
       # tflint-ignore: on_number
       1 = "number"
-      # tflint-ignore: at_the_end
     }
   }
 }`},
@@ -216,14 +248,14 @@ a = {
     # tflint-ignore: on_nested
     nested = true
   }
-  # trivy:ignore:on-list
-  # tflint-ignore: on_list
+  # tflint-ignore: on_list # trivy:ignore:on-list
   "list item" = [
+    # tflint-ignore: on_list
     1,
+    # tflint-ignore: on_list
     2,
   ]
   z = "x"
-  # tflint-ignore: at_the_end
 }`,
 		},
 		{
@@ -259,8 +291,10 @@ a = {
       # tflint-ignore: on_1
       1,
       2, # tflint-ignore: on_2
-      { b = 1 }, # tflint-ignore: on_object
-      # tflint-ignore: at_the_end
+      { # tflint-ignore: on_object
+        b = 1
+      },
+      3, 4, # tflint-ignore: on_3_and_4
     ]
     b = [ # tflint-ignore: on_b
       var.a,
@@ -278,7 +312,10 @@ a = {
   {
     b = 1
   },
-  # tflint-ignore: at_the_end
+  # tflint-ignore: on_3_and_4
+  3,
+  # tflint-ignore: on_3_and_4
+  4,
 ]
 # tflint-ignore: on_b
 b = [
@@ -314,6 +351,89 @@ b = [
 c = {
   # tflint-ignore: on_d
   d = 1
+}`,
+		},
+		{
+			name: "above function arguments",
+			layout: []string{`f:stack/gen.tm:generate_hcl "main.tf" {
+  content {
+    a = merge(
+      # tflint-ignore: on_object
+      { b = var.b },
+      # trivy:ignore:on-list
+      [1],
+      var.c, # tflint-ignore: on_c
+    )
+  }
+}`},
+			want: `a = merge(
+  # tflint-ignore: on_object
+  {
+    # tflint-ignore: on_object
+    b = var.b
+  },
+  # trivy:ignore:on-list
+  [
+    1,
+  ],
+  # tflint-ignore: on_c
+var.c)`,
+		},
+		{
+			name: "conditionals",
+			layout: []string{`f:stack/gen.tm:generate_hcl "main.tf" {
+  content {
+    a = var.a ? {
+      # tflint-ignore: on_b
+      b = 1
+      } : {
+      # tflint-ignore: on_c
+      c = 1
+    }
+    d = true ? {
+      # tflint-ignore: on_e
+      e = [
+        # tflint-ignore: on_1
+        1
+      ]
+      } : {
+      # tflint-ignore: not_selected
+      f = [1, 2]
+    }
+  }
+}`},
+			want: `a = var.a ? {
+  # tflint-ignore: on_b
+  b = 1
+  } : {
+  # tflint-ignore: on_c
+  c = 1
+}
+d = {
+  # tflint-ignore: on_e
+  e = [
+    # tflint-ignore: on_1
+    1,
+  ]
+}`,
+		},
+		{
+			name: "checkov annotations go above of the expression, inside of its block",
+			layout: []string{`f:stack/gen.tm:generate_hcl "main.tf" {
+  content {
+    resource "a" "b" {
+      a = tm_merge({
+        # checkov:skip=CKV_1:reason
+        b = 1
+      })
+    }
+  }
+}`},
+			want: `resource "a" "b" {
+  # checkov:skip=CKV_1:reason
+  a = {
+    b = 1
+  }
 }`,
 		},
 		{
@@ -413,7 +533,7 @@ block "a" {
           nested = 1
         }
         a = 2 # tflint-ignore: on_a
-        # checkov:skip=CKV_1:at the end
+        # checkov:skip=CKV_1:reason
       }
       content {
         c = 3
@@ -422,6 +542,7 @@ block "a" {
   }
 }`},
 			want: `block {
+  # checkov:skip=CKV_1:reason
   # tflint-ignore: on_a
   a = 2
   # tflint-ignore: on_b
@@ -429,8 +550,28 @@ block "a" {
     # tflint-ignore: on_nested
     nested = 1
   }
-  # checkov:skip=CKV_1:at the end
   c = 3
+}`,
+		},
+		{
+			name: "duplicated key in attributes",
+			layout: []string{`f:stack/gen.tm:generate_hcl "main.tf" {
+  content {
+    tm_dynamic "block" {
+      attributes = {
+        # tflint-ignore: replaced
+        a = var.a
+        b = var.b
+        # tflint-ignore: on_a
+        a = var.c
+      }
+    }
+  }
+}`},
+			want: `block {
+  # tflint-ignore: on_a
+  a = var.c
+  b = var.b
 }`,
 		},
 		{
@@ -500,7 +641,16 @@ func TestGenerateHCLUnplacedAnnotations(t *testing.T) {
       b = 1
     }, {})
 
-    # The annotations of blocks that are not generated are not reported.
+    # Like in Terraform code, an annotation only applies to its own line and to
+    # the line below.
+
+    # tflint-ignore: above_blank_line
+
+    c = [
+      1
+    ] # trivy:ignore:end-of-element
+
+    # The annotations of code that is not generated are not reported.
     # tflint-ignore: no_items
     tm_dynamic "block" {
       for_each = []
@@ -516,6 +666,11 @@ func TestGenerateHCLUnplacedAnnotations(t *testing.T) {
         a = 1
       }
     }
+    d = false ? {
+      # tflint-ignore: not_selected
+      a = 1
+    } : null
+    # tflint-ignore: end_of_content
   }
 }
 
@@ -530,17 +685,29 @@ generate_hcl "other.tf" {
 }`})
 
 	assert.EqualInts(t, 2, len(got))
-	assertHCLEquals(t, got[0].Body(), `# tflint-ignore: placed
-# tflint-ignore: placed_too
+	assertHCLEquals(t, got[0].Body(), `# tflint-ignore: placed, placed_too
 a = {
   b = 1
-}`)
+}
+c = [
+  1,
+]
+d = null`)
 
-	unplaced := got[0].UnplacedAnnotations()
-	assert.EqualInts(t, 1, len(unplaced), "unplaced annotations: %v", unplaced)
-	assert.EqualStrings(t, "# tflint-ignore: in_function", unplaced[0].Text)
-	assert.EqualStrings(t, "/stack/gen.tm", unplaced[0].Range.Path().String())
-	assert.EqualInts(t, 5, unplaced[0].Range.Start().Line())
+	var unplaced []string
+	for _, annotation := range got[0].UnplacedAnnotations() {
+		assert.EqualStrings(t, "/stack/gen.tm", annotation.Range.Path().String())
+		unplaced = append(unplaced, fmt.Sprintf("%d: %s", annotation.Range.Start().Line(), annotation.Text))
+	}
+	want := []string{
+		"5: # tflint-ignore: in_function",
+		"12: # tflint-ignore: above_blank_line",
+		"16: # trivy:ignore:end-of-element",
+		"38: # tflint-ignore: end_of_content",
+	}
+	if diff := cmp.Diff(want, unplaced); diff != "" {
+		t.Errorf("unplaced annotations (-want +got):\n%s", diff)
+	}
 
 	assert.EqualInts(t, 0, len(got[1].UnplacedAnnotations()))
 }
@@ -551,9 +718,7 @@ func (tc annotationsTestcase) run(t *testing.T) {
 		t.Parallel()
 
 		got := loadAnnotated(t, tc.layout)
-		if len(got) != 1 {
-			t.Fatalf("got %d generated files, want 1: %v", len(got), got)
-		}
+		assert.EqualInts(t, 1, len(got), "generated files: %v", got)
 		assertHCLEquals(t, got[0].Body(), tc.want)
 	})
 }

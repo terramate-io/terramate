@@ -7,10 +7,12 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -86,9 +88,10 @@ type gState struct {
 	workchan   chan *config.Tree
 
 	// unplaced has the linter annotations that are missing in the generated
-	// code, as a genhcl.UnplacedAnnotation per range string. They are collected
-	// because all stacks that a block is generated for report the same ones.
-	unplaced sync.Map
+	// code, by their range. They are collected because all stacks that a block is
+	// generated for report the same ones.
+	unplaced   map[string]genhcl.UnplacedAnnotation
+	unplacedMu sync.Mutex
 
 	registry *config.Registry
 	// Workdir -> name -> bundle
@@ -441,22 +444,29 @@ func (g *gState) loadComponentSources(root *config.Root, targetTree *config.Tree
 	return nil
 }
 
-// stackGenerate assumes cfg is a stack.
-func (g *gState) warnUnplacedAnnotations() {
-	var warnings []string
-	g.unplaced.Range(func(rng, annotation any) bool {
-		warnings = append(warnings, fmt.Sprintf(
-			"%s: linter annotation is not part of the generated code: %s",
-			rng, annotation.(genhcl.UnplacedAnnotation).Text,
-		))
-		return true
-	})
-	sort.Strings(warnings)
-	for _, warning := range warnings {
-		printer.Stderr.Warn(warning)
+func (g *gState) addUnplacedAnnotations(annotations []genhcl.UnplacedAnnotation) {
+	if len(annotations) == 0 {
+		return
+	}
+	g.unplacedMu.Lock()
+	defer g.unplacedMu.Unlock()
+	if g.unplaced == nil {
+		g.unplaced = make(map[string]genhcl.UnplacedAnnotation)
+	}
+	for _, annotation := range annotations {
+		g.unplaced[annotation.Range.String()] = annotation
 	}
 }
 
+// warnUnplacedAnnotations must be called after all stacks are generated.
+func (g *gState) warnUnplacedAnnotations() {
+	for _, rng := range slices.Sorted(maps.Keys(g.unplaced)) {
+		printer.Stderr.Warnf("%s: linter annotation is not part of the generated code: %s",
+			rng, g.unplaced[rng].Text)
+	}
+}
+
+// stackGenerate assumes cfg is a stack.
 func (g *gState) stackGenerate(
 	root *config.Root,
 	cfg *config.Tree,
@@ -530,9 +540,7 @@ func (g *gState) stackGenerate(
 		}
 
 		if genHCL, ok := file.(genhcl.HCL); ok {
-			for _, annotation := range genHCL.UnplacedAnnotations() {
-				g.unplaced.Store(annotation.Range.String(), annotation)
-			}
+			g.addUnplacedAnnotations(genHCL.UnplacedAnnotations())
 		}
 
 		body := file.Header() + file.Body()

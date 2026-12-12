@@ -376,9 +376,9 @@ type GenHCLBlock struct {
 	StackFilters []StackFilterConfig
 	// Content block.
 	Content *hcl.Block
-	// Annotations are the comments of the content block that linters read, in
-	// source order.
-	Annotations hclsyntax.Tokens
+	// Annotations are the linter annotations of the content block, in source
+	// order.
+	Annotations []LinterAnnotation
 	// Asserts represents all assert blocks
 	Asserts []AssertConfig
 

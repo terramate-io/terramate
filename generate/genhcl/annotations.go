@@ -4,10 +4,8 @@
 package genhcl
 
 import (
-	"bytes"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 
 	hhcl "github.com/terramate-io/hcl/v2"
@@ -21,26 +19,18 @@ import (
 	"github.com/terramate-io/terramate/hcl/info"
 )
 
-var (
-	// blockScoped matches the annotations that apply to the block that contains
-	// them. All others apply to the element on the same or on the next line.
-	blockScoped = regexp.MustCompile(`\b(?:checkov|bridgecrew|cortex):skip=`)
-
-	// nextLineOnly matches the annotations that must be directly above their
-	// element, with no other annotation in between.
-	nextLineOnly = regexp.MustCompile(`tflint-ignore: `)
-)
-
 // annotations places the linter annotations of a generate_hcl.content block in
 // the generated code.
 //
 // The generated code has a different layout than the content block: attributes
-// are sorted and lists are split into multiple lines. An annotation thus always
-// gets its own line above the element it belongs to, where all linters find it.
+// are sorted, and lists, objects and blocks are split into multiple lines. An
+// annotation is thus placed above the elements that start at the line it applies
+// to. An element is an attribute, a block, an item of an object or of a list, or
+// an argument of a function.
 type annotations struct {
-	tokens hclsyntax.Tokens
-	// done are the annotations that were placed or that have nothing to be
-	// placed at, by the position of their first byte.
+	all []hcl.LinterAnnotation
+	// done are the annotations that were placed or that belong to code that is
+	// not generated, by the position of their first byte.
 	done map[int]bool
 }
 
@@ -51,225 +41,256 @@ type UnplacedAnnotation struct {
 	Text  string
 }
 
-func newAnnotations(tokens hclsyntax.Tokens) *annotations {
-	return &annotations{tokens: tokens, done: make(map[int]bool, len(tokens))}
+func newAnnotations(all []hcl.LinterAnnotation) *annotations {
+	return &annotations{all: all, done: make(map[int]bool, len(all))}
 }
 
 // unplaced returns the annotations that are missing in the generated code. It
 // must be called after all of the code is generated.
 func (a *annotations) unplaced(rootdir string, origin info.Range) []UnplacedAnnotation {
 	var res []UnplacedAnnotation
-	for _, t := range a.tokens {
-		if a.done[t.Range.Start.Byte] {
+	for _, annotation := range a.all {
+		if a.done[annotation.Range.Start.Byte] {
 			continue
 		}
-		rng := t.Range
+		rng := annotation.Range
 		rng.Filename = origin.HostPath()
 		res = append(res, UnplacedAnnotation{
 			Range: info.NewRange(rootdir, rng),
-			Text:  strings.TrimSpace(string(t.Bytes)),
+			Text:  annotation.Text,
 		})
 	}
 	return res
 }
 
-// skip marks the annotations of a block that is not generated, which are the
-// ones it owns and all that are inside of it.
-func (a *annotations) skip(block *hclsyntax.Block, owned hclsyntax.Tokens) {
-	for _, t := range owned {
-		a.done[t.Range.Start.Byte] = true
-	}
-	for _, t := range a.tokens {
-		if contains(block.Range(), t) {
-			a.done[t.Range.Start.Byte] = true
+// skip marks the annotations of source code that is not generated.
+func (a *annotations) skip(rng hhcl.Range) {
+	for _, annotation := range a.all {
+		if contains(rng, annotation) || annotation.Line == rng.Start.Line {
+			a.done[annotation.Range.Start.Byte] = true
 		}
 	}
 }
 
-// element is a part of the source that annotations can belong to, which is an
-// attribute, a block, or an item of an object or a list.
-type element struct {
-	hhcl.Range
-	isBlock bool
+// above returns the annotations that go above of an element that starts at the
+// given line.
+//
+// The parentLine is the line where the element that contains it starts, or zero
+// if there is none. If both start at the same line, then the annotations are
+// already above of the parent. This is enough for Trivy, but TFLint only reads
+// them for the line of the parent, so its annotations are repeated.
+func (a *annotations) above(line, parentLine int) []hcl.LinterAnnotation {
+	var res []hcl.LinterAnnotation
+	for _, annotation := range a.all {
+		if annotation.Line == line && appliesBelow(annotation, parentLine) {
+			res = append(res, annotation)
+		}
+	}
+	return res
 }
 
-// insideOf returns the annotations inside of a block. The ones on the line that
-// the block starts at belong to the block itself, unless they are block scoped.
-func (a *annotations) insideOf(block *hclsyntax.Block) hclsyntax.Tokens {
-	body := block.Body.SrcRange
-	return a.within(body, func(t hclsyntax.Token) bool {
-		return t.Range.Start.Line > body.Start.Line || blockScoped.Match(t.Bytes)
-	})
+// appliesBelow tells if an annotation has to be placed at an element inside of
+// the element that starts at the parentLine.
+func appliesBelow(annotation hcl.LinterAnnotation, parentLine int) bool {
+	switch annotation.Kind {
+	case hcl.TFLintAnnotation:
+		return true
+	case hcl.TrivyAnnotation:
+		return annotation.Line != parentLine
+	}
+	return false
 }
 
-// ofDynamicBlock returns the annotations of a tm_dynamic block that belong to
-// the blocks it generates: the ones that go above of a generated block, and the
-// ones that go inside. Not included are the annotations in the values of its
-// attributes and in its content block, which belong to the generated elements.
-func (a *annotations) ofDynamicBlock(block *hclsyntax.Block) (above, inside hclsyntax.Tokens) {
-	var elements []element
+// ofBlock returns the annotations that apply to the block with the given body,
+// which excludes the ones in its nested blocks. They are grouped by the element
+// they go above of, with the remaining ones last.
+func (a *annotations) ofBlock(body hhcl.Range, nested []hhcl.Range, elements []hhcl.Range) [][]hcl.LinterAnnotation {
+	res := make([][]hcl.LinterAnnotation, len(elements)+1)
+	for _, annotation := range a.all {
+		isNested := func(rng hhcl.Range) bool { return contains(rng, annotation) }
+		if annotation.Kind != hcl.CheckovAnnotation ||
+			!contains(body, annotation) || slices.ContainsFunc(nested, isNested) {
+			continue
+		}
+
+		next := len(elements)
+		for i, elem := range elements {
+			if elem.End.Byte > annotation.Range.Start.Byte &&
+				(next == len(elements) || elem.Start.Byte < elements[next].Start.Byte) {
+				next = i
+			}
+		}
+		res[next] = append(res[next], annotation)
+	}
+	return res
+}
+
+// dynamicBlockAnnotations are the annotations of a tm_dynamic block that belong
+// to the blocks it generates.
+type dynamicBlockAnnotations struct {
+	above  []hcl.LinterAnnotation
+	inside []hcl.LinterAnnotation
+}
+
+// ofDynamicBlock returns the annotations for the blocks generated by a
+// tm_dynamic block. The ones that apply to its attributes, like for_each, or to
+// its content block also belong to the generated block, as these elements are not
+// part of the generated code.
+func (a *annotations) ofDynamicBlock(block *hclsyntax.Block, above []hcl.LinterAnnotation) dynamicBlockAnnotations {
+	lines := map[int]bool{}
 	for _, attr := range block.Body.Attributes {
-		elements = append(elements, element{Range: attr.Range()})
+		lines[attr.SrcRange.Start.Line] = true
 	}
+	var nested []hhcl.Range
 	for _, content := range block.Body.Blocks {
-		elements = append(elements, element{Range: content.Range(), isBlock: true})
+		lines[content.TypeRange.Start.Line] = true
+		nested = append(nested, content.Body.SrcRange)
 	}
-	owned, all := attach(a.insideOf(block), elements)
-	for _, tokens := range owned {
-		all = append(all, tokens...)
-	}
-	slices.SortFunc(all, func(x, y hclsyntax.Token) int {
-		return x.Range.Start.Byte - y.Range.Start.Byte
-	})
-	for _, t := range all {
-		if blockScoped.Match(t.Bytes) {
-			inside = append(inside, t)
-		} else {
-			above = append(above, t)
+
+	res := dynamicBlockAnnotations{above: slices.Clone(above)}
+	for _, annotation := range a.all {
+		if line := block.TypeRange.Start.Line; annotation.Line != line &&
+			lines[annotation.Line] && appliesBelow(annotation, line) {
+			res.above = append(res.above, annotation)
 		}
 	}
-	return above, inside
+	res.inside = a.ofBlock(block.Body.SrcRange, nested, nil)[0]
+	return res
 }
 
-func (a *annotations) within(rng hhcl.Range, accept func(hclsyntax.Token) bool) hclsyntax.Tokens {
-	var tokens hclsyntax.Tokens
-	for _, t := range a.tokens {
-		if contains(rng, t) && accept(t) {
-			tokens = append(tokens, t)
+func contains(rng hhcl.Range, annotation hcl.LinterAnnotation) bool {
+	return annotation.Range.Start.Byte >= rng.Start.Byte && annotation.Range.Start.Byte < rng.End.Byte
+}
+
+// place returns the tokens to write the annotations to the generated code, each
+// with its own line.
+//
+// The exception are the annotations of an element with an annotation of TFLint.
+// They all share one line, because both TFLint and Trivy only read the line above
+// of the element.
+func (a *annotations) place(list []hcl.LinterAnnotation) hclwrite.Tokens {
+	var lines, shared []string
+	hasTFLint := false
+	for _, annotation := range list {
+		a.done[annotation.Range.Start.Byte] = true
+
+		if annotation.Kind == hcl.CheckovAnnotation {
+			lines = append(lines, annotation.Text)
+			continue
 		}
+		hasTFLint = hasTFLint || annotation.Kind == hcl.TFLintAnnotation
+		shared = append(shared, annotation.Text)
+	}
+	if hasTFLint && len(shared) > 1 {
+		shared = []string{joinAnnotations(shared)}
+	}
+
+	var tokens hclwrite.Tokens
+	for _, line := range append(lines, shared...) {
+		tokens = append(tokens, newToken(hclsyntax.TokenComment, line+"\n"))
 	}
 	return tokens
 }
 
-// attach returns the annotations that belong to each of the elements, and the
-// ones that belong to none because no element comes after them.
-func attach(tokens hclsyntax.Tokens, elements []element) ([]hclsyntax.Tokens, hclsyntax.Tokens) {
-	owned := make([]hclsyntax.Tokens, len(elements))
-	if len(tokens) == 0 {
-		return owned, nil
-	}
+// tflintRules matches the rules of a TFLint annotation, in the same way as
+// TFLint does. It only reads the first annotation of a comment.
+var tflintRules = regexp.MustCompile(`tflint-ignore: ([^\n*/#]+)`)
 
-	order := make([]int, len(elements))
-	for i := range order {
-		order[i] = i
-	}
-	sort.Slice(order, func(i, j int) bool {
-		return elements[order[i]].Start.Byte < elements[order[j]].Start.Byte
-	})
-
-	var rest hclsyntax.Tokens
-	for _, t := range tokens {
-		// next is the first element that ends after the annotation.
-		next := sort.Search(len(order), func(i int) bool {
-			return elements[order[i]].End.Byte > t.Range.Start.Byte
-		})
-
-		if next < len(order) && contains(elements[order[next]].Range, t) {
-			elem := elements[order[next]]
-			belongsInside := t.Range.Start.Line > elem.Start.Line ||
-				elem.isBlock && blockScoped.Match(t.Bytes)
-			if !belongsInside {
-				owned[order[next]] = append(owned[order[next]], t)
-			}
-			continue
-		}
-
-		if next > 0 {
-			prev := elements[order[next-1]]
-			// A heredoc ends at the first column of the line that follows it.
-			if prev.End.Line == t.Range.Start.Line && prev.End.Column > 1 {
-				owned[order[next-1]] = append(owned[order[next-1]], t)
-				continue
-			}
-		}
-
-		if next < len(order) {
-			owned[order[next]] = append(owned[order[next]], t)
+// joinAnnotations joins comments to a single one that has all of the rules of
+// TFLint at the start, followed by everything else.
+func joinAnnotations(comments []string) string {
+	var rules, rest []string
+	for _, comment := range comments {
+		comment = strings.Join(strings.Fields(comment), " ")
+		if match := tflintRules.FindStringSubmatchIndex(comment); match != nil {
+			rules = append(rules, strings.TrimSpace(comment[match[2]:match[3]]))
+			rest = append(rest, comment[:match[0]], comment[match[1]:])
 		} else {
-			rest = append(rest, t)
+			rest = append(rest, comment)
 		}
 	}
-	return owned, rest
-}
 
-func contains(rng hhcl.Range, t hclsyntax.Token) bool {
-	return t.Range.Start.Byte >= rng.Start.Byte && t.Range.Start.Byte < rng.End.Byte
-}
-
-// place returns the tokens to write the annotations to the generated code.
-func (a *annotations) place(tokens hclsyntax.Tokens) hclwrite.Tokens {
-	sorted := slices.Clone(tokens)
-	slices.SortStableFunc(sorted, func(x, y hclsyntax.Token) int {
-		return boolToInt(nextLineOnly.Match(x.Bytes)) - boolToInt(nextLineOnly.Match(y.Bytes))
-	})
-
-	var placed hclwrite.Tokens
-	for _, t := range sorted {
-		a.done[t.Range.Start.Byte] = true
-
-		// Only the comments that start with # or // include the newline.
-		line := append(bytes.TrimRight(bytes.Clone(t.Bytes), "\r\n"), '\n')
-		placed = append(placed, &hclwrite.Token{Type: hclsyntax.TokenComment, Bytes: line})
+	res := "# tflint-ignore: " + strings.Join(rules, ", ")
+	for _, text := range rest {
+		if text = strings.Trim(text, "#/* "); text != "" {
+			res += " # " + text
+		}
 	}
-	return placed
-}
-
-func boolToInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
+	return res
 }
 
 // tokensForExpr returns the tokens of an expression that was evaluated from
 // orig, with the annotations inside of orig placed.
 //
-// The ownerLine is the line where the element that contains the expression
-// starts. The annotations of this line belong to the element.
+// The parentLine is the line where the element that contains the expression
+// starts, see [annotations.above].
 //
 // Evaluation replaces an expression by its value if everything in it is known,
 // in which case objects are sorted by key. That is why both expressions are
 // visited side by side, matching object items by key and list items by index.
 // Annotations in an expression that has no counterpart, like the arguments of a
 // tm_ function, can't be placed.
-func (a *annotations) tokensForExpr(orig, evaluated hhcl.Expression, ownerLine int, eval hcl.Evaluator) hclwrite.Tokens {
-	tokens := a.within(orig.Range(), func(t hclsyntax.Token) bool {
-		return t.Range.Start.Line > ownerLine
-	})
-	if len(tokens) == 0 {
+func (a *annotations) tokensForExpr(orig, evaluated hhcl.Expression, parentLine int, eval hcl.Evaluator) hclwrite.Tokens {
+	rng := orig.Range()
+	if !slices.ContainsFunc(a.all, func(annotation hcl.LinterAnnotation) bool {
+		return annotation.Line >= rng.Start.Line && annotation.Line <= rng.End.Line &&
+			appliesBelow(annotation, parentLine)
+	}) {
 		return tokensWithoutEOF(evaluated)
 	}
 
+	literal, isLiteral := evaluated.(*hclsyntax.LiteralValueExpr)
+
 	switch orig := orig.(type) {
 	case *hclsyntax.ParenthesesExpr:
-		switch evaluated := evaluated.(type) {
-		case *hclsyntax.ParenthesesExpr:
+		if isLiteral {
+			return a.tokensForExpr(orig.Expression, literal, parentLine, eval)
+		}
+		if evaluated, ok := evaluated.(*hclsyntax.ParenthesesExpr); ok {
 			res := hclwrite.Tokens{newToken(hclsyntax.TokenOParen, "(")}
-			res = append(res, a.tokensForExpr(orig.Expression, evaluated.Expression, ownerLine, eval)...)
+			res = append(res, a.tokensForExpr(orig.Expression, evaluated.Expression, parentLine, eval)...)
 			return append(res, newToken(hclsyntax.TokenCParen, ")"))
-		case *hclsyntax.LiteralValueExpr:
-			return a.tokensForExpr(orig.Expression, evaluated, ownerLine, eval)
+		}
+
+	case *hclsyntax.ConditionalExpr:
+		if isLiteral {
+			selected, other := orig.TrueResult, orig.FalseResult
+			if cond, err := eval.Eval(orig.Condition); err != nil || cond.Type() != cty.Bool {
+				break
+			} else if cond.False() {
+				selected, other = other, selected
+			}
+			res := a.tokensForExpr(selected, literal, parentLine, eval)
+			a.skip(other.Range())
+			return res
+		}
+		if evaluated, ok := evaluated.(*hclsyntax.ConditionalExpr); ok {
+			res := tokensWithoutEOF(evaluated.Condition)
+			res = append(res, newToken(hclsyntax.TokenQuestion, "?"))
+			res = append(res, a.tokensForExpr(orig.TrueResult, evaluated.TrueResult, parentLine, eval)...)
+			res = append(res, newToken(hclsyntax.TokenColon, ":"))
+			return append(res, a.tokensForExpr(orig.FalseResult, evaluated.FalseResult, parentLine, eval)...)
 		}
 
 	case *hclsyntax.FunctionCallExpr:
-		if evaluated, ok := evaluated.(*hclsyntax.FunctionCallExpr); ok {
-			return a.tokensForFuncall(orig, evaluated, ownerLine, eval)
+		if evaluated, ok := evaluated.(*hclsyntax.FunctionCallExpr); ok && len(evaluated.Args) == len(orig.Args) {
+			return a.tokensForFuncall(orig, evaluated, parentLine, eval)
 		}
 
 	case *hclsyntax.TupleConsExpr:
 		if items, ok := tupleItems(evaluated); ok && len(items) == len(orig.Exprs) {
-			return a.tokensForTuple(orig, items, tokens, eval)
+			return a.tokensForTuple(orig, items, parentLine, eval)
 		}
 
 	case *hclsyntax.ObjectConsExpr:
 		if items, ok := objectItems(orig, evaluated, eval); ok {
-			return a.tokensForObject(orig, items, tokens, eval)
+			return a.tokensForObject(orig, items, parentLine, eval)
 		}
 	}
 	return tokensWithoutEOF(evaluated)
 }
 
-func (a *annotations) tokensForFuncall(orig, evaluated *hclsyntax.FunctionCallExpr, ownerLine int, eval hcl.Evaluator) hclwrite.Tokens {
+func (a *annotations) tokensForFuncall(orig, evaluated *hclsyntax.FunctionCallExpr, parentLine int, eval hcl.Evaluator) hclwrite.Tokens {
 	res := hclwrite.Tokens{
 		newToken(hclsyntax.TokenIdent, evaluated.Name),
 		newToken(hclsyntax.TokenOParen, "("),
@@ -278,7 +299,16 @@ func (a *annotations) tokensForFuncall(orig, evaluated *hclsyntax.FunctionCallEx
 		if i > 0 {
 			res = append(res, newToken(hclsyntax.TokenComma, ","))
 		}
-		res = append(res, a.tokensForExpr(orig.Args[i], arg, ownerLine, eval)...)
+		line := orig.Args[i].Range().Start.Line
+		// Arguments stay on the line of the function, unless there is an
+		// annotation to place.
+		if line != parentLine {
+			if above := a.place(a.above(line, parentLine)); len(above) > 0 {
+				res = append(res, newToken(hclsyntax.TokenNewline, "\n"))
+				res = append(res, above...)
+			}
+		}
+		res = append(res, a.tokensForExpr(orig.Args[i], arg, line, eval)...)
 	}
 	if evaluated.ExpandFinal {
 		res = append(res, newToken(hclsyntax.TokenEllipsis, "..."))
@@ -286,87 +316,35 @@ func (a *annotations) tokensForFuncall(orig, evaluated *hclsyntax.FunctionCallEx
 	return append(res, newToken(hclsyntax.TokenCParen, ")"))
 }
 
-func (a *annotations) tokensForTuple(orig *hclsyntax.TupleConsExpr, items []hhcl.Expression, tokens hclsyntax.Tokens, eval hcl.Evaluator) hclwrite.Tokens {
-	elements := make([]element, len(orig.Exprs))
-	for i, expr := range orig.Exprs {
-		elements[i] = element{Range: expr.Range()}
-	}
-	owned, rest := attach(tokens, elements)
-
+func (a *annotations) tokensForTuple(orig *hclsyntax.TupleConsExpr, items []hhcl.Expression, parentLine int, eval hcl.Evaluator) hclwrite.Tokens {
 	res := hclwrite.Tokens{newToken(hclsyntax.TokenOBrack, "["), newToken(hclsyntax.TokenNewline, "\n")}
 	for i, item := range items {
-		res = append(res, a.place(owned[i])...)
-		res = append(res, a.tokensForExpr(orig.Exprs[i], item, elements[i].Start.Line, eval)...)
+		line := orig.Exprs[i].Range().Start.Line
+		res = append(res, a.place(a.above(line, parentLine))...)
+		res = append(res, a.tokensForExpr(orig.Exprs[i], item, line, eval)...)
 		res = append(res, newToken(hclsyntax.TokenComma, ","), newToken(hclsyntax.TokenNewline, "\n"))
 	}
-	res = append(res, a.place(rest)...)
 	return append(res, newToken(hclsyntax.TokenCBrack, "]"))
 }
 
-func (a *annotations) tokensForObject(orig *hclsyntax.ObjectConsExpr, items []objectItem, tokens hclsyntax.Tokens, eval hcl.Evaluator) hclwrite.Tokens {
-	elements := objectElements(orig)
-	owned, rest := attach(tokens, elements)
-
+func (a *annotations) tokensForObject(orig *hclsyntax.ObjectConsExpr, items []objectItem, parentLine int, eval hcl.Evaluator) hclwrite.Tokens {
 	res := hclwrite.Tokens{newToken(hclsyntax.TokenOBrace, "{"), newToken(hclsyntax.TokenNewline, "\n")}
 	for _, item := range items {
-		res = append(res, a.place(owned[item.origin])...)
+		above, value := a.tokensForItem(orig.Items[item.origin], item.value, parentLine, eval)
+		res = append(res, above...)
 		res = append(res, item.key...)
 		res = append(res, newToken(hclsyntax.TokenEqual, "="))
-		res = append(res, a.tokensForExpr(
-			orig.Items[item.origin].ValueExpr, item.value, elements[item.origin].Start.Line, eval,
-		)...)
+		res = append(res, value...)
 		res = append(res, newToken(hclsyntax.TokenNewline, "\n"))
 	}
-	res = append(res, a.place(rest)...)
 	return append(res, newToken(hclsyntax.TokenCBrace, "}"))
 }
 
-// dynamicAttributes places the annotations inside of the tm_dynamic.attributes
-// object.
-type dynamicAttributes struct {
-	notes *annotations
-	eval  hcl.Evaluator
-
-	items    []hclsyntax.ObjectConsItem
-	elements []element
-	origins  map[string]int
-	owned    []hclsyntax.Tokens
-	rest     hclsyntax.Tokens
-}
-
-func (a *annotations) ofDynamicAttributes(attr *hclsyntax.Attribute, eval hcl.Evaluator) dynamicAttributes {
-	res := dynamicAttributes{notes: a, eval: eval}
-	tokens := a.within(attr.Expr.Range(), func(t hclsyntax.Token) bool {
-		return t.Range.Start.Line > attr.SrcRange.Start.Line
-	})
-	obj, ok := attr.Expr.(*hclsyntax.ObjectConsExpr)
-	if !ok || len(tokens) == 0 {
-		return res
-	}
-	res.items = obj.Items
-	res.elements = objectElements(obj)
-	res.origins = objectKeys(obj, eval)
-	res.owned, res.rest = attach(tokens, res.elements)
-	return res
-}
-
-// tokensForItem returns the annotations that go above of the item with the given
-// key, and the tokens of its evaluated value.
-func (d dynamicAttributes) tokensForItem(key string, evaluated hhcl.Expression) (above, value hclwrite.Tokens) {
-	i, ok := d.origins[key]
-	if !ok {
-		return nil, tokensWithoutEOF(evaluated)
-	}
-	return d.notes.place(d.owned[i]),
-		d.notes.tokensForExpr(d.items[i].ValueExpr, evaluated, d.elements[i].Start.Line, d.eval)
-}
-
-func objectElements(obj *hclsyntax.ObjectConsExpr) []element {
-	elements := make([]element, len(obj.Items))
-	for i, item := range obj.Items {
-		elements[i] = element{Range: hhcl.RangeBetween(item.KeyExpr.Range(), item.ValueExpr.Range())}
-	}
-	return elements
+// tokensForItem returns the annotations that go above of an object item, and the
+// tokens of its evaluated value.
+func (a *annotations) tokensForItem(orig hclsyntax.ObjectConsItem, evaluated hhcl.Expression, parentLine int, eval hcl.Evaluator) (above, value hclwrite.Tokens) {
+	line := orig.KeyExpr.Range().Start.Line
+	return a.place(a.above(line, parentLine)), a.tokensForExpr(orig.ValueExpr, evaluated, line, eval)
 }
 
 // tupleItems returns the items of an evaluated tuple.
@@ -379,7 +357,8 @@ func tupleItems(evaluated hhcl.Expression) ([]hhcl.Expression, bool) {
 		}
 		return items, true
 	case *hclsyntax.LiteralValueExpr:
-		if !evaluated.Val.Type().IsTupleType() {
+		// Conditionals convert tuples to lists if their branches differ.
+		if typ := evaluated.Val.Type(); evaluated.Val.IsNull() || !typ.IsTupleType() && !typ.IsListType() {
 			return nil, false
 		}
 		for it := evaluated.Val.ElementIterator(); it.Next(); {
@@ -413,7 +392,8 @@ func objectItems(orig *hclsyntax.ObjectConsExpr, evaluated hhcl.Expression, eval
 		}
 		return items, true
 	case *hclsyntax.LiteralValueExpr:
-		if !evaluated.Val.Type().IsObjectType() {
+		// Conditionals convert objects to maps if their branches differ.
+		if typ := evaluated.Val.Type(); evaluated.Val.IsNull() || !typ.IsObjectType() && !typ.IsMapType() {
 			return nil, false
 		}
 		origins := objectKeys(orig, eval)
