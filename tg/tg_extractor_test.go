@@ -4249,6 +4249,58 @@ locals {
 	}
 }
 
+// In the JSON syntax, a block that no fact comes from is an attribute.
+func TestExtractorFailsOnAValueThatNoFactNeedsInJSON(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		config  string
+		wantErr bool
+	}{
+		{
+			name:    "exclude",
+			config:  `"exclude": {"if": "${file(\"missing.txt\")}", "actions": ["all"]}`,
+			wantErr: true,
+		},
+		{
+			name: "errors",
+			config: `"errors": {"retry": {"a": {"retryable_errors": ["${file(\"missing.txt\")}"],` +
+				` "max_attempts": 1, "sleep_interval_sec": 1}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "locals",
+			config:  `"locals": {"a": "${file(\"missing.txt\")}"}`,
+			wantErr: true,
+		},
+		{
+			name:   "exclude that does not fail",
+			config: `"exclude": {"if": false, "actions": ["all"]}`,
+		},
+		{
+			name:   "inputs",
+			config: `"inputs": {"a": "${file(\"missing.txt\")}"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree([]string{
+				`f:app/terragrunt.hcl.json:{"terraform": {"source": "https://some.etc/prj"}, ` + tc.config + `}`,
+			})
+			_, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl.json", false)
+			if tc.wantErr {
+				assert.IsTrue(t, err != nil && strings.Contains(err.Error(), "missing.txt"),
+					"want an error that names missing.txt, got %v", err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.IsTrue(t, isModule, "the configuration is a module")
+		})
+	}
+}
+
 // A file that fails on its own is no error if a module includes it, or reads
 // or locates it to load: it is then a part of that module. Its functions can
 // need the directory of the module. A file that only the inputs read is not.

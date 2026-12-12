@@ -1552,6 +1552,11 @@ exclude {
   actions = ["all"]
 }
 `,
+				`f:exclude-json/terragrunt.hcl.json:{
+  "terraform": {"source": "https://some.etc/prj"},
+  "exclude": {"if": "${file(\"missing.txt\")}", "actions": ["all"]}
+}
+`,
 				`f:errors/terragrunt.hcl:` + prjSource + `
 errors {
   retry "a" {

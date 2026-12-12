@@ -65,6 +65,15 @@ func (s *scope) checkOwnValues() error {
 			return failedValue(attr, "local."+attr.Name, l.reasons)
 		}
 	}
+	// In the JSON syntax, the blocks that no fact comes from are attributes.
+	for _, attr := range sortedAttrs(s.file.body) {
+		if _, ok := evaluatedBlocks[attr.Name]; !ok {
+			continue
+		}
+		if _, reasons, _, failed := s.evalFailing(attr.Expr); failed {
+			return failedValue(attr, attr.Name, reasons)
+		}
+	}
 	for _, block := range s.file.body.Blocks {
 		if _, ok := evaluatedBlocks[block.Type]; !ok {
 			continue
