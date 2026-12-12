@@ -4328,8 +4328,21 @@ func TestScanModulesWithAFileThatFailsOnItsOwn(t *testing.T) {
 			config: `locals { root = file("../../terragrunt.hcl") }`,
 		},
 		{
+			name:   "included by a configuration that a local reads",
+			config: `locals { cfg = read_terragrunt_config("../cfg/cfg.hcl") }`,
+		},
+		{
+			name:   "included by a configuration that another one reads",
+			config: `locals { cfg = read_terragrunt_config("../cfg/outer.hcl") }`,
+		},
+		{
 			name:    "read by the inputs",
 			config:  `inputs = { root = file("../../terragrunt.hcl") }`,
+			wantErr: true,
+		},
+		{
+			name:    "included by a configuration that the inputs read",
+			config:  `inputs = { name = read_terragrunt_config("../cfg/cfg.hcl").locals.name }`,
 			wantErr: true,
 		},
 		{
@@ -4343,6 +4356,15 @@ func TestScanModulesWithAFileThatFailsOnItsOwn(t *testing.T) {
 			s.BuildTree([]string{
 				`f:prj/terragrunt.hcl:locals { env = find_in_parent_folders("env.hcl") }`,
 				`f:prj/dev/env.hcl:`,
+				`f:prj/dev/cfg/cfg.hcl:include "root" {
+  path = "../../terragrunt.hcl"
+}
+
+locals {
+  name = "cfg"
+}
+`,
+				`f:prj/dev/cfg/outer.hcl:locals { cfg = read_terragrunt_config("cfg.hcl") }`,
 				"f:prj/dev/app/terragrunt.hcl:" + prjSource + tc.config,
 			})
 			modules, err := tg.ScanModules(s.RootDir(), project.NewPath("/"), true)

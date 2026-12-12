@@ -77,8 +77,8 @@ type (
 		Warnings []Warning `json:"-"`
 
 		// FilesProcessed are the files that are a part of the configuration
-		// of the module: the files that it includes, and the ones that it
-		// reads to load.
+		// of the module: the files that it includes, the ones that it reads
+		// to load, and the ones that the configurations among those include.
 		FilesProcessed map[string]struct{}
 	}
 

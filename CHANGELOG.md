@@ -47,7 +47,7 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
     A value on which Terragrunt fails, e.g. a local that reads a missing file, is an error, as before.
   - A relative path in `file()` resolves against the directory of the file that contains the call, as in Terragrunt.
   - A `dependency` block that overrides an included block by name only counts with its own path.
-  - A Terragrunt configuration that cannot be read is an error, unless a module includes it or reads it to load.
+  - A Terragrunt configuration that cannot be read is an error, unless a module includes it or reads it to load, directly or through a configuration that it reads to load.
   - `find_in_parent_folders()` also searches above the project root, as in Terragrunt. Files found there are not tracked and a warning is shown.
 - Change detection and the dependency flags of `list` and `run` no longer fail on a cycle of Terragrunt dependencies.
   `terramate create --all-terragrunt` still reports it.

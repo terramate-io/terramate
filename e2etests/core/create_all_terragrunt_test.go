@@ -84,6 +84,34 @@ locals {
 			},
 		},
 		{
+			// The shared file fails on its own, but it is a part of the
+			// module that reads the configuration that includes it.
+			name: "terragrunt module that reads a configuration with an include that fails on its own",
+			layout: []string{
+				`f:shared/terragrunt.hcl:locals {
+  env = find_in_parent_folders("env.hcl")
+}
+`,
+				`f:live/env.hcl:`,
+				`f:live/cfg/cfg.hcl:include "shared" {
+  path = "../../shared/terragrunt.hcl"
+}
+`,
+				`f:live/app/terragrunt.hcl:terraform {
+  source = "github.com/some/repo"
+}
+
+locals {
+  cfg = read_terragrunt_config("../cfg/cfg.hcl")
+}
+`,
+			},
+			want: RunExpected{
+				Stdout: nljoin("Created stack /live/app"),
+			},
+			wantOrder: []string{"live/app"},
+		},
+		{
 			// Terragrunt removed the inputs of a dependency in 1.0.
 			name: "terragrunt module that uses the inputs of a dependency",
 			layout: []string{

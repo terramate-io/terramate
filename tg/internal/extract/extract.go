@@ -58,7 +58,8 @@ type Facts struct {
 	Reads []string
 
 	// LoadReads are the ones of Reads that the values read that Terragrunt
-	// evaluates to load the configuration. Reads also has the ones of the
+	// evaluates to load the configuration, and the files that the
+	// configurations among them include. Reads also has the ones of the
 	// values that it evaluates to run the unit, like the inputs.
 	LoadReads []string
 
@@ -479,7 +480,7 @@ func (x *Extractor) load(cfgfile string, env Env, opts loadOptions) (*Facts, *ru
 	if err := child.checkValues(); err != nil {
 		return nil, r, err
 	}
-	facts.LoadReads = r.sortedReads()
+	facts.LoadReads = r.loadReads()
 	facts.Includes = child.sweepConfig()
 	// A sweep can read more configurations, which are swept in turn.
 	for i := 0; i < len(r.readConfigsToSweep); i++ {
@@ -783,6 +784,23 @@ func (r *run) sortedAbsent() []string {
 	}
 	sort.Strings(absent)
 	return absent
+}
+
+// loadReads returns the files that are read so far, and the ones that the
+// configurations among them include, which are only recorded as reads once the
+// configurations are swept.
+func (r *run) loadReads() []string {
+	reads := r.sortedReads()
+	for _, read := range r.readConfigsToSweep {
+		if read.scope == nil {
+			continue
+		}
+		for _, inc := range read.scope.includes {
+			reads = append(reads, inc.path)
+		}
+	}
+	slices.Sort(reads)
+	return slices.Compact(reads)
 }
 
 func (r *run) sortedReads() []string {
