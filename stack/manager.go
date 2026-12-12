@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/rs/zerolog/log"
 	"github.com/terramate-io/terramate/config"
@@ -36,6 +37,9 @@ type (
 			stacks       []Entry
 			stacksMap    map[string]Entry
 			changedFiles map[string]project.Paths // gitBaseRef -> changed files
+
+			// changedSets are the changed files of a gitBaseRef as a set.
+			changedSets map[string]cachedChangedSet
 		}
 	}
 
@@ -427,7 +431,7 @@ rangeStacks:
 			// terragrunt module is not a root module
 			continue
 		}
-		changed, why, err := m.tgModuleChanged(stack, tgMod, cfg.BaseRef, stackSet, modCache)
+		changed, why, err := m.tgModuleChanged(stack, tgMod, cfg.BaseRef, stackSet, map[project.Path]struct{}{}, modCache)
 		if err != nil {
 			return nil, errors.E(ErrListChanged, err, "checking if Terragrunt module changes")
 		}
@@ -830,13 +834,52 @@ func (m *Manager) changedFiles(gitBaseRef string, dirtyFiles ...project.Path) (p
 	return m.cache.changedFiles[gitBaseRef], nil
 }
 
+// changedSet is a set of changed files.
+type changedSet map[project.Path]struct{}
+
+// cachedChangedSet is a changedSet of the first n changed files.
+type cachedChangedSet struct {
+	n   int
+	set changedSet
+}
+
+// changedSet returns the changed files as a set. It is built once for the
+// changed files that are known.
+func (m *Manager) changedSet(gitBaseRef string) (changedSet, error) {
+	files, err := m.changedFiles(gitBaseRef)
+	if err != nil {
+		return nil, err
+	}
+	if cached, ok := m.cache.changedSets[gitBaseRef]; ok && cached.n == len(files) {
+		return cached.set, nil
+	}
+	set := make(changedSet, len(files))
+	for _, file := range files {
+		set[file] = struct{}{}
+	}
+	if m.cache.changedSets == nil {
+		m.cache.changedSets = map[string]cachedChangedSet{}
+	}
+	m.cache.changedSets[gitBaseRef] = cachedChangedSet{n: len(files), set: set}
+	return set, nil
+}
+
+// tgModuleChanged tells if the Terragrunt module changed, and why. The modules
+// in visited are not checked again: a module can depend on its own directory,
+// and modules can depend on the directories of each other.
 func (m *Manager) tgModuleChanged(
 	stack *config.Stack, tgMod *tg.Module, gitBaseRef string, stackSet map[project.Path]Entry,
-	modCache moduleChangeCache,
+	visited map[project.Path]struct{}, modCache moduleChangeCache,
 ) (changed bool, why string, err error) {
+	if _, ok := visited[tgMod.Path]; ok {
+		return false, "", nil
+	}
+	visited[tgMod.Path] = struct{}{}
+
 	tfMod := tf.Module{Source: tgMod.Source}
 	if tfMod.IsLocal() {
-		changed, why, err := m.tfModuleChanged(tfMod, project.AbsPath(m.root.HostDir(), tgMod.Path.String()), gitBaseRef, modCache)
+		modDir := project.AbsPath(m.root.HostDir(), tgMod.Path.String())
+		changed, why, err := m.tfModuleChanged(tfMod, modDir, gitBaseRef, modCache)
 		if err != nil {
 			return false, "", errors.E(ErrListChanged, err, "checking if Terraform module changes (in Terragrunt context)")
 		}
@@ -867,23 +910,28 @@ func (m *Manager) tgModuleChanged(
 		}
 
 		depAbsPath := project.AbsPath(m.root.HostDir(), dep.String())
-		// if the dep is a directory, check if it changed
 		info, err := os.Lstat(depAbsPath)
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
+		// A path below a file does not exist either.
+		missing := errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+		if err != nil && !missing {
 			return false, "", errors.E(ErrListChanged, "checking if Terragrunt module changes", err)
 		}
-		if !info.IsDir() {
+		if err == nil && !info.IsDir() {
 			// if it's not a directory, then if changed it shall have been detected by the changedFiles.
+			// A symbolic link is not followed: a change below its target
+			// does not change the module.
 			continue
 		}
 
+		// The dep is a directory, or it is gone. If it is gone, it was a
+		// directory if a file in it changed: its last file was deleted.
 		for _, file := range changedFiles {
 			if file.HasDirPrefix(dep.String()) {
 				return true, fmt.Sprintf("module %q changed because %q changed", tgMod.Path, dep), nil
 			}
+		}
+		if missing {
+			continue
 		}
 
 		// if the dep is a another Terragrunt module, check if it changed
@@ -897,7 +945,7 @@ func (m *Manager) tgModuleChanged(
 				continue
 			}
 
-			changed, why, err := m.tgModuleChanged(stack, depTgMod, gitBaseRef, stackSet, modCache)
+			changed, why, err := m.tgModuleChanged(stack, depTgMod, gitBaseRef, stackSet, visited, modCache)
 			if err != nil {
 				return false, "", errors.E(ErrListChanged, "checking if Terragrunt module changes", err)
 			}
@@ -907,7 +955,42 @@ func (m *Manager) tgModuleChanged(
 		}
 	}
 
+	// A file that the module looks for and that does not exist changed if
+	// it was added or deleted. Then the module reads another file.
+	if len(tgMod.Absent) > 0 {
+		changed, err := m.changedSet(gitBaseRef)
+		if err != nil {
+			return false, "", err
+		}
+		for _, path := range tgMod.Absent {
+			if _, ok := changed[path]; ok {
+				return true, fmt.Sprintf("module %q changed because %q, which it looks for, was added or deleted", tgMod.Path, path), nil
+			}
+		}
+	}
+
+	// A file whose path cannot be determined is not tracked, as before
+	// Terramate read Terragrunt configurations itself.
+	for _, read := range tgMod.UndeterminedReads {
+		log.Debug().
+			Stringer("module", tgMod.Path).
+			Str("position", m.undeterminedReadPosition(read)).
+			Str("reason", read.Reason).
+			Msg("Terragrunt module reads a file whose path cannot be determined; it is not tracked.")
+	}
+
 	return false, "", nil
+}
+
+// undeterminedReadPosition returns the place of the read in the
+// configuration, with the file as a path of the project if it is in it.
+func (m *Manager) undeterminedReadPosition(read tg.UndeterminedRead) string {
+	file := read.Range.Filename
+	rootdir := m.root.HostDir()
+	if file == rootdir || strings.HasPrefix(file, rootdir+string(filepath.Separator)) {
+		file = project.PrjAbsPath(rootdir, file).String()
+	}
+	return fmt.Sprintf("%s:%d,%d", file, read.Range.Start.Line, read.Range.Start.Column)
 }
 
 // listChangedFiles lists all changed files in the dir directory.

@@ -8,6 +8,7 @@ package git_test
 import (
 	"errors"
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -603,4 +604,28 @@ func assertEqualRemotes(t *testing.T, got []git.Remote, want []git.Remote) {
 
 func init() {
 	zerolog.SetGlobalLevel(zerolog.Disabled)
+}
+
+func TestHasRemotesIgnoresKeysThatOnlyMentionRemotes(t *testing.T) {
+	t.Parallel()
+
+	repodir := mkOneCommitRepo(t)
+	gw := test.NewGitWrapper(t, repodir, []string{})
+
+	// A conditional include on the URL of a remote is a key that contains
+	// "remote." but configures no remote.
+	cmd := exec.Command("git", "config", "includeIf.hasconfig:remote.*.url:https://example.com/**.path", "other.gitconfig")
+	cmd.Dir = repodir
+	out, err := cmd.CombinedOutput()
+	assert.NoError(t, err, "git config: %s", out)
+
+	has, _ := gw.HasRemotes()
+	assert.IsTrue(t, !has, "want no remotes")
+
+	remoteDir := test.EmptyRepo(t, true)
+	assert.NoError(t, gw.RemoteAdd("origin", remoteDir))
+
+	has, err = gw.HasRemotes()
+	assert.NoError(t, err)
+	assert.IsTrue(t, has, "want a remote")
 }

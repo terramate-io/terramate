@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"github.com/madlambda/spells/assert"
 
 	"github.com/terramate-io/terramate/errors"
 	"github.com/terramate-io/terramate/project"
@@ -17,21 +18,58 @@ import (
 	"github.com/terramate-io/terramate/tg"
 )
 
+type want struct {
+	err     error
+	modules tg.Modules
+}
+
+type testcase struct {
+	name       string
+	layout     []string
+	basedir    project.Path
+	ignoreDeps bool
+	want       want
+}
+
 func TestTerragruntScanModules(t *testing.T) {
 	t.Parallel()
-	type want struct {
-		err     error
-		modules tg.Modules
+	for _, tc := range append(scanTestcases(), extractorTestcases()...) {
+		runScanTestcase(t, tc)
 	}
-	type testcase struct {
-		name       string
-		layout     []string
-		basedir    project.Path
-		ignoreDeps bool
-		want       want
-	}
+}
 
-	for _, tc := range []testcase{
+func runScanTestcase(t *testing.T, tc testcase) {
+	t.Run(tc.name, func(t *testing.T) {
+		s := sandbox.New(t)
+		s.BuildTree(tc.layout)
+		basedir := tc.basedir
+		if basedir.String() == "" {
+			basedir = project.NewPath("/")
+		}
+		modules, err := tg.ScanModules(s.RootDir(), basedir, !tc.ignoreDeps)
+		errtest.Assert(t, err, tc.want.err)
+		if err != nil {
+			return
+		}
+		if diff := cmp.Diff(modules, tc.want.modules,
+			cmpopts.IgnoreFields(tg.Module{}, "FilesProcessed"),
+			// TestExtractorRecordsTheFilesThatAreNotFound checks the files
+			// that are looked for and not found.
+			cmpopts.IgnoreFields(tg.Module{}, "Absent"),
+			// TestExtractorTakesFeatureFlagsFromTheEnvironment checks the
+			// environment variables that a module looks up.
+			cmpopts.IgnoreFields(tg.Module{}, "Env", "RunsCommands"),
+			// TestExtractorWarnsAboutNullConfigPaths checks the warnings.
+			cmpopts.IgnoreFields(tg.Module{}, "Warnings"),
+			cmpopts.IgnoreFields(tg.UndeterminedRead{}, "Range"),
+			cmpopts.EquateComparable(project.Path{}), cmpopts.IgnoreUnexported(tg.Module{})); diff != "" {
+			assert.IsTrue(t, false, "Diff (want [+], got [-]): %s", diff)
+		}
+	})
+}
+
+func scanTestcases() []testcase {
+	return []testcase{
 		{
 			name: "no terragrunt files",
 		},
@@ -48,11 +86,19 @@ func TestTerragruntScanModules(t *testing.T) {
 			},
 		},
 		{
-			name: "invalid configuration",
+			// Terramate reads only what it needs, so it accepts an attribute
+			// that a version of Terragrunt does not know.
+			name: "terraform block with an unknown attribute",
 			layout: []string{
 				`f:terragrunt.hcl:` + Block("terraform",
 					Str("unknown", "unknown field"),
 				).String(),
+			},
+		},
+		{
+			name: "configuration with a syntax error",
+			layout: []string{
+				`f:terragrunt.hcl:terraform {`,
 			},
 			want: want{
 				err: errors.E(tg.ErrParsing),
@@ -925,26 +971,6 @@ func TestTerragruntScanModules(t *testing.T) {
 				},
 			},
 		},
-	} {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			s := sandbox.New(t)
-			s.BuildTree(tc.layout)
-			basedir := tc.basedir
-			if basedir.String() == "" {
-				basedir = project.NewPath("/")
-			}
-			modules, err := tg.ScanModules(s.RootDir(), basedir, !tc.ignoreDeps)
-			errtest.Assert(t, err, tc.want.err)
-			if err != nil {
-				return
-			}
-			if diff := cmp.Diff(modules, tc.want.modules,
-				cmpopts.IgnoreFields(tg.Module{}, "FilesProcessed"),
-				cmpopts.EquateComparable(project.Path{}), cmpopts.IgnoreUnexported(tg.Module{})); diff != "" {
-				t.Errorf("Diff (want [+], got [-]): %s", diff)
-			}
-		})
 	}
 }
 
