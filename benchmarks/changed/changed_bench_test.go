@@ -131,6 +131,75 @@ func BenchmarkChangeDetectionTFAndTG(b *testing.B) {
 	}
 }
 
+// BenchmarkChangeDetectionSharedModules measures stacks that all call the
+// same chain of local modules, which change detection checks for each stack.
+func BenchmarkChangeDetectionSharedModules(b *testing.B) {
+	const (
+		nstacks     = 200
+		nfiles      = 10
+		deepestMod  = "modules/f"
+		unrelated   = "docs/README.md"
+		wantChanged = nstacks
+	)
+
+	// a calls b and c, b and c call d, c also calls e, d calls f.
+	calls := map[string][]string{
+		"a": {"b", "c"},
+		"b": {"d"},
+		"c": {"d", "e"},
+		"d": {"f"},
+		"e": nil,
+		"f": nil,
+	}
+
+	for _, bc := range []struct {
+		name   string
+		change string
+		want   int
+	}{
+		{name: "unrelated change", change: unrelated, want: 0},
+		{name: "deepest module changed", change: deepestMod + "/main.tf", want: wantChanged},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			s := sandbox.New(b)
+			layout := []string{"f:" + unrelated + ":# docs"}
+			for mod, called := range calls {
+				for i := 0; i < nfiles; i++ {
+					layout = append(layout, fmt.Sprintf("f:modules/%s/r%d.tf:%s", mod, i,
+						Block("resource", Labels("null_resource", fmt.Sprintf("r%d", i))).String()))
+				}
+				main := Doc()
+				for _, c := range called {
+					main.AddBlock(Block("module", Labels(c), Str("source", "../"+c)))
+				}
+				layout = append(layout, fmt.Sprintf("f:modules/%s/main.tf:%s", mod, main.String()))
+			}
+			for i := 0; i < nstacks; i++ {
+				layout = append(layout, fmt.Sprintf("s:stacks/stack-%d", i))
+				layout = append(layout, fmt.Sprintf("f:stacks/stack-%d/main.tf:%s", i, Block("module",
+					Labels("a"),
+					Str("source", "../../modules/a"),
+				).String()))
+			}
+			s.BuildTree(layout)
+			s.Git().CommitAll("create repo")
+			s.Git().Push("main")
+			s.Git().CheckoutNew("change")
+			test.WriteFile(b, s.RootDir(), bc.change, "# modified")
+			s.Git().CommitAll("change")
+
+			manager := stack.NewGitAwareManager(s.Config(), s.Git().Unwrap())
+
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				report, err := manager.ListChanged(stack.ChangeConfig{BaseRef: "origin/main"})
+				assert.NoError(b, err)
+				assert.EqualInts(b, bc.want, len(report.Stacks))
+			}
+		})
+	}
+}
+
 func init() {
 	zerolog.SetGlobalLevel(zerolog.Disabled)
 }
