@@ -36,9 +36,8 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
 - Add reading Terragrunt configurations in the environment that `terramate run` runs Terragrunt with.
   - This covers `terramate.config.run.env`, `TG_FEATURE`, `TG_SOURCE`, `TG_SOURCE_MAP` and the `--feature` flags of the command.
   - A configuration that fails in that environment, or whose environment fails to evaluate, is read in the environment of Terramate, as before.
-- Add support for linter annotations in `generate_hcl` blocks and `.tmgen` files.
-  - Comments with a `tflint-ignore`, `trivy:ignore`, `tfsec:ignore` or `checkov:skip` annotation are now part of the generated code. Other comments are still left out.
-    Files that are generated from code with such an annotation change once and need to be generated again.
+- Add `terramate.config.generate.hcl_linter_annotations` option to keep linter annotations of `generate_hcl` blocks and `.tmgen` files in the generated code. It is disabled by default.
+  - It keeps comments with a `tflint-ignore`, `trivy:ignore`, `tfsec:ignore` or `checkov:skip` annotation. Other comments are still left out.
   - An annotation is placed above the code it applies to. It is repeated if TFLint needs it in multiple lines, and annotations for TFLint and Trivy are combined to a single comment.
   - `terramate generate` shows a warning for an annotation that has no place in the generated code, e.g. inside of the arguments of a `tm_` function or above a blank line.
   - The `tflint-ignore-file` annotation is not supported yet.

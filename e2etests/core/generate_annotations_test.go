@@ -20,6 +20,14 @@ func TestGenerateWarnsOnceAboutUnplacedAnnotations(t *testing.T) {
 	s.BuildTree([]string{
 		"s:stacks/a",
 		"s:stacks/b",
+		`f:terramate.tm:terramate {
+  config {
+    generate {
+      hcl_linter_annotations = true
+    }
+  }
+}
+`,
 		`f:stacks/gen.tm:generate_hcl "main.tf" {
   content {
     # tflint-ignore: placed

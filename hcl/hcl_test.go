@@ -994,6 +994,34 @@ func TestHCLParserRootConfig(t *testing.T) {
 			},
 		},
 		{
+			name: "terramate.config.generate.hcl_linter_annotations = true",
+			input: []cfgfile{
+				{
+					filename: "cfg.tm",
+					body: `
+						terramate {
+							config {
+								generate {
+									hcl_linter_annotations = true
+								}
+							}
+						}
+					`,
+				},
+			},
+			want: want{
+				config: hcl.Config{
+					Terramate: &hcl.Terramate{
+						Config: &hcl.RootConfig{
+							Generate: &hcl.GenerateRootConfig{
+								HCLLinterAnnotations: true,
+							},
+						},
+					},
+				},
+			},
+		},
+		{
 			name: "terramate.config.change_detection.terragrunt.enabled = auto",
 			input: []cfgfile{
 				{
@@ -1406,6 +1434,29 @@ func TestHCLParserMultipleErrors(t *testing.T) {
 				errs: []error{
 					errors.E(hcl.ErrTerramateSchema,
 						Mkrange("tm.tm", Start(5, 42, 92), End(5, 43, 93))),
+				},
+			},
+		},
+		{
+			name: "terramate.config.generate.hcl_linter_annotations is not a bool -- fail",
+			input: []cfgfile{
+				{
+					filename: "tm.tm",
+					body: `
+					terramate {
+						config {
+							generate {
+								hcl_linter_annotations = 1
+							}
+						}
+					}
+					`,
+				},
+			},
+			want: want{
+				errs: []error{
+					errors.E(hcl.ErrTerramateSchema,
+						Mkrange("tm.tm", Start(5, 34, 84), End(5, 35, 85))),
 				},
 			},
 		},

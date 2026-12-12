@@ -712,6 +712,34 @@ d = null`)
 	assert.EqualInts(t, 0, len(got[1].UnplacedAnnotations()))
 }
 
+func TestGenerateHCLAnnotationsAreOptIn(t *testing.T) {
+	t.Parallel()
+
+	for name, layout := range map[string][]string{
+		"by default": nil,
+		"disabled":   {linterAnnotationsConfig(false)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got := loadGenHCL(t, append(layout, `f:stack/gen.tm:generate_hcl "main.tf" {
+  content {
+    # tflint-ignore: on_a
+    a = tm_merge({
+      # tflint-ignore: in_function
+      b = 1
+    })
+  }
+}`))
+			assert.EqualInts(t, 1, len(got))
+			assertHCLEquals(t, got[0].Body(), `a = {
+  b = 1
+}`)
+			assert.EqualInts(t, 0, len(got[0].UnplacedAnnotations()))
+		})
+	}
+}
+
 func (tc annotationsTestcase) run(t *testing.T) {
 	t.Helper()
 	t.Run(tc.name, func(t *testing.T) {
@@ -723,7 +751,22 @@ func (tc annotationsTestcase) run(t *testing.T) {
 	})
 }
 
+func linterAnnotationsConfig(enabled bool) string {
+	return fmt.Sprintf(`f:annotations.tm:terramate {
+  config {
+    generate {
+      hcl_linter_annotations = %t
+    }
+  }
+}`, enabled)
+}
+
 func loadAnnotated(t *testing.T, layout []string) []genhcl.HCL {
+	t.Helper()
+	return loadGenHCL(t, append([]string{linterAnnotationsConfig(true)}, layout...))
+}
+
+func loadGenHCL(t *testing.T, layout []string) []genhcl.HCL {
 	t.Helper()
 
 	s := sandbox.NoGit(t, true)

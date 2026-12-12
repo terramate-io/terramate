@@ -256,6 +256,10 @@ const (
 // GenerateRootConfig represents the AST node for the `terramate.config.generate` block.
 type GenerateRootConfig struct {
 	HCLMagicHeaderCommentStyle *string
+
+	// HCLLinterAnnotations enables that linter annotations are part of the
+	// generated code.
+	HCLLinterAnnotations bool
 }
 
 // CloudConfig represents Terramate cloud configuration.
@@ -1679,6 +1683,17 @@ func parseGenerateRootConfig(cfg *GenerateRootConfig, generateBlock *ast.MergedB
 			}
 
 			cfg.HCLMagicHeaderCommentStyle = &str
+
+		case "hcl_linter_annotations":
+			if value.Type() != cty.Bool {
+				errs.Append(attrErr(attr,
+					"terramate.config.generate.hcl_linter_annotations is not a bool but %q",
+					value.Type().FriendlyName(),
+				))
+				continue
+			}
+
+			cfg.HCLLinterAnnotations = value.True()
 
 		default:
 			errs.Append(errors.E(

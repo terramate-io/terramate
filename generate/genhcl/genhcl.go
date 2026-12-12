@@ -177,6 +177,14 @@ func commentStyleFromString(str string) CommentStyle {
 	}
 }
 
+// linterAnnotationsEnabled tells if the linter annotations of the content blocks
+// have to be part of the generated code.
+func linterAnnotationsEnabled(tree *config.Tree) bool {
+	tmConfig := tree.Node.Terramate
+	return tmConfig != nil && tmConfig.Config != nil && tmConfig.Config.Generate != nil &&
+		tmConfig.Config.Generate.HCLLinterAnnotations
+}
+
 // CommentStyleFromConfig returns the CommentStyle from the configuration or the
 // default if not defined.
 func CommentStyleFromConfig(tree *config.Tree) CommentStyle {
@@ -378,7 +386,10 @@ func EvalBlocks(
 
 		evalctx.SetFunction(stdlib.Name("hcl_expression"), stdlib.HCLExpressionFunc())
 
-		notes := newAnnotations(hclBlock.Annotations)
+		notes := newAnnotations(nil)
+		if linterAnnotationsEnabled(root.Tree()) {
+			notes = newAnnotations(hclBlock.Annotations)
+		}
 		gen := hclwrite.NewEmptyFile()
 		blockBody, ok := hclBlock.Content.Body.(*hclsyntax.Body)
 		if !ok {
