@@ -115,7 +115,7 @@ d = [
 ]
 # tflint-ignore: on_locals # trivy:ignore:on-locals
 locals {
-  # tflint-ignore: on_locals # trivy:ignore:on-locals
+  # tflint-ignore: on_locals
   a = var.a
 }`,
 		},
@@ -168,7 +168,7 @@ resource "a" "empty" {
 a = 1`,
 		},
 		{
-			name: "comments for Checkov and another linter are split",
+			name: "comments for several linters are split",
 			layout: []string{`f:stack/gen.tm:generate_hcl "main.tf" {
   content {
     resource "a" "b" {
@@ -1004,6 +1004,52 @@ f = [
 		"# tflint-ignore: after_not_selected",
 		"# tflint-ignore: after_split",
 		"# tflint-ignore: closing_bracket",
+	})
+}
+
+func TestGenerateHCLAnnotationsOfSeveralLintersInOneComment(t *testing.T) {
+	t.Parallel()
+
+	// An annotation must not start to have an effect because it's separated from
+	// the other ones. TFLint only reads the first of its annotations in a comment,
+	// and it reads everything up to the next # as rules.
+	got := loadAnnotated(t, []string{`f:stack/gen.tm:generate_hcl "main.tf" {
+  content {
+    a = (
+      var.a # tflint-ignore: joined # trivy:ignore:inside-parentheses
+    )
+    b = (
+      var.b # trivy:ignore:before # tflint-ignore: joined
+    )
+    c = var.c # tflint-ignore: rule_a # trivy:ignore:rule-b
+    d = var.d # tflint-ignore: first # trivy:ignore:rule-b # tflint-ignore: second
+    e = var.e # tflint-ignore: no_separator trivy:ignore:rule-b
+    f = var.f # tflint-ignore: rule_a, trivy:ignore:rule-b
+  }
+}`})
+	assert.EqualInts(t, 1, len(got))
+	assertHCLEquals(t, got[0].Body(), `# tflint-ignore: joined
+a = (var.a)
+# tflint-ignore: joined
+b = (var.b)
+# tflint-ignore: rule_a # trivy:ignore:rule-b
+c = var.c
+# tflint-ignore: first # trivy:ignore:rule-b
+d = var.d
+# trivy:ignore:rule-b
+e = var.e
+# tflint-ignore: rule_a # trivy:ignore:rule-b
+f = var.f`)
+
+	var unplaced []string
+	for _, annotation := range got[0].UnplacedAnnotations() {
+		unplaced = append(unplaced, annotation.Text)
+	}
+	test.AssertDiff(t, unplaced, []string{
+		"# trivy:ignore:inside-parentheses",
+		"# trivy:ignore:before",
+		"# tflint-ignore: second",
+		"# tflint-ignore: no_separator",
 	})
 }
 

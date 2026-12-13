@@ -23,8 +23,8 @@ type LinterAnnotation struct {
 	Range hcl.Range
 
 	// Line is the line the annotation applies to. This is its own line if there
-	// is code on it, or else the line below. It is zero if there is no code on
-	// the line below either, in which case linters ignore the annotation.
+	// is code on it, or else the line below. It is zero if linters ignore the
+	// annotation, for example because there is no code on the line below either.
 	//
 	// It has no meaning for [CheckovAnnotation].
 	Line int
@@ -107,50 +107,69 @@ func readLinterAnnotations(src []byte, filename string, within hcl.Range) []Lint
 
 // splitComment returns the annotations of a comment that applies to the given
 // line. This is a single one for the whole comment, unless it has annotations of
-// Checkov and of another linter. These are split, because they need to be at
-// different places.
+// different kinds. These are split, because they can need different places.
 func splitComment(comment hclsyntax.Token, line int) []LinterAnnotation {
 	type match struct {
-		start     int
-		isCheckov bool
+		start, end int
+		kind       LinterAnnotationKind
 	}
 	var matches []match
 	for _, annotation := range linterAnnotations {
 		for _, loc := range annotation.pattern.FindAllIndex(comment.Bytes, -1) {
-			matches = append(matches, match{loc[0], annotation.kind == CheckovAnnotation})
+			matches = append(matches, match{loc[0], loc[1], annotation.kind})
 		}
 	}
 	slices.SortFunc(matches, func(a, b match) int { return cmp.Compare(a.start, b.start) })
-
-	starts := []int{0}
-	for i := 1; i < len(matches); i++ {
-		if matches[i].isCheckov != matches[i-1].isCheckov {
-			starts = append(starts, matches[i].start)
-		}
+	matches = slices.CompactFunc(matches, func(a, b match) bool { return a.kind == b.kind })
+	if len(matches) == 1 {
+		return []LinterAnnotation{{
+			Kind:  matches[0].kind,
+			Text:  string(bytes.TrimSpace(comment.Bytes)),
+			Range: comment.Range,
+			Line:  line,
+		}}
 	}
 
 	var annotations []LinterAnnotation
-	for i, start := range starts {
-		text, rng := comment.Bytes[start:], comment.Range
-		rng.Start = advance(rng.Start, comment.Bytes[:start])
-		if i+1 < len(starts) {
-			text = comment.Bytes[start:starts[i+1]]
-			rng.End = advance(rng.Start, text)
+	hasTFLint := false
+	for i, match := range matches {
+		start, end := match.start, len(comment.Bytes)
+		if i == 0 {
+			start = 0
 		}
-		kind, _ := linterAnnotationKind(text)
+		if i+1 < len(matches) {
+			end = matches[i+1].start
+		}
+		words := strings.Join(strings.Fields(string(comment.Bytes[start:end])), " ")
 		annotation := LinterAnnotation{
-			Kind:  kind,
-			Text:  string(bytes.TrimSpace(text)),
-			Range: rng,
+			Kind:  match.kind,
+			Text:  "# " + strings.Trim(words, "#/*, "),
+			Range: comment.Range,
 			Line:  line,
 		}
-		if len(starts) > 1 {
-			words := strings.Join(strings.Fields(annotation.Text), " ")
-			annotation.Text = "# " + strings.Trim(words, "#/* ")
+		annotation.Range.Start = advance(comment.Range.Start, comment.Bytes[:start])
+		if i+1 < len(matches) {
+			annotation.Range.End = advance(comment.Range.Start, comment.Bytes[:end])
+		}
+		if match.kind == TFLintAnnotation {
+			// Splitting must not enable an annotation that TFLint ignores. It only
+			// reads the first one of a comment, with everything up to the next
+			// separator as the name of a rule.
+			isLast := i+1 == len(matches)
+			if hasTFLint || !isLast && !endsRule(comment.Bytes[match.end:end]) {
+				annotation.Line = 0
+			}
+			hasTFLint = true
 		}
 		annotations = append(annotations, annotation)
 	}
 	return annotations
+}
+
+// endsRule tells if TFLint reads the text after the given rules as something
+// else than a part of the last rule.
+func endsRule(rules []byte) bool {
+	return bytes.ContainsAny(rules, "\n*/#") || bytes.HasSuffix(bytes.TrimSpace(rules), []byte(","))
 }
 
 // advance returns the position after the given text.
