@@ -1113,6 +1113,75 @@ h = "${jsonencode([var.h])}"`)
 	})
 }
 
+func TestGenerateHCLAnnotationsOfReplacedOperands(t *testing.T) {
+	t.Parallel()
+
+	// Only a part of these values is known. The annotations in the part that is
+	// replaced by its value must not hide the issues of the remaining part.
+	got := loadAnnotated(t, []string{`f:stack/gen.tm:generate_hcl "main.tf" {
+  content {
+    a = var.a || [
+      1, # tflint-ignore: index
+    ][0] == 1
+    b = var.b || [for x in [1] :
+      x # tflint-ignore: for
+    ][0] == 1
+    c = var.c || {
+      c = 1 # tflint-ignore: attribute
+    }.c == 1
+    d = foo([
+      1, # tflint-ignore: argument
+    ][0], var.d)
+    e = foo(true ? 1 : [
+      2, # tflint-ignore: nested_conditional
+    ][0], var.e)
+    f = (
+      1 +
+      2 # tflint-ignore: operand
+    )
+    g = var.g || (
+      [1][0] == 1 # tflint-ignore: placed_value
+    )
+    h = [
+      var.h, # tflint-ignore: split_list
+    ][0]
+    i = (
+      true
+      ? "i" # tflint-ignore: placed_branch
+      : "j"
+    )
+  }
+}`})
+	assert.EqualInts(t, 1, len(got))
+	assertHCLEquals(t, got[0].Body(), `a = var.a || 1 == 1
+b = var.b || 1 == 1
+c = var.c || 1 == 1
+d = foo(1, var.d)
+e = foo(true ? 1 : 2, var.e)
+f = 3
+# tflint-ignore: placed_value
+g = var.g || (1 == 1)
+h = [
+  var.h,
+][0]
+# tflint-ignore: placed_branch
+i = "i"`)
+
+	var unplaced []string
+	for _, annotation := range got[0].UnplacedAnnotations() {
+		unplaced = append(unplaced, annotation.Text)
+	}
+	test.AssertDiff(t, unplaced, []string{
+		"# tflint-ignore: index",
+		"# tflint-ignore: for",
+		"# tflint-ignore: attribute",
+		"# tflint-ignore: argument",
+		"# tflint-ignore: nested_conditional",
+		"# tflint-ignore: operand",
+		"# tflint-ignore: split_list",
+	})
+}
+
 func TestGenerateHCLAnnotationsThatDoNotCoverAllLines(t *testing.T) {
 	t.Parallel()
 

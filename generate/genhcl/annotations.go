@@ -57,8 +57,6 @@ type valueState struct {
 	// lines, or zero if it isn't. The source up to this line is generated in the
 	// first line of the element.
 	splitLine int
-	// skipped is the source code that is not generated.
-	skipped []hhcl.Range
 }
 
 // UnplacedAnnotation is a linter annotation of a generate_hcl.content block that
@@ -302,7 +300,7 @@ func (a *annotations) ofElement(line, parentLine int, orig, evaluated hhcl.Expre
 		}
 	}
 	tokens := a.tokensForExpr(orig, evaluated, line, eval)
-	return append(a.above(line, parentLine), a.joined(orig, evaluated)...), tokens
+	return append(a.above(line, parentLine), a.joined(orig, evaluated, eval)...), tokens
 }
 
 // joined returns the annotations for the lines of a value that are generated in
@@ -315,30 +313,11 @@ func (a *annotations) ofElement(line, parentLine int, orig, evaluated hhcl.Expre
 //
 // Code that was replaced by its value is not part of the generated line, so its
 // annotations are not returned.
-func (a *annotations) joined(orig, evaluated hhcl.Expression) []hcl.LinterAnnotation {
+func (a *annotations) joined(orig, evaluated hhcl.Expression, eval hcl.Evaluator) []hcl.LinterAnnotation {
 	if len(a.value.below) == 0 {
 		return nil
 	}
-	_, isLiteral := evaluated.(*hclsyntax.LiteralValueExpr)
-	replaced := slices.Clone(a.value.skipped)
-	starts := map[int]bool{}
-	if node, ok := orig.(hclsyntax.Node); ok {
-		_ = hclsyntax.VisitAll(node, func(node hclsyntax.Node) hhcl.Diagnostics {
-			rng := node.Range()
-			isReplaced := func(outer hhcl.Range) bool {
-				return rng.Start.Byte >= outer.Start.Byte && rng.Start.Byte < outer.End.Byte
-			}
-			if slices.ContainsFunc(replaced, isReplaced) {
-				return nil
-			}
-			starts[rng.Start.Line] = true
-			if isReplacedInside(node, isLiteral) {
-				rng.Start.Byte++ // the node itself is replaced by its value in place
-				replaced = append(replaced, rng)
-			}
-			return nil
-		})
-	}
+	starts := generatedLines(orig, evaluated, eval)
 
 	var res []hcl.LinterAnnotation
 	for _, annotation := range a.value.below {
@@ -350,17 +329,48 @@ func (a *annotations) joined(orig, evaluated hhcl.Expression) []hcl.LinterAnnota
 	return res
 }
 
-// isReplacedInside tells if the items or arguments of an expression are replaced
-// by the value that is evaluated from them. This is always the case for the tm_
-// functions, and for everything else if the whole value is known.
-func isReplacedInside(node hclsyntax.Node, isLiteral bool) bool {
-	switch node := node.(type) {
-	case *hclsyntax.FunctionCallExpr:
-		return isLiteral || strings.HasPrefix(node.Name, "tm_")
-	case *hclsyntax.TupleConsExpr, *hclsyntax.ObjectConsExpr:
-		return isLiteral
+// generatedLines returns the lines of the source where the expressions start
+// that are part of an evaluated expression.
+func generatedLines(orig, evaluated hhcl.Expression, eval hcl.Evaluator) map[int]bool {
+	lines := map[int]bool{}
+	if _, isLiteral := evaluated.(*hclsyntax.LiteralValueExpr); isLiteral {
+		// The value also replaces the parentheses and conditionals around it.
+		for orig != nil {
+			lines[orig.Range().Start.Line] = true
+			switch expr := orig.(type) {
+			case *hclsyntax.ParenthesesExpr:
+				orig = expr.Expression
+			case *hclsyntax.ConditionalExpr:
+				orig, _ = branches(expr, eval)
+			default:
+				orig = nil
+			}
+		}
+		return lines
 	}
-	return false
+
+	// Evaluated expressions keep their range in the source, and a value has the
+	// range of the expression it replaces.
+	if node, ok := evaluated.(hclsyntax.Node); ok {
+		_ = hclsyntax.VisitAll(node, func(node hclsyntax.Node) hhcl.Diagnostics {
+			lines[node.Range().Start.Line] = true
+			return nil
+		})
+	}
+	return lines
+}
+
+// branches returns the branch that a conditional evaluates to and the other one,
+// or nil if its condition is not known.
+func branches(expr *hclsyntax.ConditionalExpr, eval hcl.Evaluator) (selected, other hhcl.Expression) {
+	cond, err := eval.Eval(expr.Condition)
+	if err != nil || cond.Type() != cty.Bool {
+		return nil, nil
+	}
+	if cond.False() {
+		return expr.FalseResult, expr.TrueResult
+	}
+	return expr.TrueResult, expr.FalseResult
 }
 
 // splitAt records the line of the source where the value of the current element
@@ -419,16 +429,12 @@ func (a *annotations) placeInExpr(orig, evaluated hhcl.Expression, parentLine in
 
 	case *hclsyntax.ConditionalExpr:
 		if isLiteral {
-			selected, other := orig.TrueResult, orig.FalseResult
-			if cond, err := eval.Eval(orig.Condition); err != nil || cond.Type() != cty.Bool {
+			selected, other := branches(orig, eval)
+			if selected == nil {
 				break
-			} else if cond.False() {
-				selected, other = other, selected
 			}
-			res := a.tokensForExpr(selected, literal, parentLine, eval)
 			a.skip(other.Range())
-			a.value.skipped = append(a.value.skipped, other.Range())
-			return res
+			return a.tokensForExpr(selected, literal, parentLine, eval)
 		}
 		if evaluated, ok := evaluated.(*hclsyntax.ConditionalExpr); ok {
 			res := a.tokensForExpr(orig.Condition, evaluated.Condition, parentLine, eval)
