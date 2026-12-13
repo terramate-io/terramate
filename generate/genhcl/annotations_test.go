@@ -1007,6 +1007,66 @@ f = [
 	})
 }
 
+func TestGenerateHCLAnnotationsOfReplacedElements(t *testing.T) {
+	t.Parallel()
+
+	// The items and arguments are not part of the generated code, only the value
+	// that was evaluated from them. Their annotations must not hide the issues of
+	// the attribute.
+	got := loadAnnotated(t, []string{`f:stack/gen.tm:generate_hcl "main.tf" {
+  content {
+    a = tm_length([
+      1, # tflint-ignore: item
+    ])
+    b = tm_upper(
+      "b" # tflint-ignore: argument
+    )
+    c = [
+      1, # tflint-ignore: index
+    ][0]
+    d = {
+      d = 1 # tflint-ignore: attribute
+    }.d
+    e = [
+      1 # tflint-ignore: operand
+    ] == [2]
+    f = var.f || tm_contains([
+      1 # tflint-ignore: in_partially_evaluated
+    ], 1)
+    g = (
+      tm_upper("g") # tflint-ignore: placed_call
+    )
+    h = "${jsonencode([
+      var.h # tflint-ignore: placed_template
+    ])}"
+  }
+}`})
+	assert.EqualInts(t, 1, len(got))
+	assertHCLEquals(t, got[0].Body(), `a = 1
+b = "B"
+c = 1
+d = 1
+e = false
+f = var.f || true
+# tflint-ignore: placed_call
+g = "G"
+# tflint-ignore: placed_template
+h = "${jsonencode([var.h])}"`)
+
+	var unplaced []string
+	for _, annotation := range got[0].UnplacedAnnotations() {
+		unplaced = append(unplaced, annotation.Text)
+	}
+	test.AssertDiff(t, unplaced, []string{
+		"# tflint-ignore: item",
+		"# tflint-ignore: argument",
+		"# tflint-ignore: index",
+		"# tflint-ignore: attribute",
+		"# tflint-ignore: operand",
+		"# tflint-ignore: in_partially_evaluated",
+	})
+}
+
 func TestGenerateHCLAnnotationsThatDoNotCoverAllLines(t *testing.T) {
 	t.Parallel()
 

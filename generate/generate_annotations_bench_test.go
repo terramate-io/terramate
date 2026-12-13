@@ -47,9 +47,7 @@ func BenchmarkGenerateResources(b *testing.B) {
 					root, err := config.LoadRoot(s.RootDir(), false)
 					assert.NoError(b, err)
 					report := generateAPI.Do(root, project.NewPath("/"), 0, project.NewPath("/vendor"), nil)
-					if report.HasFailures() {
-						b.Fatal(report.Full())
-					}
+					assert.IsTrue(b, !report.HasFailures(), "generating code: %+v", report)
 				}
 			})
 		}

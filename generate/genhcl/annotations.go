@@ -302,7 +302,7 @@ func (a *annotations) ofElement(line, parentLine int, orig, evaluated hhcl.Expre
 		}
 	}
 	tokens := a.tokensForExpr(orig, evaluated, line, eval)
-	return append(a.above(line, parentLine), a.joined(orig)...), tokens
+	return append(a.above(line, parentLine), a.joined(orig, evaluated)...), tokens
 }
 
 // joined returns the annotations for the lines of a value that are generated in
@@ -312,19 +312,29 @@ func (a *annotations) ofElement(line, parentLine int, orig, evaluated hhcl.Expre
 // Trivy ignores the annotations of such lines in the source, so only the ones of
 // TFLint are returned. It compares their line with the one where an expression
 // starts, which is why an annotation for a closing bracket has no effect either.
-func (a *annotations) joined(orig hhcl.Expression) []hcl.LinterAnnotation {
+//
+// Code that was replaced by its value is not part of the generated line, so its
+// annotations are not returned.
+func (a *annotations) joined(orig, evaluated hhcl.Expression) []hcl.LinterAnnotation {
 	if len(a.value.below) == 0 {
 		return nil
 	}
+	_, isLiteral := evaluated.(*hclsyntax.LiteralValueExpr)
+	replaced := slices.Clone(a.value.skipped)
 	starts := map[int]bool{}
 	if node, ok := orig.(hclsyntax.Node); ok {
 		_ = hclsyntax.VisitAll(node, func(node hclsyntax.Node) hhcl.Diagnostics {
-			start := node.Range().Start
-			isSkipped := func(rng hhcl.Range) bool {
-				return start.Byte >= rng.Start.Byte && start.Byte < rng.End.Byte
+			rng := node.Range()
+			isReplaced := func(outer hhcl.Range) bool {
+				return rng.Start.Byte >= outer.Start.Byte && rng.Start.Byte < outer.End.Byte
 			}
-			if !slices.ContainsFunc(a.value.skipped, isSkipped) {
-				starts[start.Line] = true
+			if slices.ContainsFunc(replaced, isReplaced) {
+				return nil
+			}
+			starts[rng.Start.Line] = true
+			if isReplacedInside(node, isLiteral) {
+				rng.Start.Byte++ // the node itself is replaced by its value in place
+				replaced = append(replaced, rng)
 			}
 			return nil
 		})
@@ -338,6 +348,19 @@ func (a *annotations) joined(orig hhcl.Expression) []hcl.LinterAnnotation {
 		}
 	}
 	return res
+}
+
+// isReplacedInside tells if the items or arguments of an expression are replaced
+// by the value that is evaluated from them. This is always the case for the tm_
+// functions, and for everything else if the whole value is known.
+func isReplacedInside(node hclsyntax.Node, isLiteral bool) bool {
+	switch node := node.(type) {
+	case *hclsyntax.FunctionCallExpr:
+		return isLiteral || strings.HasPrefix(node.Name, "tm_")
+	case *hclsyntax.TupleConsExpr, *hclsyntax.ObjectConsExpr:
+		return isLiteral
+	}
+	return false
 }
 
 // splitAt records the line of the source where the value of the current element
