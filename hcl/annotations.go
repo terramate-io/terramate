@@ -107,27 +107,42 @@ func readLinterAnnotations(src []byte, filename string, within hcl.Range) []Lint
 
 // splitComment returns the annotations of a comment that applies to the given
 // line. This is a single one for the whole comment, unless it has annotations of
-// different kinds. These are split, because they can need different places.
+// different kinds. These are split, because they can need different places. The
+// ones of Checkov are also split by line, because it reads each line separately.
 func splitComment(comment hclsyntax.Token, line int) []LinterAnnotation {
 	type match struct {
 		start, end int
+		line       int // within the comment
 		kind       LinterAnnotationKind
 	}
 	var matches []match
 	for _, annotation := range linterAnnotations {
 		for _, loc := range annotation.pattern.FindAllIndex(comment.Bytes, -1) {
-			matches = append(matches, match{loc[0], loc[1], annotation.kind})
+			line := bytes.Count(comment.Bytes[:loc[0]], []byte("\n"))
+			matches = append(matches, match{loc[0], loc[1], line, annotation.kind})
 		}
 	}
 	slices.SortFunc(matches, func(a, b match) int { return cmp.Compare(a.start, b.start) })
-	matches = slices.CompactFunc(matches, func(a, b match) bool { return a.kind == b.kind })
+	matches = slices.CompactFunc(matches, func(a, b match) bool {
+		return a.kind == b.kind && (a.kind != CheckovAnnotation || a.line == b.line)
+	})
+
+	// The range starts at the line of the annotation if Checkov reads it.
+	rangeStart := func(m match, start int) hcl.Pos {
+		if m.kind == CheckovAnnotation && m.line > 0 {
+			start = m.start
+		}
+		return advance(comment.Range.Start, comment.Bytes[:start])
+	}
 	if len(matches) == 1 {
-		return []LinterAnnotation{{
+		annotation := LinterAnnotation{
 			Kind:  matches[0].kind,
 			Text:  string(bytes.TrimSpace(comment.Bytes)),
 			Range: comment.Range,
 			Line:  line,
-		}}
+		}
+		annotation.Range.Start = rangeStart(matches[0], 0)
+		return []LinterAnnotation{annotation}
 	}
 
 	var annotations []LinterAnnotation
@@ -147,7 +162,7 @@ func splitComment(comment hclsyntax.Token, line int) []LinterAnnotation {
 			Range: comment.Range,
 			Line:  line,
 		}
-		annotation.Range.Start = advance(comment.Range.Start, comment.Bytes[:start])
+		annotation.Range.Start = rangeStart(match, start)
 		if i+1 < len(matches) {
 			annotation.Range.End = advance(comment.Range.Start, comment.Bytes[:end])
 		}

@@ -1255,6 +1255,63 @@ resource "a" "c" {
 	})
 }
 
+func TestGenerateHCLAnnotationsOfCheckovInMultilineComments(t *testing.T) {
+	t.Parallel()
+
+	// Checkov reads the comment line by line, so what matters is the line of each
+	// annotation and not the one where the comment starts.
+	got := loadAnnotated(t, []string{`f:stack/gen.tm:generate_hcl "main.tf" {
+  content {
+    resource "a" "first" { /* why
+      checkov:skip=CKV_1:second line */
+      a = 1
+    }
+    resource "a" "last" {
+      a = 1
+      /* why
+      checkov:skip=CKV_2:last line */ }
+    resource "a" "mixed" { /* checkov:skip=CKV_3:first line
+      checkov:skip=CKV_4:second line */
+      a = 1
+      /* checkov:skip=CKV_5:inside
+      checkov:skip=CKV_6:last line */ }
+    resource "a" "other" {
+      a = 1
+      /* why
+      checkov:skip=CKV_7:last line # trivy:ignore:unused */ }
+  }
+}`})
+	assert.EqualInts(t, 1, len(got))
+	assertHCLEquals(t, got[0].Body(), `resource "a" "first" {
+  /* why
+      checkov:skip=CKV_1:second line */
+  a = 1
+}
+resource "a" "last" {
+  a = 1
+}
+resource "a" "mixed" {
+  # checkov:skip=CKV_4:second line
+  a = 1
+  # checkov:skip=CKV_5:inside
+}
+resource "a" "other" {
+  a = 1
+}`)
+
+	var unplaced []string
+	for _, annotation := range got[0].UnplacedAnnotations() {
+		unplaced = append(unplaced, annotation.Text)
+	}
+	test.AssertDiff(t, unplaced, []string{
+		"/* why\n      checkov:skip=CKV_2:last line */",
+		"# checkov:skip=CKV_3:first line",
+		"# checkov:skip=CKV_6:last line",
+		"# why checkov:skip=CKV_7:last line",
+		"# trivy:ignore:unused",
+	})
+}
+
 func TestGenerateHCLAnnotationsAreExperimental(t *testing.T) {
 	t.Parallel()
 
