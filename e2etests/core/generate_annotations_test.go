@@ -22,9 +22,7 @@ func TestGenerateWarnsOnceAboutUnplacedAnnotations(t *testing.T) {
 		"s:stacks/b",
 		`f:terramate.tm:terramate {
   config {
-    generate {
-      hcl_linter_annotations = true
-    }
+    experiments = ["linter-annotations"]
   }
 }
 `,

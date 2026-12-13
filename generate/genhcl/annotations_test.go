@@ -5,6 +5,7 @@ package genhcl_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/madlambda/spells/assert"
@@ -844,11 +845,6 @@ func TestGenerateHCLAnnotationsOfTmGenFile(t *testing.T) {
 	annotationsTestcase{
 		name: "annotations of the whole file",
 		layout: []string{
-			`f:terramate.tm:terramate {
-  config {
-    experiments = ["tmgen"]
-  }
-}`,
 			`f:stack/main.tf.tmgen:# tflint-ignore: on_block
 variable "a" {
   # tflint-ignore: on_type
@@ -1084,12 +1080,12 @@ resource "a" "c" {
 	})
 }
 
-func TestGenerateHCLAnnotationsAreOptIn(t *testing.T) {
+func TestGenerateHCLAnnotationsAreExperimental(t *testing.T) {
 	t.Parallel()
 
 	for name, layout := range map[string][]string{
-		"by default": nil,
-		"disabled":   {linterAnnotationsConfig(false)},
+		"no experiments":    nil,
+		"other experiments": {experimentsConfig("scripts")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1123,19 +1119,17 @@ func (tc annotationsTestcase) run(t *testing.T) {
 	})
 }
 
-func linterAnnotationsConfig(enabled bool) string {
-	return fmt.Sprintf(`f:annotations.tm:terramate {
+func experimentsConfig(names ...string) string {
+	return fmt.Sprintf(`f:experiments.tm:terramate {
   config {
-    generate {
-      hcl_linter_annotations = %t
-    }
+    experiments = ["%s"]
   }
-}`, enabled)
+}`, strings.Join(names, `", "`))
 }
 
 func loadAnnotated(t *testing.T, layout []string) []genhcl.HCL {
 	t.Helper()
-	return loadGenHCL(t, append([]string{linterAnnotationsConfig(true)}, layout...))
+	return loadGenHCL(t, append([]string{experimentsConfig("linter-annotations", "tmgen")}, layout...))
 }
 
 func loadGenHCL(t *testing.T, layout []string) []genhcl.HCL {

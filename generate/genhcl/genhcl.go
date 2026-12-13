@@ -178,14 +178,6 @@ func commentStyleFromString(str string) CommentStyle {
 	}
 }
 
-// linterAnnotationsEnabled tells if the linter annotations of the content blocks
-// have to be part of the generated code.
-func linterAnnotationsEnabled(tree *config.Tree) bool {
-	tmConfig := tree.Node.Terramate
-	return tmConfig != nil && tmConfig.Config != nil && tmConfig.Config.Generate != nil &&
-		tmConfig.Config.Generate.HCLLinterAnnotations
-}
-
 // CommentStyleFromConfig returns the CommentStyle from the configuration or the
 // default if not defined.
 func CommentStyleFromConfig(tree *config.Tree) CommentStyle {
@@ -393,7 +385,7 @@ func EvalBlocks(
 			panic(errors.E(errors.ErrInternal, "unexpected block body type"))
 		}
 		notes := newAnnotations(nil, blockBody)
-		if hclBlock.Annotations != nil && linterAnnotationsEnabled(root.Tree()) {
+		if hclBlock.Annotations != nil && root.HasExperiment("linter-annotations") {
 			notes = newAnnotations(hclBlock.Annotations(), blockBody)
 		}
 		if err := copyBody(gen.Body(), blockBody, evalctx, notes, 0); err != nil {

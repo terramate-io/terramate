@@ -33,7 +33,7 @@ func BenchmarkGenerateResources(b *testing.B) {
 				s := sandbox.NoGit(b, true)
 				layout := []string{"f:gen.tm:" + resourcesConfig(numResources, bc.annotated)}
 				if bc.enabled {
-					layout = append(layout, "f:annotations.tm:terramate {\n  config {\n    generate {\n      hcl_linter_annotations = true\n    }\n  }\n}\n")
+					layout = append(layout, "f:annotations.tm:terramate {\n  config {\n    experiments = [\"linter-annotations\"]\n  }\n}\n")
 				}
 				for i := 0; i < numStacks; i++ {
 					layout = append(layout, fmt.Sprintf("s:stacks/s%d", i))
