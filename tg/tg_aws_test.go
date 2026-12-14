@@ -944,16 +944,15 @@ locals {
 			wantSource: baseAccount,
 		},
 		{
-			// Terragrunt does not evaluate the role of the configuration.
+			// The role of the environment wins over the one of the
+			// configuration.
 			name: "include path that uses the account id of the role of the environment",
 			layout: []string{
 				`f:root-333333333333.hcl:`,
 				`f:mod/terragrunt.hcl:include "root" {
   path = "../root-${get_aws_account_id()}.hcl"
 }
-
-iam_role = file("missing.txt")
-` + accountSource,
+` + roleA + accountSource,
 			},
 			env:           map[string]string{"TG_IAM_ASSUME_ROLE": envRole},
 			wantSource:    accountEnv,
@@ -977,6 +976,57 @@ iam_role = dependency.other.outputs.role
 ` + accountSource,
 			},
 			wantError: "iam_role",
+		},
+		{
+			// Terragrunt evaluates the role to read the configuration.
+			name:      "role that fails in a configuration that does not need the identity",
+			layout:    []string{`f:mod/terragrunt.hcl:iam_role = file("missing.txt")` + "\n" + prjSource},
+			wantError: "missing.txt",
+		},
+		{
+			// Also if the environment sets the role.
+			name:      "role that fails and the role of the environment",
+			layout:    []string{`f:mod/terragrunt.hcl:iam_role = file("missing.txt")` + "\n" + prjSource},
+			env:       map[string]string{"TG_IAM_ASSUME_ROLE": envRole},
+			wantError: "missing.txt",
+		},
+		{
+			name: "token that fails in an include",
+			layout: []string{
+				`f:a.hcl:iam_web_identity_token = file("missing.txt")`,
+				`f:mod/terragrunt.hcl:` + includeOf("a", "") + prjSource,
+			},
+			wantError: "missing.txt",
+		},
+		{
+			name: "role that is not known and that the configuration overrides",
+			layout: []string{
+				`f:a.hcl:iam_role = get_working_dir() == "/somewhere" ? "arn:aws:iam::111111111111:role/a" : null`,
+				`f:mod/terragrunt.hcl:` + includeOf("a", "") + roleB + accountSource,
+			},
+			wantSource: accountB,
+			wantRoles:  []fakeAWSRole{b},
+		},
+		{
+			// Terragrunt takes no token without a role.
+			name: "token that is not known without a role",
+			layout: []string{`f:mod/terragrunt.hcl:iam_web_identity_token = get_working_dir()
+` + accountSource},
+			wantSource: baseAccount,
+		},
+		{
+			name: "token that is not known and the token of the environment",
+			layout: []string{`f:mod/terragrunt.hcl:` + roleA + `iam_web_identity_token = get_working_dir()
+` + accountSource},
+			env:        map[string]string{"TG_IAM_ASSUME_ROLE_WEB_IDENTITY_TOKEN": "env-token"},
+			wantSource: accountA,
+			wantRoles:  []fakeAWSRole{{arn: a.arn, duration: "3600", token: "env-token"}},
+		},
+		{
+			name: "token that is not known for a role",
+			layout: []string{`f:mod/terragrunt.hcl:` + roleA + `iam_web_identity_token = get_working_dir()
+` + accountSource},
+			wantError: "working directory",
 		},
 		{
 			// The role is only assumed for a value that a fact needs.

@@ -77,12 +77,13 @@ func (role roleToken) GetIdentityToken() ([]byte, error) {
 	return os.ReadFile(role.tokenFile)
 }
 
-// evaluatedRole is the role of a scope. If the role is not known, the
-// reasons tell why.
+// evaluatedRole is the role of a scope. If the role or the token is not
+// known, the reasons tell why.
 type evaluatedRole struct {
-	role    iamRole
-	reasons []string
-	err     error
+	role         iamRole
+	reasons      []string
+	tokenReasons []string
+	err          error
 }
 
 // iamRole returns the IAM role that Terragrunt assumes to call AWS for the
@@ -125,12 +126,22 @@ func (s *scope) iamRole() (iamRole, []string, error) {
 	}
 
 	if role.arn == "" {
-		set, reasons, err := s.configRole()
-		if err != nil || len(reasons) > 0 {
-			return iamRole{}, reasons, err
+		set, err := s.configRole()
+		switch {
+		case err != nil:
+			return iamRole{}, nil, err
+		case len(set.reasons) > 0:
+			return iamRole{}, set.reasons, nil
 		}
-		role.arn = set.arn
-		role.token = cmpOr(role.token, set.token)
+		role.arn = set.role.arn
+		// The token of the environment wins, and without a role there is
+		// no token.
+		if role.arn != "" && role.token == "" {
+			if len(set.tokenReasons) > 0 {
+				return iamRole{}, set.tokenReasons, nil
+			}
+			role.token = set.role.token
+		}
 	}
 	if role.arn == "" {
 		return iamRole{}, nil, nil
@@ -150,49 +161,61 @@ func (s *scope) iamRole() (iamRole, []string, error) {
 }
 
 // configRole returns the role that the configuration of the scope sets, once
-// it is evaluated.
-func (s *scope) configRole() (iamRole, []string, error) {
+// it is evaluated. It fails if Terragrunt fails on it.
+func (s *scope) configRole() (*evaluatedRole, error) {
 	if s.withoutRole || s.loadingIncludes && s.role == nil {
-		return iamRole{}, nil, nil
+		return &evaluatedRole{}, nil
 	}
-	if s.role == nil || !s.loadingIncludes && s.run.stale(s.role.reasons) {
-		s.role = &evaluatedRole{}
-		s.role.role, s.role.reasons, s.role.err = s.evalConfigRole()
+	if s.role == nil || !s.loadingIncludes && s.run.stale(append(s.role.reasons, s.role.tokenReasons...)) {
+		s.role = s.evalConfigRole()
 	}
-	return s.role.role, s.role.reasons, s.role.err
+	return s.role, s.role.err
 }
 
 // evalConfigRole evaluates the role that the configuration of the scope
-// sets. A value that is null or empty does not override another one.
-func (s *scope) evalConfigRole() (iamRole, []string, error) {
-	var (
-		role    iamRole
-		reasons []string
-	)
+// sets. A value that is null or empty does not override another one. A
+// value that is not known only counts if no other one overrides it.
+func (s *scope) evalConfigRole() *evaluatedRole {
+	set := &evaluatedRole{}
 	for _, sc := range s.roleScopes() {
 		for _, value := range []struct {
-			name string
-			dest *string
+			name    string
+			dest    *string
+			reasons *[]string
 		}{
-			{attrIAMRole, &role.arn},
-			{attrIAMWebIdentityToken, &role.token},
+			{attrIAMRole, &set.role.arn, &set.reasons},
+			{attrIAMWebIdentityToken, &set.role.token, &set.tokenReasons},
 		} {
 			attr, ok := sc.file.body.Attributes[value.name]
 			if !ok {
 				continue
 			}
-			val, valReasons, err := sc.evalRoleAttr(attr)
-			if err != nil {
-				return iamRole{}, nil, err
+			val, reasons, err := sc.evalRoleAttr(attr)
+			switch {
+			case err != nil:
+				return &evaluatedRole{err: err}
+			case len(reasons) > 0:
+				*value.dest, *value.reasons = "", unique(reasons)
+			case val != "":
+				*value.dest, *value.reasons = val, nil
 			}
-			reasons = append(reasons, valReasons...)
-			*value.dest = cmpOr(val, *value.dest)
 		}
 	}
-	if len(reasons) > 0 {
-		return iamRole{}, unique(reasons), nil
+	return set
+}
+
+// checkRole fails if a value of the file that sets the role fails.
+// Terragrunt evaluates them to read the configuration, whether or not it
+// assumes the role.
+func (s *scope) checkRole() error {
+	for _, name := range []string{attrIAMRole, attrIAMWebIdentityToken} {
+		if attr, ok := s.file.body.Attributes[name]; ok {
+			if _, _, err := s.evalRoleAttr(attr); err != nil {
+				return err
+			}
+		}
 	}
-	return role, nil, nil
+	return nil
 }
 
 // roleScopes returns the scopes of the files whose role the configuration of
