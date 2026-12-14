@@ -731,7 +731,7 @@ func testScriptEval(t *testing.T, tcase scriptTestcase) {
 		),
 	).String())
 
-	cfg, err := config.LoadRoot(tempdir, false)
+	cfg, err := config.LoadRoot(tempdir)
 	if errors.IsAnyKind(tcase.wantErr, hcl.ErrHCLSyntax, hcl.ErrTerramateSchema) {
 		errtest.Assert(t, err, tcase.wantErr)
 		return

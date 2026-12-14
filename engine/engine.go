@@ -78,8 +78,6 @@ type (
 
 		uimode UIMode
 
-		loadTerragruntModules bool
-
 		// tgFeatures returns the feature flags that the command passes to
 		// Terragrunt in a stack.
 		tgFeatures func(st *config.Stack) ([]string, error)
@@ -137,8 +135,8 @@ func NoGitFilter() GitFilter { return GitFilter{} }
 
 // Load loads the engine with the given working directory and CLI configuration.
 // If the project is not found, it returns false.
-func Load(ctx context.Context, wd string, loadTerragruntModules bool, clicfg cliconfig.Config, uimode UIMode, printers printer.Printers, verbosity int, hclOpts ...hcl.Option) (e *Engine, found bool, err error) {
-	prj, found, err := NewProject(ctx, wd, loadTerragruntModules, hclOpts...)
+func Load(ctx context.Context, wd string, clicfg cliconfig.Config, uimode UIMode, printers printer.Printers, verbosity int, hclOpts ...hcl.Option) (e *Engine, found bool, err error) {
+	prj, found, err := NewProject(ctx, wd, hclOpts...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -150,13 +148,12 @@ func Load(ctx context.Context, wd string, loadTerragruntModules bool, clicfg cli
 		return nil, true, errors.E(err, "setting configuration")
 	}
 	return &Engine{
-		project:               prj,
-		printers:              printers,
-		verbosity:             verbosity,
-		uimode:                uimode,
-		usercfg:               clicfg,
-		hclOpts:               hclOpts,
-		loadTerragruntModules: loadTerragruntModules,
+		project:   prj,
+		printers:  printers,
+		verbosity: verbosity,
+		uimode:    uimode,
+		usercfg:   clicfg,
+		hclOpts:   hclOpts,
 	}, true, nil
 }
 
@@ -185,7 +182,7 @@ func (e *Engine) HCLOptions() []hcl.Option {
 
 // ReloadConfig reloads the root configuration of the project.
 func (e *Engine) ReloadConfig(ctx context.Context) error {
-	rootcfg, err := config.LoadRoot(e.rootdir(), e.loadTerragruntModules, e.hclOpts...)
+	rootcfg, err := config.LoadRoot(e.rootdir(), e.hclOpts...)
 	if err != nil {
 		return err
 	}

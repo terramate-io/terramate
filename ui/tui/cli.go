@@ -332,8 +332,8 @@ func (c *CLI) setWorkingDirectory(parsedArgs *FlagSpec) error {
 	return nil
 }
 
-func (c *CLI) initEngine(ctx context.Context, req *commands.EngineRequirement) error {
-	engine, foundRoot, err := engine.Load(ctx, c.state.wd, req.LoadTerragruntModules, c.clicfg, c.state.uimode, c.printers, c.state.verbose, c.hclOptions...)
+func (c *CLI) initEngine(ctx context.Context) error {
+	engine, foundRoot, err := engine.Load(ctx, c.state.wd, c.clicfg, c.state.uimode, c.printers, c.state.verbose, c.hclOptions...)
 	if err != nil {
 		// TODO: This should return the error.
 		printer.Stderr.FatalWithDetails("unable to parse configuration", err)
@@ -510,7 +510,7 @@ func (c *CLI) Exec(args []string) {
 		mustSucceed(c.setWorkingDirectory(parsedArgs))
 
 		// Init the engine, this includes loading the config tree.
-		mustSucceed(c.initEngine(ctx, req))
+		mustSucceed(c.initEngine(ctx))
 
 		mustSucceed(c.checkEngineInvariants(parsedArgs))
 

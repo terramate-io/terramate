@@ -162,7 +162,7 @@ type List[T DirElem] []T
 // the config in fromdir and all parent directories until / is reached.
 // If the configuration is found, it returns the whole configuration tree,
 // configpath != "" and found as true.
-func TryLoadConfig(fromdir string, _ bool, hclOpts ...hcl.Option) (tree *Root, configpath string, found bool, err error) {
+func TryLoadConfig(fromdir string, hclOpts ...hcl.Option) (tree *Root, configpath string, found bool, err error) {
 	for {
 		parser, err := hcl.NewTerramateParser(fromdir, fromdir, hclOpts...)
 		if err != nil {
@@ -310,7 +310,7 @@ func (tree *Tree) terragruntEnv() tg.Env {
 }
 
 // LoadRoot loads the root configuration tree.
-func LoadRoot(rootdir string, _ bool, hclOpts ...hcl.Option) (*Root, error) {
+func LoadRoot(rootdir string, hclOpts ...hcl.Option) (*Root, error) {
 	rootcfg, err := hcl.ParseDir(rootdir, rootdir, hclOpts...)
 	if err != nil {
 		return nil, err

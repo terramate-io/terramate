@@ -151,7 +151,7 @@ terraform {
 				Stdout: printer.NewPrinter(stdout),
 				Stderr: printer.NewPrinter(io.Discard),
 			}
-			e, found, err := engine.Load(t.Context(), s.RootDir(), false, cliconfig.Config{}, engine.HumanMode, printers, 0)
+			e, found, err := engine.Load(t.Context(), s.RootDir(), cliconfig.Config{}, engine.HumanMode, printers, 0)
 			assert.NoError(t, err)
 			assert.IsTrue(t, found, "project not found")
 
@@ -166,7 +166,7 @@ terraform {
 			assert.EqualStrings(t, "/a", want[0])
 
 			// The command gets an engine that did not list the stacks yet.
-			e, _, err = engine.Load(t.Context(), s.RootDir(), false, cliconfig.Config{}, engine.HumanMode, printers, 0)
+			e, _, err = engine.Load(t.Context(), s.RootDir(), cliconfig.Config{}, engine.HumanMode, printers, 0)
 			assert.NoError(t, err)
 
 			b := di.NewBindings(context.Background())

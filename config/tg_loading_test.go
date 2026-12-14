@@ -107,7 +107,7 @@ terraform {
 			}
 			s.Git().CommitAll("change the module")
 
-			root, err := config.LoadRoot(s.RootDir(), false)
+			root, err := config.LoadRoot(s.RootDir())
 			assert.NoError(t, err)
 			g := test.NewGitWrapper(t, s.RootDir(), []string{})
 			m := stack.NewGitAwareManager(root, g)

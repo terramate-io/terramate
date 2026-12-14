@@ -62,7 +62,7 @@ func (s *Server) createStack(params lsp.ExecuteCommandParams) error {
 	// TODO(snk): Add support for selecting the targeted workspace.
 
 	// TODO(i4k): load stack once when handling the initialize method.
-	root, err := config.LoadRoot(s.workspaces[0], false)
+	root, err := config.LoadRoot(s.workspaces[0])
 	if err != nil {
 		return errors.E(err, "loading project root from %s", s.workspaces[0])
 	}

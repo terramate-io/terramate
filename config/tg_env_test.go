@@ -56,7 +56,7 @@ func TestTerragruntModuleEvaluatesRunEnvForAVariableLookedUpInAnotherCaseOnWindo
   source = "github.com/some/repo//${get_env("Tm_Test_Fold", "dev")}"
 }
 `)
-			root, err := LoadRoot(rootdir, true)
+			root, err := LoadRoot(rootdir)
 			assert.NoError(t, err)
 			root.goos = tc.goos
 
@@ -148,7 +148,7 @@ func TestTerragruntModuleDoesNotEvaluateTheEnvThatItDoesNotRead(t *testing.T) {
   source = file("missing.txt")
 }
 `)
-			root, err := LoadRoot(rootdir, true)
+			root, err := LoadRoot(rootdir)
 			assert.NoError(t, err)
 			root.SetTerragruntEnv(tc.env)
 

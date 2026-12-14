@@ -583,7 +583,7 @@ func TestLoadRunEnv(t *testing.T) {
 				t.Setenv(name, value)
 			}
 
-			root, err := config.LoadRoot(s.RootDir(), false)
+			root, err := config.LoadRoot(s.RootDir())
 			if err != nil {
 				t.Fatal(err)
 			}

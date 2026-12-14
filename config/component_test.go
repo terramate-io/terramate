@@ -45,7 +45,7 @@ func TestListLocalComponentDefinitionsFromRoot(t *testing.T) {
 		"f:/deeply/nested/path/c/define.tm:" + defineComponentHCL("component_c"),
 	})
 
-	root, err := config.LoadRoot(s.RootDir(), false)
+	root, err := config.LoadRoot(s.RootDir())
 	assert.NoError(t, err)
 
 	entries, err := config.ListLocalComponentDefinitions(root, newEvalCtxForRoot(root), project.NewPath("/"))
@@ -68,7 +68,7 @@ func TestListLocalComponentDefinitionsSkipsInstalledRemotePackages(t *testing.T)
 		"f:/.terramate/components/remote/define.tm:" + defineComponentHCL("remote_component"),
 	})
 
-	root, err := config.LoadRoot(s.RootDir(), false)
+	root, err := config.LoadRoot(s.RootDir())
 	assert.NoError(t, err)
 
 	entries, err := config.ListLocalComponentDefinitions(root, newEvalCtxForRoot(root), project.NewPath("/"))
@@ -87,7 +87,7 @@ func TestListLocalComponentDefinitionsEmpty(t *testing.T) {
 
 	s := sandbox.NoGit(t, true)
 
-	root, err := config.LoadRoot(s.RootDir(), false)
+	root, err := config.LoadRoot(s.RootDir())
 	assert.NoError(t, err)
 
 	entries, err := config.ListLocalComponentDefinitions(root, newEvalCtxForRoot(root), project.NewPath("/"))

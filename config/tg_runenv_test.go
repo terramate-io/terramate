@@ -27,7 +27,7 @@ import (
 // the engine sets it.
 func loadRootInRunEnv(t *testing.T, rootdir string) *config.Root {
 	t.Helper()
-	root, err := config.LoadRoot(rootdir, true)
+	root, err := config.LoadRoot(rootdir)
 	assert.NoError(t, err)
 	root.SetTerragruntEnv(config.TerragruntEnv{
 		Vars: func(st *config.Stack) (map[string]string, error) {

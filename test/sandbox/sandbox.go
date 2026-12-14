@@ -334,7 +334,7 @@ func (s *S) Config() *config.Root {
 	if s.cfg != nil {
 		return s.cfg
 	}
-	cfg, err := config.LoadRoot(s.RootDir(), true)
+	cfg, err := config.LoadRoot(s.RootDir())
 	assert.NoError(s.t, err)
 	s.cfg = cfg
 	return cfg
