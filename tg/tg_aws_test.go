@@ -305,7 +305,7 @@ inputs = {
 			s.BuildTree(tc.layout)
 
 			mod, ok, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/mod"), "terragrunt.hcl", true,
-				tg.Env{Vars: aws.env()})
+				testEnv{Vars: aws.env()}.tg())
 			assert.NoError(t, err)
 			assert.IsTrue(t, ok, "the configuration is a module")
 			assert.EqualStrings(t, tc.wantSource, mod.Source)
@@ -350,7 +350,7 @@ dependency "user" {
 	load := func(i int, vars map[string]string) {
 		t.Helper()
 		mod, ok, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath(fmt.Sprintf("/mod%d", i)),
-			"terragrunt.hcl", false, tg.Env{Vars: vars})
+			"terragrunt.hcl", false, testEnv{Vars: vars}.tg())
 		assert.NoError(t, err)
 		assert.IsTrue(t, ok, "the configuration is a module")
 		assert.EqualStrings(t, fmt.Sprintf("https://some.etc/%s/%d", testAWSAccount, i), mod.Source)
@@ -430,7 +430,7 @@ func TestExtractorFailsOnACallToAWSThatFails(t *testing.T) {
 			s := sandbox.NoGit(t, true)
 			s.BuildTree([]string{`f:mod/terragrunt.hcl:` + tc.config})
 			mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/mod"), "terragrunt.hcl", false,
-				tg.Env{Vars: vars})
+				testEnv{Vars: vars}.tg())
 			if tc.wantError != "" {
 				assertErrorContains(t, err, tc.wantError)
 				return
@@ -466,7 +466,7 @@ aws_secret_access_key = secret
 	load := func(vars map[string]string) (*tg.Module, error) {
 		t.Helper()
 		mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/mod"), "terragrunt.hcl", false,
-			tg.Env{Vars: vars})
+			testEnv{Vars: vars}.tg())
 		return mod, err
 	}
 

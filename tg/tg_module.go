@@ -95,18 +95,6 @@ type (
 		// dependencies.paths, which only orders the module.
 		DependencyBlock bool `json:"dependency_block"`
 	}
-
-	// Env is the environment that Terragrunt runs with, where it differs from
-	// the environment of Terramate.
-	Env struct {
-		// Vars are environment variables that are set in addition to the ones
-		// of Terramate, or instead of them.
-		Vars map[string]string
-
-		// Features are the feature flags that the command line of Terragrunt
-		// sets, as KEY=VALUE.
-		Features []string
-	}
 )
 
 func warnDependencyOutsideProject(mod *Module, dep string, field string) {

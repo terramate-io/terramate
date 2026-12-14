@@ -36,7 +36,8 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
   - Files that a module looks for and that do not exist yet.
 - Add reading Terragrunt configurations in the environment that `terramate run` runs Terragrunt with.
   - This covers `terramate.config.run.env`, `TG_FEATURE`, `TG_SOURCE`, `TG_SOURCE_MAP` and the `--feature` flags of the command.
-  - A configuration that fails in that environment, or whose environment fails to evaluate, is read in the environment of Terramate, as before.
+  - A module of a stack is read once, in the environment of the stack. `terramate.config.run.env` is only evaluated when the module reads a variable that it sets.
+    A module that fails in that environment, or a `run.env` that it reads and that fails to evaluate, is an error.
 - Add a warning when `TG_CONFIG`, `TERRAGRUNT_CONFIG` or `--config` makes Terragrunt read another file than `terragrunt.hcl`.
 
 ### Changed

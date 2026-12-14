@@ -114,13 +114,13 @@ func commandPath(name string, vars map[string]string, windows bool) (string, err
 	if filepath.Base(name) != name {
 		return name, nil
 	}
-	path, ok := lookupVar(vars, "PATH", windows)
+	path, ok := LookupVar(vars, "PATH", windows)
 	if !ok {
 		return name, nil
 	}
 	var exts []string
 	if windows {
-		pathext, ok := lookupVar(vars, "PATHEXT", true)
+		pathext, ok := LookupVar(vars, "PATHEXT", true)
 		if !ok {
 			pathext = os.Getenv("PATHEXT")
 		}

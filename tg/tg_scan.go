@@ -54,8 +54,9 @@ func LoadModule(rootdir string, dir project.Path, fname string, trackDependencie
 	return LoadModuleWithEnv(rootdir, dir, fname, trackDependencies, Env{})
 }
 
-// LoadModuleWithEnv does what LoadModule does, in the environment that env
-// changes: the environment that Terragrunt runs with.
+// LoadModuleWithEnv does what LoadModule does, in the environment env: the
+// environment that Terragrunt runs with. An error of env is an error of the
+// load.
 func LoadModuleWithEnv(
 	rootdir string, dir project.Path, fname string, trackDependencies bool, env Env,
 ) (*Module, bool, error) {
@@ -63,8 +64,9 @@ func LoadModuleWithEnv(
 	cfgfile := filepath.Join(absDir, fname)
 
 	facts, err := extractor.LoadWithEnv(cfgfile, extract.Env{
-		Vars:     env.Vars,
-		Features: env.Features,
+		LookupEnv: env.LookupEnv,
+		Vars:      env.Vars,
+		Features:  env.Features,
 		// The command line is empty, as the embedded Terragrunt library
 		// had it: get_terraform_command() returns "", and
 		// get_terraform_cli_args() returns [].
