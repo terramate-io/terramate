@@ -22,26 +22,6 @@ type versionSplit struct {
 	later, older string
 }
 
-// featureSplit is the split of Terragrunt versions on the feature flags of
-// the environment and of the command line.
-var featureSplit = versionSplit{
-	reason: "Terragrunt versions disagree on this configuration: " +
-		"Terragrunt 0.82.0 merges the feature flags of --feature into the ones of " +
-		"TG_FEATURE and TERRAGRUNT_FEATURE, later versions take only the ones of --feature",
-	later: "Terragrunt 0.88.0 and later",
-	older: "Terragrunt 0.82.0",
-}
-
-// unitFeaturesSplit is the split of Terragrunt versions on the feature flags
-// of the files that a configuration includes or reads.
-var unitFeaturesSplit = versionSplit{
-	reason: "Terragrunt versions disagree on this configuration: " +
-		"Terragrunt 0.91.3 and earlier evaluate the feature flags of the files that a unit " +
-		"includes or reads with the feature flags of the unit, later versions with their own",
-	later: "Terragrunt 1.0.0 and later",
-	older: "Terragrunt 0.91.3 and earlier",
-}
-
 // combineFacts combines the facts of a configuration as the later versions
 // of the split take it, with the facts older as the older versions take it.
 // The result is on the safe side for change detection: a change that

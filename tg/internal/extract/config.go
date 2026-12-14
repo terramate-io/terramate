@@ -537,23 +537,8 @@ func (s *scope) featureValue() (cty.Value, []string) {
 		}
 		reasons = append(reasons, flagReasons...)
 	}
-	unit := s.run.unit
-	other := unit != nil && s != unit
-	if other {
-		if unit.loadingIncludes {
-			s.run.featureBeforeUnitIncludes = true
-		}
-		if unit.hasFeatures() {
-			s.run.othersUseUnitFeatures = true
-		}
-	}
 	for _, sc := range s.featureScopes() {
 		addDefaults(sc)
-	}
-	if other && s.run.unitFeatures {
-		for _, sc := range s.run.unitFeatureScopes() {
-			addDefaults(sc)
-		}
 	}
 
 	values := map[string]cty.Value{}
@@ -604,58 +589,6 @@ func (s *scope) featureScopes() []*scope {
 		}
 	}
 	return append(scopes, s)
-}
-
-// unitFeatureScopes returns the scopes whose feature flags Terragrunt 0.91.3
-// and earlier take as the ones of the unit: the ones of the first parse of
-// the unit if the run has them, and otherwise the ones of the unit, which
-// are the same if no file evaluates the variable feature before the includes
-// of the unit are loaded.
-func (r *run) unitFeatureScopes() []*scope {
-	if r.firstParseIncludes == nil {
-		return r.unit.featureScopes()
-	}
-	if r.firstParseScopes == nil {
-		for _, inc := range r.firstParseIncludes {
-			f, err := r.x.parse(inc.path)
-			if err != nil {
-				// The first parse loaded the file.
-				continue
-			}
-			r.read(inc.path)
-			sc := r.newScope(f, r.unit.cfgPath)
-			sc.includedBy = &include{name: inc.name, path: inc.path, strategy: inc.strategy, scope: sc}
-			r.firstParseScopes = append(r.firstParseScopes, sc)
-		}
-		r.firstParseScopes = append(r.firstParseScopes, r.unit)
-	}
-	return r.firstParseScopes
-}
-
-// mergedIncludes returns the includes that the configuration merges, in the
-// order of the include blocks.
-func (s *scope) mergedIncludes() []include {
-	var includes []include
-	for _, inc := range s.includes {
-		if inc.strategy != strategyNoMerge {
-			includes = append(includes, include{name: inc.name, path: inc.path, strategy: inc.strategy})
-		}
-	}
-	if includes == nil {
-		includes = []include{}
-	}
-	return includes
-}
-
-// hasFeatures tells if the configuration has feature flags, its own or the
-// ones of a file that it includes and merges.
-func (s *scope) hasFeatures() bool {
-	for _, sc := range s.featureScopes() {
-		if len(sc.file.features) > 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // checkFeatureDefaults fails if a feature flag of the configuration, or of a
@@ -764,27 +697,13 @@ type envFeature struct {
 const featureFlagOption = "--feature"
 
 // featureFlags returns the feature flags that the command line or the
-// environment sets, in the order that Terragrunt applies them. Since
-// Terragrunt 0.88.0, the environment is ignored if the command line sets
-// any. Terragrunt 0.82.0 applies the ones of the environment first, and the
-// ones of the command line over them, which mergeEnvFeatures selects.
+// environment sets, in the order that Terragrunt applies them. The
+// environment is ignored if the command line sets any.
 func (r *run) featureFlags() ([]envFeature, error) {
 	if len(r.env.Features) == 0 {
 		return r.envFeatureFlags()
 	}
-	// The environment is looked up either way, since Terragrunt 0.82.0
-	// takes it.
-	envFlags, envErr := r.envFeatureFlags()
-	if len(envFlags) > 0 || envErr != nil {
-		r.envFeaturesIgnored = true
-	}
 	var flags []envFeature
-	if r.mergeEnvFeatures {
-		if envErr != nil {
-			return nil, envErr
-		}
-		flags = envFlags
-	}
 	for _, entry := range r.env.Features {
 		flag, err := parseFeature(featureFlagOption, entry)
 		if err != nil {

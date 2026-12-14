@@ -3500,11 +3500,9 @@ inputs = {
 	assert.EqualStrings(t, "/b", b.Path.String())
 	assert.EqualStrings(t, "https://some.etc/prj", b.Source)
 
-	// Terragrunt 0.82.0 merges the feature flags of the environment and of
-	// the command line, later versions take only the ones of the command
-	// line. If the later versions do not know the source, the load fails.
-	// If only Terragrunt 0.82.0 does not know it, it is a read that cannot
-	// be determined.
+	// Only the feature flags of the command line are taken if it sets any.
+	// If the source is not known with them, the load fails. The source
+	// that the ones of the environment select does not matter.
 	s.BuildTree([]string{`f:c/terragrunt.hcl:feature "aws" {
   default = false
 }
@@ -3526,7 +3524,7 @@ terraform {
 	mod, err := load(tg.Env{Vars: map[string]string{"TG_FEATURE": "aws=true"}, Features: []string{"other=1"}})
 	assert.NoError(t, err)
 	assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
-	assert.EqualInts(t, 1, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
+	assert.EqualInts(t, 0, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
 }
 
 // A source on which Terragrunt fails stays an error, wherever the value that
@@ -4675,64 +4673,6 @@ terraform {
 	assert.EqualStrings(t, "/qa.txt", strings.Join(mod.DependsOn.Strings(), ","))
 }
 
-// The Terragrunt versions that fail on a configuration look up environment
-// variables and run commands too. In another environment they can load it,
-// with other facts, so the module keeps what they look up and run.
-func TestExtractorKeepsTheLookupsOfVersionsThatFail(t *testing.T) {
-	t.Parallel()
-
-	for _, tc := range []struct {
-		name         string
-		layout       []string
-		env          tg.Env
-		wantSource   string
-		wantEnv      string
-		wantCommands bool
-	}{
-		{
-			// Terragrunt 0.82.0 merges the feature flags of the environment
-			// into the ones of the command line, so it looks up another
-			// variable.
-			name: "feature flags of the environment that fail on a file named by a variable",
-			layout: []string{
-				`f:app/dev.txt:https://some.etc/dev`,
-				`f:app/terragrunt.hcl:feature "env" {
-  default = "dev"
-}
-
-terraform {
-  source = file(get_env("TM_TEST_TG_FILE_${upper(feature.env.value)}", "${feature.env.value}.txt"))
-}
-`,
-			},
-			env: tg.Env{
-				Vars:     map[string]string{"TG_FEATURE": "env=bad"},
-				Features: []string{"other=1"},
-			},
-			wantSource: "https://some.etc/dev",
-			wantEnv:    "TM_TEST_TG_FILE_BAD",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			s := sandbox.NoGit(t, true)
-			s.BuildTree(tc.layout)
-
-			mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"),
-				"terragrunt.hcl", false, tc.env)
-			assert.NoError(t, err)
-			assert.IsTrue(t, isModule)
-			assert.EqualStrings(t, tc.wantSource, mod.Source)
-			if tc.wantEnv != "" {
-				assert.IsTrue(t, slices.Contains(mod.Env, tc.wantEnv),
-					"%s is not in the environment of the module: %v", tc.wantEnv, mod.Env)
-			}
-			assert.IsTrue(t, mod.RunsCommands == tc.wantCommands,
-				"the module runs commands: %t, want %t", mod.RunsCommands, tc.wantCommands)
-		})
-	}
-}
-
 // get_terragrunt_source_cli_flag returns an empty string, as the embedded
 // Terragrunt library did for Terramate, whatever TG_SOURCE and the deprecated
 // TERRAGRUNT_SOURCE set.
@@ -4775,11 +4715,11 @@ inputs = {
 	}
 }
 
-// Terragrunt 0.88.0 and later take only the feature flags of the command
-// line if it sets any. Terragrunt 0.82.0 merges them into the ones of the
-// environment. A change that changes the module in either version must
-// change it.
-func TestExtractorTakesFeatureFlagsAsEveryTerragruntVersion(t *testing.T) {
+// Terragrunt takes only the feature flags of the command line if it sets
+// any, and otherwise the ones of the environment. Terragrunt 0.82.0 merged
+// both, which is not taken into account: a file that only it reads is no
+// change trigger.
+func TestExtractorTakesTheFeatureFlagsOfTheCommandLineOverTheEnvironment(t *testing.T) {
 	t.Parallel()
 
 	const flags = `feature "a" {
@@ -4807,10 +4747,6 @@ locals {
 		wantIsModule  bool
 		wantSource    string
 		wantDependsOn project.Paths
-		wantAfter     project.Paths
-		// wantDisagree tells if the versions disagree on something that
-		// cannot be combined.
-		wantDisagree bool
 	}
 
 	for _, tc := range []testcase{
@@ -4818,22 +4754,28 @@ locals {
 			name:          "file that a flag of TG_FEATURE selects",
 			config:        readsFiles + prjSource,
 			vars:          map[string]string{"TG_FEATURE": "a=true"},
-			features:      []string{"b=true"},
 			wantIsModule:  true,
 			wantSource:    "https://some.etc/prj",
-			wantDependsOn: paths("/a-false.txt", "/a-true.txt", "/b-true.txt"),
+			wantDependsOn: paths("/a-true.txt", "/b-false.txt"),
 		},
 		{
 			name:          "file that a flag of TERRAGRUNT_FEATURE selects",
 			config:        readsFiles + prjSource,
 			vars:          map[string]string{"TERRAGRUNT_FEATURE": "a=true"},
+			wantIsModule:  true,
+			wantSource:    "https://some.etc/prj",
+			wantDependsOn: paths("/a-true.txt", "/b-false.txt"),
+		},
+		{
+			name:          "file that a flag of TG_FEATURE selects with flags of the command line",
+			config:        readsFiles + prjSource,
+			vars:          map[string]string{"TG_FEATURE": "a=true"},
 			features:      []string{"b=true"},
 			wantIsModule:  true,
 			wantSource:    "https://some.etc/prj",
-			wantDependsOn: paths("/a-false.txt", "/a-true.txt", "/b-true.txt"),
+			wantDependsOn: paths("/a-false.txt", "/b-true.txt"),
 		},
 		{
-			// The command line wins in all versions.
 			name:          "flag that the command line and TG_FEATURE set",
 			config:        readsFiles + prjSource,
 			vars:          map[string]string{"TG_FEATURE": "a=true"},
@@ -4851,7 +4793,7 @@ locals {
 			wantDependsOn: paths("/a-false.txt", "/b-true.txt"),
 		},
 		{
-			name: "source that a flag of TG_FEATURE selects",
+			name: "source that a flag of TG_FEATURE selects with flags of the command line",
 			config: flags + `
 terraform {
   source = "https://some.etc/${feature.a.value}"
@@ -4861,10 +4803,9 @@ terraform {
 			features:     []string{"b=true"},
 			wantIsModule: true,
 			wantSource:   "https://some.etc/false",
-			wantDisagree: true,
 		},
 		{
-			name: "module that a flag of TG_FEATURE makes no module",
+			name: "module that a flag of TG_FEATURE makes no module with flags of the command line",
 			config: flags + `
 terraform {
   source = feature.a.value ? null : "https://some.etc/prj"
@@ -4874,51 +4815,30 @@ terraform {
 			features:     []string{"b=true"},
 			wantIsModule: true,
 			wantSource:   "https://some.etc/prj",
-			wantDisagree: true,
 		},
 		{
-			name: "configuration that a flag of TG_FEATURE makes a module",
+			name: "configuration that a flag of TG_FEATURE makes a module with flags of the command line",
 			config: flags + `
 terraform {
   source = feature.a.value ? "https://some.etc/prj" : null
 }
 `,
-			vars:         map[string]string{"TG_FEATURE": "a=true"},
-			features:     []string{"b=true"},
-			wantIsModule: true,
-			wantSource:   "https://some.etc/prj",
-			wantDisagree: true,
+			vars:     map[string]string{"TG_FEATURE": "a=true"},
+			features: []string{"b=true"},
 		},
 		{
-			// A configuration that one version loads is loaded.
-			name: "configuration that fails with a flag of TG_FEATURE",
-			config: flags + `
-terraform {
-  source = feature.a.value ? run_cmd("--terragrunt-global-cache", "--terragrunt-no-cache", "echo", "x") : "https://some.etc/prj"
-}
-`,
-			vars:         map[string]string{"TG_FEATURE": "a=true"},
-			features:     []string{"b=true"},
-			wantIsModule: true,
-			wantSource:   "https://some.etc/prj",
-			wantDisagree: true,
-		},
-		{
-			// The dependency does not order the module, so that the
-			// dependencies of different versions form no cycle.
-			name: "dependency that a flag of TG_FEATURE enables",
+			name: "dependency that a flag of TG_FEATURE enables with flags of the command line",
 			config: flags + prjSource + `
 dependency "x" {
   config_path = "../x"
   enabled     = feature.a.value
 }
 `,
-			vars:          map[string]string{"TG_FEATURE": "a=true"},
-			features:      []string{"b=true"},
-			trackDeps:     true,
-			wantIsModule:  true,
-			wantSource:    "https://some.etc/prj",
-			wantDependsOn: paths("/x"),
+			vars:         map[string]string{"TG_FEATURE": "a=true"},
+			features:     []string{"b=true"},
+			trackDeps:    true,
+			wantIsModule: true,
+			wantSource:   "https://some.etc/prj",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4941,17 +4861,8 @@ dependency "x" {
 			}
 			assert.EqualStrings(t, tc.wantSource, mod.Source)
 			assert.EqualStrings(t, strings.Join(tc.wantDependsOn.Strings(), ","), strings.Join(mod.DependsOn.Strings(), ","))
-			assert.EqualStrings(t, strings.Join(tc.wantAfter.Strings(), ","), strings.Join(mod.After.Strings(), ","))
-			disagree := false
-			for _, read := range mod.UndeterminedReads {
-				disagree = disagree || strings.Contains(read.Reason, "Terragrunt versions disagree")
-			}
-			assert.IsTrue(t, disagree == tc.wantDisagree,
-				"versions disagree: want %t, got the undetermined reads %v", tc.wantDisagree, mod.UndeterminedReads)
-			if tc.vars != nil {
-				assert.IsTrue(t, slices.Contains(mod.Env, "TG_FEATURE") && slices.Contains(mod.Env, "TERRAGRUNT_FEATURE"),
-					"the module looks up the feature flags of the environment, got %v", mod.Env)
-			}
+			assert.EqualInts(t, 0, len(mod.After), "after: %v", mod.After)
+			assert.EqualInts(t, 0, len(mod.UndeterminedReads), "undetermined reads: %v", mod.UndeterminedReads)
 		})
 	}
 }
@@ -5111,8 +5022,6 @@ terraform {
 			wantSource: "github.com/org/mods//app",
 		},
 		{
-			// Terragrunt 0.82.0 takes the feature flags differently, so
-			// the module is also loaded as it does.
 			name: "source map with feature flags of the environment and the command line",
 			dir:  "flagged",
 			vars: map[string]string{
@@ -6637,10 +6546,11 @@ terraform {
 	assert.IsTrue(t, runs <= 5, "the command ran %d times", runs)
 }
 
-// Terragrunt 0.91.3 and earlier evaluate the variable feature of an included
-// file with the feature flags of the unit over its own, later versions with
-// its own. The module depends on the var files of both.
-func TestExtractorTracksTheFeatureFlagsOfTheUnitInAnIncludedFile(t *testing.T) {
+// An included file evaluates the variable feature with its own feature
+// flags, as Terragrunt 1.0.0 and later do. Terragrunt 0.91.3 and earlier
+// took the flags of the unit over them, which is not taken into account:
+// the var file that only they read is no change trigger.
+func TestExtractorTakesTheFeatureFlagsOfAnIncludedFile(t *testing.T) {
 	t.Parallel()
 
 	s := sandbox.NoGit(t, true)
@@ -6673,19 +6583,15 @@ feature "x" {
 	assert.NoError(t, err)
 	assert.IsTrue(t, isModule)
 	assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
-	for _, file := range []string{"/x-a.tfvars", "/x-b.tfvars"} {
-		assert.IsTrue(t, slices.Contains(mod.DependsOn, project.NewPath(file)),
-			"the module does not depend on %s, only on %v", file, mod.DependsOn)
-	}
+	assert.EqualStrings(t, "/root.hcl,/x-a.tfvars", strings.Join(mod.DependsOn.Strings(), ","))
 	assert.EqualInts(t, 0, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
 }
 
-// The feature flags of the unit that Terragrunt 0.91.3 and earlier take for
-// a file that it includes or reads are also the ones of the files that the
-// unit merges, which they take from a first parse of the unit, so a file
-// that an include block reads has the flags of a later include too. The
-// module depends on the var files of all versions.
-func TestExtractorTracksTheFeatureFlagsThatTheUnitMerges(t *testing.T) {
+// A file that a unit reads, also one that an include block reads, evaluates
+// the variable feature with its own feature flags, not with the ones that
+// the unit merges, as Terragrunt 1.0.0 and later do. The files that only
+// Terragrunt 0.91.3 and earlier read are no change triggers.
+func TestExtractorTakesTheFeatureFlagsOfAFileThatTheUnitReads(t *testing.T) {
 	t.Parallel()
 
 	s := sandbox.New(t)
@@ -6761,21 +6667,21 @@ include "flags" {
 		assert.NoError(t, err)
 		assert.IsTrue(t, isModule)
 		assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
-		for _, file := range []string{"/x-b.tfvars", "/x-u.tfvars"} {
-			assert.IsTrue(t, slices.Contains(mod.DependsOn, project.NewPath(file)),
-				"%s: the module does not depend on %s, only on %v", dir, file, mod.DependsOn)
+		assert.IsTrue(t, slices.Contains(mod.DependsOn, project.NewPath("/x-b.tfvars")),
+			"%s: the module does not depend on /x-b.tfvars, only on %v", dir, mod.DependsOn)
+		for _, file := range []string{"/x-u.tfvars", "/root-u.hcl"} {
+			assert.IsTrue(t, !slices.Contains(mod.DependsOn, project.NewPath(file)),
+				"%s: the module depends on %s: %v", dir, file, mod.DependsOn)
 		}
 		assert.EqualInts(t, 0, len(mod.UndeterminedReads), "%s: undetermined reads: %+v", dir, mod.UndeterminedReads)
 	}
 }
 
-// Terragrunt 0.82.0 first parses the unit with the feature flags of
-// TG_FEATURE and of the command line merged, Terragrunt 0.88.0 to 0.91.3
-// with the ones of the command line only. A file that an include block reads
-// selects another include in each, and the unit has the feature flags of that
-// include for the files that it reads. The module depends on the var files
-// of all versions.
-func TestExtractorTracksTheFeatureFlagsThatTheUnitMergesWithTheEnvironment(t *testing.T) {
+// A file that an include block reads and a file that the unit reads take
+// their own feature flags and the ones of the command line, which override
+// TG_FEATURE. The files that older Terragrunt versions select with other
+// flags are no change triggers.
+func TestExtractorTakesTheFeatureFlagsOfReadFilesWithTheCommandLine(t *testing.T) {
 	t.Parallel()
 
 	s := sandbox.New(t)
@@ -6832,9 +6738,6 @@ terraform {
 	mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, env)
 	assert.NoError(t, err)
 	assert.IsTrue(t, isModule)
-	for _, file := range []string{"/x-b.tfvars", "/x-c.tfvars", "/x-o.tfvars", "/root-b.hcl", "/root-c.hcl"} {
-		assert.IsTrue(t, slices.Contains(mod.DependsOn, project.NewPath(file)),
-			"the module does not depend on %s, only on %v", file, mod.DependsOn)
-	}
+	assert.EqualStrings(t, "/other.hcl,/path.hcl,/root-b.hcl,/x-o.tfvars", strings.Join(mod.DependsOn.Strings(), ","))
 	assert.EqualInts(t, 0, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
 }
