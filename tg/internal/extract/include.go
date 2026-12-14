@@ -4,7 +4,6 @@
 package extract
 
 import (
-	"fmt"
 	"path/filepath"
 	"slices"
 
@@ -371,8 +370,7 @@ func (s *scope) checkNullConfigPaths() error {
 // sets config_path to null without disabling itself.
 //
 // A block that sets config_path to null, and that no deep merge merges, is
-// a dependency that is not enabled: Terragrunt before 1.2.4 loads the unit
-// without it.
+// checked when the dependencies are resolved.
 func (cfg *config) checkNullConfigPaths() error {
 	for _, ref := range cfg.deepMerged {
 		if err := ref.scope.checkNullConfigPath(ref.block); err != nil {
@@ -464,16 +462,14 @@ func (cfg *config) resolveSource() (source string, isSet, failed bool, err error
 // refers to, and if the block is enabled. A relative path is taken as
 // relative to basedir.
 //
-// A block whose config_path is null is not enabled, whatever its enabled
-// says: Terragrunt before 1.2.4 loads the unit without the dependency, and
-// since 1.2.4 it rejects the unit. The warning tells about such a block,
-// unless the block is disabled anyway. Its outputs are not known, as the
+// A block that sets config_path to null without disabling itself is an
+// error, as in Terragrunt 1.2.4 and later. Its outputs are not known, as the
 // ones of any dependency.
-func (dep *dependencyBlock) resolve(name, basedir string) (dir string, enabled bool, warn *Warning, err error) {
+func (dep *dependencyBlock) resolve(name, basedir string) (dir string, enabled bool, err error) {
 	what := "dependency." + name
 	enabled, err = dep.isEnabled(what)
 	if err != nil && !errors.IsKind(err, ErrUndetermined) {
-		return "", false, nil, err
+		return "", false, err
 	}
 	var (
 		path      string
@@ -486,31 +482,27 @@ func (dep *dependencyBlock) resolve(name, basedir string) (dir string, enabled b
 			dep.configPath.attr, what+".config_path")
 		if pathFails {
 			// Terragrunt fails on it, also in a disabled block.
-			return "", false, nil, failure(pathErr)
+			return "", false, failure(pathErr)
 		}
 	}
 	switch {
 	case err == nil && !enabled:
-		return "", false, nil, nil
+		return "", false, nil
 	case dep.configPath == nil:
 		if err != nil {
-			return "", false, nil, err
+			return "", false, err
 		}
-		return "", false, nil, errors.E(dep.rng, "%s has no config_path", what)
-	case pathErr == nil && !isSet:
-		return "", false, &Warning{
-			Range: dep.configPath.attr.Expr.Range(),
-			Message: fmt.Sprintf("dependency %q sets config_path to null; Terramate takes it as disabled, "+
-				"but Terragrunt 1.2.4 and later reject this. "+
-				"Set enabled = false to keep it working with every version.", name),
-		}, nil
+		return "", false, errors.E(dep.rng, "%s has no config_path", what)
 	case err != nil:
 		// Whether the block is enabled cannot be determined.
-		return "", false, nil, err
+		return "", false, err
+	case pathErr == nil && !isSet:
+		return "", false, errors.E(dep.configPath.attr.Expr.Range(),
+			"%s sets config_path to null; set it to a path, or set enabled to false", what)
 	case pathErr != nil:
-		return "", false, nil, pathErr
+		return "", false, pathErr
 	}
-	return moduleDir(resolvePath(basedir, path)), true, nil, nil
+	return moduleDir(resolvePath(basedir, path)), true, nil
 }
 
 // isEnabled tells if the dependency block is enabled. The first enabled of

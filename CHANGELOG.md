@@ -37,7 +37,6 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
 - Add reading Terragrunt configurations in the environment that `terramate run` runs Terragrunt with.
   - This covers `terramate.config.run.env`, `TG_FEATURE`, `TG_SOURCE`, `TG_SOURCE_MAP` and the `--feature` flags of the command.
   - A configuration that fails in that environment, or whose environment fails to evaluate, is read in the environment of Terramate, as before.
-- Add a warning when a Terragrunt `dependency` block sets `config_path` to `null`. Terragrunt v1.2.4 rejects it, older versions ignore the block.
 - Add a warning when `TG_CONFIG`, `TERRAGRUNT_CONFIG` or `--config` makes Terragrunt read another file than `terragrunt.hcl`.
 
 ### Changed
@@ -62,6 +61,7 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
   - A file that a module includes or reads evaluates `feature` with its own flags, as in Terragrunt v1.0.0 and later. Terragrunt v0.91.3 and earlier take the flags of the unit instead; for stacks on these versions that use feature flags in included or read files, change detection follows the newer behaviour.
   - When the command line of `terramate run` sets `--feature`, `TG_FEATURE` is ignored, as in Terragrunt v0.88.0 and later. Terragrunt v0.82.0 merged both.
   - `get_default_retryable_errors()` returns the errors of Terragrunt v1.0.1 and later.
+  - A `dependency` block that sets `config_path` to `null` without `enabled = false` is an error that names the file and line, as in Terragrunt v1.2.4. v0.17.4 and Terragrunt before v1.2.4 ignore such a block.
 - Reduce the size of the `terramate` and `terramate-ls` binaries by about 24 MB each.
 
 ### Fixed

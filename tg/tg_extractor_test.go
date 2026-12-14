@@ -1669,8 +1669,9 @@ dependency "b" {
 			},
 		},
 		{
-			// Terragrunt before 1.2.4 loads the unit without the
-			// dependency. Since 1.2.4 it rejects the unit.
+			// Terragrunt 1.2.4 and later reject a block that sets
+			// config_path to null without disabling itself. Older
+			// versions loaded the unit without the dependency.
 			name: "dependency block whose config_path is null",
 			layout: []string{
 				`f:a/terragrunt.hcl:` + prjSource + `
@@ -1685,9 +1686,7 @@ dependency "b" {
 `,
 				`f:b/terragrunt.hcl:` + prjSource,
 			},
-			want: want{
-				modules: tg.Modules{module("/a"), module("/b")},
-			},
+			want: want{err: errors.E(tg.ErrParsing)},
 		},
 		{
 			name:       "dependency block whose config_path is null when dependencies are not tracked",
@@ -1700,13 +1699,9 @@ dependency "b" {
 `,
 				`f:b/terragrunt.hcl:` + prjSource,
 			},
-			want: want{
-				modules: tg.Modules{module("/a"), module("/b")},
-			},
+			want: want{err: errors.E(tg.ErrParsing)},
 		},
 		{
-			// The outputs are not known, as the ones of a dependency
-			// that is disabled.
 			name: "dependency block whose config_path is null and whose outputs are read",
 			layout: []string{
 				`f:a/terragrunt.hcl:` + prjSource + `
@@ -1719,9 +1714,7 @@ inputs = {
 }
 `,
 			},
-			want: want{
-				modules: tg.Modules{module("/a")},
-			},
+			want: want{err: errors.E(tg.ErrParsing)},
 		},
 		{
 			// Terragrunt fails to deep merge a config_path that is null
@@ -6119,69 +6112,93 @@ include "root" {
 	}
 }
 
-// This test swaps printer.Stderr, so it must not run in parallel.
-func TestExtractorWarnsAboutNullConfigPaths(t *testing.T) {
+// Terragrunt 1.2.4 and later reject a dependency block that sets
+// config_path to null without disabling itself, also in an included file.
+// The error tells where the block is.
+func TestExtractorFailsOnANullConfigPath(t *testing.T) {
+	t.Parallel()
+
 	type testcase struct {
 		name   string
-		config string
-		// want is the warning, if one is expected.
-		want string
+		layout []string
+		// want is the place and the message of the error, if one is
+		// expected.
+		want []string
+		// wantUnresolved tells if the dependency is unresolved.
+		wantUnresolved bool
 	}
 
 	for _, tc := range []testcase{
 		{
 			name: "config_path that is null",
-			config: prjSource + `
+			layout: []string{`f:a/terragrunt.hcl:` + prjSource + `
 dependency "b" {
   config_path = null
 }
+`},
+			want: []string{"/a/terragrunt.hcl:6", "dependency.b sets config_path to null; set it to a path, or set enabled to false"},
+		},
+		{
+			name: "config_path that is null in an included file",
+			layout: []string{
+				`f:null.hcl:dependency "b" {
+  config_path = null
+}
 `,
-			want: `/a/terragrunt.hcl:6: dependency "b" sets config_path to null; Terramate takes it as disabled, ` +
-				`but Terragrunt 1.2.4 and later reject this. Set enabled = false to keep it working with every version.`,
+				`f:a/terragrunt.hcl:` + prjSource + `
+include "null" {
+  path = find_in_parent_folders("null.hcl")
+}
+`,
+			},
+			want: []string{"/null.hcl:2", "dependency.b sets config_path to null; set it to a path, or set enabled to false"},
 		},
 		{
 			name: "config_path that is null in a block that disables itself",
-			config: prjSource + `
+			layout: []string{`f:a/terragrunt.hcl:` + prjSource + `
 dependency "b" {
   config_path = null
   enabled     = false
 }
-`,
+`},
 		},
 		{
 			name: "config_path that is not known",
-			config: prjSource + `
+			layout: []string{`f:a/terragrunt.hcl:` + prjSource + `
 dependency "b" {
   config_path = "../${get_working_dir()}"
 }
-`,
+`},
+			wantUnresolved: true,
+		},
+		{
+			// Whether Terragrunt rejects the block is not known.
+			name: "config_path that is null in a block whose enabled is not known",
+			layout: []string{`f:a/terragrunt.hcl:` + prjSource + `
+dependency "b" {
+  config_path = null
+  enabled     = get_working_dir() == ""
+}
+`},
+			wantUnresolved: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s := sandbox.NoGit(t, false)
-			s.BuildTree([]string{`f:a/terragrunt.hcl:` + tc.config})
+			s.BuildTree(tc.layout)
 
-			var warnings bytes.Buffer
-			origStderr := printer.Stderr
-			printer.Stderr = printer.NewPrinter(&warnings)
-			defer func() { printer.Stderr = origStderr }()
-
-			// The warning is printed once, however often the module is
-			// loaded.
-			var mod *tg.Module
-			for range 2 {
-				var err error
-				mod, _, err = tg.LoadModule(s.RootDir(), project.NewPath("/a"), "terragrunt.hcl", false)
+			mod, _, err := tg.LoadModule(s.RootDir(), project.NewPath("/a"), "terragrunt.hcl", false)
+			if tc.want == nil {
 				assert.NoError(t, err)
-			}
-			if tc.want == "" {
-				assert.EqualInts(t, 0, len(mod.Warnings), "warnings: %v", mod.Warnings)
-				assert.EqualStrings(t, "", warnings.String())
+				assert.IsTrue(t, (len(mod.UnresolvedDependencies) == 1) == tc.wantUnresolved,
+					"unresolved dependencies: %v", mod.UnresolvedDependencies)
 				return
 			}
-			assert.EqualInts(t, 1, len(mod.Warnings), "warnings: %v", mod.Warnings)
-			assert.EqualInts(t, 1, strings.Count(warnings.String(), tc.want),
-				"want the warning %q once, got %q", tc.want, warnings.String())
+			assert.IsError(t, err, errors.E(tg.ErrParsing))
+			for _, want := range tc.want {
+				assert.IsTrue(t, strings.Contains(err.Error(), want), "want %q in the error: %v", want, err)
+			}
 		})
 	}
 }
