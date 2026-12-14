@@ -77,19 +77,6 @@ type Facts struct {
 	// complete.
 	UnresolvedDependencies []Undetermined
 
-	// OtherDependencies are the directories of the enabled dependency
-	// blocks that only other Terragrunt versions have, because they take
-	// the feature flags differently. They do not order the module, so that
-	// the dependencies of different versions form no cycle, but a change
-	// in them changes the module.
-	OtherDependencies []string
-
-	// OtherUnresolvedDependencies are the dependency blocks that only
-	// other Terragrunt versions have and whose paths, or whether they are
-	// enabled, could not be determined. Their dependencies are missing from
-	// OtherDependencies.
-	OtherUnresolvedDependencies []Undetermined
-
 	// UnresolvedDependenciesPaths are the dependencies blocks whose paths
 	// could not be determined. Their paths are missing from
 	// DependenciesPaths; the other facts are complete.
@@ -189,6 +176,9 @@ func (x *Extractor) Load(cfgfile string) (*Facts, error) {
 // LoadWithEnv reads the configuration file at the absolute path cfgfile, in
 // the environment that env changes.
 //
+// The configuration is evaluated once, as the latest Terragrunt version
+// evaluates it. Behaviour of older versions is not taken into account.
+//
 // The autoinclude file terragrunt.autoinclude.hcl, which Terragrunt 1.1.0
 // and later merge into a configuration, is not read: Terragrunt Stacks,
 // which generate it, are not supported.
@@ -197,88 +187,29 @@ func (x *Extractor) Load(cfgfile string) (*Facts, error) {
 // the ones of the command line if it sets any, otherwise the ones of the
 // environment. A file that the configuration includes or reads evaluates the
 // variable feature with its own flags.
-//
-// get_default_retryable_errors returns other errors in Terragrunt before
-// 0.99.0, in 0.99.0 to 1.0.0, and in later versions. If the configuration
-// calls it, it is evaluated with the errors of each.
-//
-// The facts are then what either version needs: see combineFacts.
 func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
-	cfgfile = filepath.Clean(cfgfile)
-	facts, r, err := x.load(cfgfile, env, loadOptions{})
-	if r == nil {
-		return facts, err
-	}
-	runs := []*run{r}
-	if usesRetryableErrors(runs) {
-		for _, older := range retryableErrorsSplits {
-			olderFacts, olderRun, olderErr := x.load(cfgfile, env, loadOptions{
-				retryableErrors: older.errors,
-			})
-			runs = append(runs, olderRun)
-			facts, err = combineFacts(cfgfile, older.split, facts, err, olderFacts, olderErr)
-		}
-	}
-	return withLookups(facts, runs), err
+	facts, _, err := x.load(filepath.Clean(cfgfile), env)
+	return facts, err
 }
 
-// usesRetryableErrors tells if one of the runs called
-// get_default_retryable_errors.
-func usesRetryableErrors(runs []*run) bool {
-	for _, r := range runs {
-		if r != nil && r.usesRetryableErrors {
-			return true
-		}
-	}
-	return false
-}
-
-// withLookups returns the facts of a module with the environment variables
-// that any of the runs looked up, and with the commands that any of them
-// ran. A version that fails on the configuration, or for which it is no
-// module, can load it in another environment, with other facts.
-func withLookups(facts *Facts, runs []*run) *Facts {
-	if facts == nil || !facts.IsModule || len(runs) < 2 {
-		return facts
-	}
-	combined := *facts
-	for _, r := range runs {
-		if r == nil {
-			continue
-		}
-		combined.Env = unionPaths(combined.Env, sortedKeys(r.envLookups))
-		combined.RunsCommands = combined.RunsCommands || r.runsCommands
-	}
-	return &combined
-}
-
-// loadOptions tell how a configuration is loaded, as which Terragrunt
-// versions load it.
-type loadOptions struct {
-	// retryableErrors are the errors that get_default_retryable_errors
-	// returns. If nil, they are the ones of the latest versions.
-	retryableErrors []string
-}
-
-// load reads the configuration file at cfgfile, as opts tell. The run is
-// nil if the file cannot be parsed.
-func (x *Extractor) load(cfgfile string, env Env, opts loadOptions) (*Facts, *run, error) {
+// load reads the configuration file at cfgfile. The run is nil if the file
+// cannot be parsed.
+func (x *Extractor) load(cfgfile string, env Env) (*Facts, *run, error) {
 	f, err := x.parse(cfgfile)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	r := &run{
-		retryableErrors: opts.retryableErrors,
-		x:               x,
-		original:        cfgfile,
-		reads:           map[string]struct{}{},
-		absent:          map[string]struct{}{},
-		readConfigs:     map[string]*readConfig{},
-		env:             env,
-		envLookups:      map[string]struct{}{},
-		cmdResults:      map[string]cmdResult{},
-		awsResults:      map[string]awsResult{},
+		x:           x,
+		original:    cfgfile,
+		reads:       map[string]struct{}{},
+		absent:      map[string]struct{}{},
+		readConfigs: map[string]*readConfig{},
+		env:         env,
+		envLookups:  map[string]struct{}{},
+		cmdResults:  map[string]cmdResult{},
+		awsResults:  map[string]awsResult{},
 	}
 	child := r.newScope(f, cfgfile)
 	r.unit = child
@@ -483,13 +414,6 @@ type run struct {
 
 	// unit evaluates the configuration being loaded.
 	unit *scope
-
-	// retryableErrors are the errors that get_default_retryable_errors
-	// returns, as loadOptions has them.
-	retryableErrors []string
-
-	// usesRetryableErrors is set if get_default_retryable_errors is called.
-	usesRetryableErrors bool
 }
 
 // cmdResult is the result of a command that run_cmd ran.

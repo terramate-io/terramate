@@ -181,19 +181,6 @@ func LoadModuleWithEnv(
 		mod.After = append(mod.After, dep)
 		mod.DependencyBlocks = append(mod.DependencyBlocks, dep)
 	}
-	// The dependencies that only other Terragrunt versions have are change
-	// triggers, and the dependency filters select them, but they do not
-	// order the module.
-	for _, depDir := range facts.OtherDependencies {
-		if !inProject(rootdir, depDir) {
-			continue
-		}
-		dep := project.PrjAbsPath(rootdir, depDir)
-		if trackDependencies {
-			dependsOn[dep] = struct{}{}
-		}
-		mod.OtherDependencyBlocks = append(mod.OtherDependencyBlocks, dep)
-	}
 	for _, depDir := range facts.DependenciesPaths {
 		if !inProject(rootdir, depDir) {
 			warnDependencyOutsideProject(mod, depDir, "dependencies.paths")
@@ -237,16 +224,6 @@ func LoadModuleWithEnv(
 			Range:           dep.Range,
 			Reason:          dep.Reason,
 			DependencyBlock: i < len(facts.UnresolvedDependencies),
-		})
-	}
-	// A dependency block of only other Terragrunt versions that cannot be
-	// determined leaves OtherDependencyBlocks incomplete. It orders
-	// nothing, so it does not fail a load that tracks the dependencies.
-	for _, dep := range facts.OtherUnresolvedDependencies {
-		mod.UnresolvedDependencies = append(mod.UnresolvedDependencies, UnresolvedDependency{
-			Range:           dep.Range,
-			Reason:          dep.Reason,
-			DependencyBlock: true,
 		})
 	}
 	mod.Env = facts.Env

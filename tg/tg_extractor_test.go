@@ -894,7 +894,8 @@ dependency "b" {
 		},
 		{
 			// Terragrunt before 0.99.0 returns 14 errors, 0.99.0 to
-			// 1.0.0 returns 15, and later versions return 30.
+			// 1.0.0 returns 15, and later versions return 30. Only the
+			// errors of the latest version are taken.
 			name: "read whose path depends on the default retryable errors",
 			layout: []string{
 				`f:data/14.txt:14`,
@@ -912,7 +913,7 @@ locals {
 						Path:       project.NewPath("/"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
-						DependsOn:  paths("/data/14.txt", "/data/15.txt", "/data/30.txt"),
+						DependsOn:  paths("/data/30.txt"),
 					},
 				},
 			},
@@ -931,10 +932,6 @@ locals {
 						Path:       project.NewPath("/"),
 						Source:     "https://some.etc/prj30",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
-						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "Terragrunt versions disagree on this configuration: " +
-								"get_default_retryable_errors returns other errors in other versions"},
-						},
 					},
 				},
 			},
