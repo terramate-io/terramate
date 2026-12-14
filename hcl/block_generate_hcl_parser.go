@@ -93,6 +93,7 @@ func (*GenerateHCLBlockParser) Parse(p *TerramateParser, block *ast.Block) error
 		lets = ast.NewMergedBlock("lets", []string{})
 	}
 
+	contentRange := content.Body.SrcRange
 	genblock := GenHCLBlock{
 		Dir:          project.PrjAbsPath(p.rootdir, p.dir),
 		Range:        block.Range,
@@ -100,6 +101,7 @@ func (*GenerateHCLBlockParser) Parse(p *TerramateParser, block *ast.Block) error
 		Lets:         lets,
 		Asserts:      asserts,
 		Content:      content.AsHCLBlock(),
+		Annotations:  LinterAnnotations(p.source(contentRange.Filename), contentRange.Filename, contentRange),
 		Condition:    block.Body.Attributes["condition"],
 		Inherit:      block.Body.Attributes["inherit"],
 		StackFilters: stackFilters,
