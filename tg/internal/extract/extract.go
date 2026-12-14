@@ -114,26 +114,6 @@ type Env struct {
 	// NAME=VALUE. A flag that they set wins over the value of TG_FEATURE
 	// and TERRAGRUNT_FEATURE, which are looked up all the same.
 	Features []string
-
-	// CommandLine is the command line of Terragrunt, if it is known. If it
-	// is nil, the command and its arguments are not known, as they are only
-	// known when Terragrunt runs, and the --source flag is the one that the
-	// environment sets.
-	CommandLine *CommandLine
-}
-
-// CommandLine is the command line of Terragrunt, as the functions
-// get_terraform_command, get_terraform_cli_args and
-// get_terragrunt_source_cli_flag return it.
-type CommandLine struct {
-	// Command is the command that Terragrunt runs, e.g. plan.
-	Command string
-
-	// Args are the arguments of the command.
-	Args []string
-
-	// SourceFlag is the value of the --source flag.
-	SourceFlag string
 }
 
 // Undetermined is a read whose path could not be determined.
@@ -570,13 +550,21 @@ func (r *run) sweepRead(rng hcl.Range, determine func() (bool, []string)) {
 	}
 }
 
+// readFact is the fact that an undetermined read cannot determine.
+const readFact = "the path of a file that the configuration reads"
+
+// addUndetermined records that the reads at rng cannot be determined for
+// the given reasons.
 func (r *run) addUndetermined(rng hcl.Range, reasons []string) {
 	for _, u := range r.undetermined {
 		if u.Range == rng {
 			return
 		}
 	}
-	reason := strings.Join(unique(reasons), "; ")
+	reason, ok := explainUnsupported(readFact, reasons)
+	if !ok {
+		reason = strings.Join(unique(reasons), "; ")
+	}
 	if reason == "" {
 		reason = "the path is not known"
 	}
@@ -666,6 +654,35 @@ type local struct {
 
 // reasonDependency is why the values of a dependency block are not known.
 const reasonDependency = "the outputs and inputs of a dependency are not known to Terramate"
+
+// notSupported ends the reason of a value that is not known because change
+// detection does not support what it is computed with yet.
+const notSupported = " is not yet supported in change detection"
+
+// issuesURL is where users ask for what change detection does not support.
+const issuesURL = "https://github.com/terramate-io/terramate/issues"
+
+// unsupportedReason returns the reason of a value that is not known because
+// change detection does not support what, e.g. a function, yet.
+func unsupportedReason(what string) string {
+	return what + notSupported
+}
+
+// explainUnsupported returns the message of a fact that is not known for
+// the given reasons, if one of them is that change detection does not
+// support what the fact is computed with yet: it asks the user to tell what
+// they need it for. The other reasons are left out, as the fact cannot be
+// determined without the unsupported value anyway.
+func explainUnsupported(fact string, reasons []string) (string, bool) {
+	var msgs []string
+	for _, reason := range unique(reasons) {
+		if strings.HasSuffix(reason, notSupported) {
+			msgs = append(msgs, fmt.Sprintf("%s (used in %s). If you need it, please open an issue at %s "+
+				"explaining your use case.", reason, fact, issuesURL))
+		}
+	}
+	return strings.Join(msgs, " "), len(msgs) > 0
+}
 
 // knownRoots are the variables that can be referred to in a configuration.
 var knownRoots = map[string]struct{}{
@@ -761,7 +778,11 @@ func (s *scope) exprVars(expr hclsyntax.Expression) (map[string]cty.Value, []str
 			failed = failed || s.featureFailed
 		case "dependency":
 			vars[root] = cty.DynamicVal
-			reasons = append(reasons, reasonDependency)
+			if attrs := attrPath(traversal); len(attrs) > 1 && attrs[1] == "outputs" {
+				reasons = append(reasons, unsupportedReason("dependency."+attrs[0]+".outputs"))
+			} else {
+				reasons = append(reasons, reasonDependency)
+			}
 		case "values", "unit", "stack":
 			vars[root] = cty.DynamicVal
 			reasons = append(reasons, "the values of Terragrunt Stacks are not known to Terramate")
@@ -828,6 +849,9 @@ func (s *scope) local(name string) *local {
 func (s *scope) needValueFailing(attr *hclsyntax.Attribute, what string) (cty.Value, bool, error) {
 	val, reasons, _, failed := s.evalFailing(attr.Expr)
 	if !val.IsWhollyKnown() {
+		if msg, ok := explainUnsupported(what, reasons); ok {
+			return cty.NilVal, failed, errors.E(ErrUndetermined, attr.Expr.Range(), "%s", msg)
+		}
 		reason := strings.Join(reasons, "; ")
 		if reason == "" {
 			reason = "the value is not known"

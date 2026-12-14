@@ -58,6 +58,10 @@ func (s *scope) templateFuncs(tofu map[string]function.Function, depth int) map[
 	funcs[funcTry] = s.tryFunc()
 	funcs[corePrefix+funcTry] = funcs[funcTry]
 	funcs[funcPathexpand] = s.pathexpandFunc()
+	for name, retType := range unsupportedTofuFuncs {
+		funcs[name] = s.unsupportedFunc(name, retType)
+		funcs[corePrefix+name] = funcs[name]
+	}
 	return funcs
 }
 

@@ -49,13 +49,31 @@ var knownParam = &function.Parameter{
 	AllowNull: true,
 }
 
-// The lists of commands that Terragrunt has functions for.
-var (
-	commandsThatNeedVars        = []string{"apply", "console", "destroy", "import", "plan", "push", "refresh"}
-	commandsThatNeedLocking     = []string{"apply", "destroy", "import", "plan", "refresh", "taint", "untaint"}
-	commandsThatNeedInput       = []string{"apply", "import", "init", "plan", "refresh"}
-	commandsThatNeedParallelism = []string{"apply", "plan", "destroy"}
-)
+// unsupportedFuncs are the functions of Terragrunt that change detection
+// does not support yet, with the types of their results. Their results are
+// only known when Terragrunt runs, or Terramate does not compute them. A
+// fact that depends on one of them is an error.
+var unsupportedFuncs = map[string]cty.Type{
+	"get_terraform_command":                        cty.String,
+	"get_terraform_cli_args":                       cty.List(cty.String),
+	"get_working_dir":                              cty.String,
+	funcGetDefaultRetryableErrors:                  cty.List(cty.String),
+	"get_terraform_commands_that_need_vars":        cty.List(cty.String),
+	"get_terraform_commands_that_need_locking":     cty.List(cty.String),
+	"get_terraform_commands_that_need_input":       cty.List(cty.String),
+	"get_terraform_commands_that_need_parallelism": cty.List(cty.String),
+}
+
+// unsupportedTofuFuncs are the OpenTofu functions that change detection does
+// not support yet, with the types of their results. They return another
+// value each time, or one that depends on the directory that Terragrunt
+// runs in. They are also not supported in the namespace core::.
+var unsupportedTofuFuncs = map[string]cty.Type{
+	"timestamp": cty.String,
+	"uuid":      cty.String,
+	"bcrypt":    cty.String,
+	"abspath":   cty.String,
+}
 
 // tofuContext returns the evaluation context with the OpenTofu functions for
 // files in the directory basedir.
@@ -115,9 +133,9 @@ func (s *scope) functions(tofu map[string]function.Function) map[string]function
 		return params[0], nil
 	}))
 	funcs[funcMarkGlobAsRead] = s.tracked(funcMarkGlobAsRead,
-		s.unknownFunc(cty.List(cty.String), "Terramate does not expand the pattern of mark_glob_as_read"))
+		s.unsupportedFunc(funcMarkGlobAsRead, cty.List(cty.String)))
 	funcs[funcSopsDecryptFile] = s.tracked(funcSopsDecryptFile,
-		s.unknownFunc(cty.String, "Terramate does not decrypt files"))
+		s.unsupportedFunc(funcSopsDecryptFile, cty.String))
 
 	// Paths.
 	funcs["get_terragrunt_dir"] = stringFunc(func([]string) (string, error) {
@@ -163,11 +181,6 @@ func (s *scope) functions(tofu map[string]function.Function) map[string]function
 	funcs["get_platform"] = stringFunc(func([]string) (string, error) {
 		return runtime.GOOS, nil
 	})
-	funcs["get_terraform_commands_that_need_vars"] = stringListFunc(commandsThatNeedVars)
-	funcs["get_terraform_commands_that_need_locking"] = stringListFunc(commandsThatNeedLocking)
-	funcs["get_terraform_commands_that_need_input"] = stringListFunc(commandsThatNeedInput)
-	funcs["get_terraform_commands_that_need_parallelism"] = stringListFunc(commandsThatNeedParallelism)
-	funcs[funcGetDefaultRetryableErrors] = defaultRetryableErrorsFunc()
 	funcs["deep_merge"] = deepMergeFunc()
 	funcs["constraint_check"] = constraintCheckFunc()
 	funcs["base64gzip_compat"] = tofu["base64gzip"]
@@ -176,31 +189,19 @@ func (s *scope) functions(tofu map[string]function.Function) map[string]function
 	funcs["get_env"] = s.getEnvFunc()
 	funcs["run_cmd"] = s.runCmdFunc()
 
-	// The command line of Terragrunt. Terragrunt returns the command that it
-	// runs, such as plan, apply or render, and never an empty one. Unless
-	// the caller tells the command line, Terramate does not know which one
-	// runs.
-	if cl := s.run.env.CommandLine; cl != nil {
-		funcs["get_terraform_command"] = stringFunc(func([]string) (string, error) {
-			return cl.Command, nil
-		})
-		funcs["get_terraform_cli_args"] = stringListFunc(cl.Args)
-		funcs["get_terragrunt_source_cli_flag"] = stringFunc(func([]string) (string, error) {
-			return cl.SourceFlag, nil
-		})
-	} else {
-		funcs["get_terraform_command"] = s.unknownFunc(cty.String,
-			"the command that Terragrunt runs is only known when Terragrunt runs")
-		funcs["get_terraform_cli_args"] = s.unknownFunc(cty.List(cty.String),
-			"the arguments of the command that Terragrunt runs are only known when Terragrunt runs")
-		// The --source flag, which the environment sets as it redirects
-		// the source of the module.
-		funcs["get_terragrunt_source_cli_flag"] = stringFunc(func([]string) (string, error) {
-			return s.run.firstEnv(envSource, envSourceDeprecated), nil
-		})
+	// The --source flag, which the environment sets as it redirects the
+	// source of the module.
+	funcs["get_terragrunt_source_cli_flag"] = stringFunc(func([]string) (string, error) {
+		return s.run.firstEnv(envSource, envSourceDeprecated), nil
+	})
+
+	for name, retType := range unsupportedFuncs {
+		funcs[name] = s.unsupportedFunc(name, retType)
 	}
-	funcs["get_working_dir"] = s.unknownFunc(cty.String,
-		"the working directory of Terragrunt is only known when Terragrunt runs")
+	for name, retType := range unsupportedTofuFuncs {
+		funcs[name] = s.unsupportedFunc(name, retType)
+		funcs[corePrefix+name] = funcs[name]
+	}
 
 	// The AWS identity, which Terramate only asks AWS for when a fact
 	// needs it.
@@ -234,6 +235,12 @@ func (s *scope) unknownFunc(retType cty.Type, reason string) function.Function {
 	})
 }
 
+// unsupportedFunc returns the function with the given name, which change
+// detection does not support yet. Its result is not known.
+func (s *scope) unsupportedFunc(name string, retType cty.Type) function.Function {
+	return s.unknownFunc(retType, unsupportedReason(name+"()"))
+}
+
 // stringFunc returns a function that takes strings and returns a string.
 func stringFunc(impl func(params []string) (string, error)) function.Function {
 	return function.New(&function.Spec{
@@ -249,25 +256,6 @@ func stringFunc(impl func(params []string) (string, error)) function.Function {
 				return cty.UnknownVal(cty.String), err
 			}
 			return cty.StringVal(res), nil
-		},
-	})
-}
-
-// stringListFunc returns a function that takes no arguments and returns the
-// given strings.
-func stringListFunc(strs []string) function.Function {
-	vals := make([]cty.Value, len(strs))
-	for i, str := range strs {
-		vals[i] = cty.StringVal(str)
-	}
-	res := cty.ListValEmpty(cty.String)
-	if len(vals) > 0 {
-		res = cty.ListVal(vals)
-	}
-	return function.New(&function.Spec{
-		Type: function.StaticReturnType(cty.List(cty.String)),
-		Impl: func([]cty.Value, cty.Type) (cty.Value, error) {
-			return res, nil
 		},
 	})
 }

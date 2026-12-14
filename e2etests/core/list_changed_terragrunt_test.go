@@ -132,7 +132,7 @@ inputs = {
 				StderrRegex: regexp.QuoteMeta("a/terragrunt.hcl:10,9-41: listing changed stacks error: " +
 					"checking if Terragrunt module changes: " +
 					"cannot determine the path of a file that a Terragrunt module reads: module /a: " +
-					"the working directory of Terragrunt is only known when Terragrunt runs"),
+					"get_working_dir() is not yet supported in change detection"),
 			},
 		},
 		{
@@ -151,7 +151,7 @@ inputs = {
 				StderrRegex: regexp.QuoteMeta("a/terragrunt.hcl:10,9-41: listing changed stacks error: " +
 					"checking if Terragrunt module changes: " +
 					"cannot determine the path of a file that a Terragrunt module reads: module /a: " +
-					"the working directory of Terragrunt is only known when Terragrunt runs"),
+					"get_working_dir() is not yet supported in change detection"),
 			},
 		},
 		{
@@ -484,85 +484,6 @@ func TestListChangedTerragruntStacksWithMissingSource(t *testing.T) {
 	}
 }
 
-// Terramate loads a Terragrunt module with an empty command line, as the
-// embedded Terragrunt library did: get_terraform_command() returns "" and
-// get_terraform_cli_args() returns []. A source built from them is known, so
-// the module changes with the files of that source only.
-func TestListChangedTerragruntStacksWithASourceFromTheCommandLine(t *testing.T) {
-	t.Parallel()
-
-	type testcase struct {
-		name   string
-		change string
-		args   []string
-		want   RunExpected
-	}
-	for _, tc := range []testcase{
-		{
-			name:   "unrelated change",
-			change: "other.txt",
-		},
-		{
-			name:   "change of the module of another stack",
-			change: "modules/vpc/main.tf",
-			want:   RunExpected{Stdout: nljoin("a", "b", "d")},
-		},
-		{
-			name:   "change of a module that only the command would select",
-			change: "modules/plan/main.tf",
-			want:   RunExpected{Stdout: nljoin("a", "d")},
-		},
-		{
-			name:   "dependents",
-			change: "other.txt",
-			args:   []string{"--include-all-dependents"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			s := sandbox.New(t)
-			s.BuildTree([]string{
-				`f:a/terragrunt.hcl:terraform {
-  source = "../modules//${get_terraform_command()}"
-}
-`,
-				`f:b/terragrunt.hcl:` + Block("terraform",
-					Str("source", "../modules/vpc"),
-				).String(),
-				`f:c/terragrunt.hcl:` + Doc(
-					Block("terraform",
-						Str("source", "github.com/some/repo"),
-					),
-					Block("dependency",
-						Labels("a"),
-						Str("config_path", "../a"),
-					),
-				).String(),
-				`f:d/terragrunt.hcl:terraform {
-  source = "../modules//${join("", get_terraform_cli_args())}"
-}
-`,
-				`f:modules/plan/main.tf:# plan`,
-				`f:modules/vpc/main.tf:# vpc`,
-			})
-
-			cli := NewCLI(t, s.RootDir(), envWithoutAWSCredentials(t)...)
-			AssertRunResult(t, cli.Run("create", "--all-terragrunt"), RunExpected{
-				Stdout: nljoin("Created stack /a", "Created stack /b", "Created stack /c", "Created stack /d"),
-			})
-
-			s.Git().CommitAll("create the stacks")
-			s.Git().Push("main")
-			s.Git().CheckoutNew("change")
-			test.WriteFile(t, s.RootDir(), tc.change, "changed")
-			s.Git().CommitAll("change a file")
-
-			AssertRunResult(t, cli.Run(append([]string{"list", "--changed"}, tc.args...)...), tc.want)
-		})
-	}
-}
-
 // A Terragrunt module whose source Terramate cannot determine, as one built
 // from the outputs of a dependency, is an error, as it was for the embedded
 // Terragrunt library: creating the stacks and change detection fail.
@@ -588,7 +509,7 @@ terraform {
 	})
 
 	cli := NewCLI(t, s.RootDir(), envWithoutAWSCredentials(t)...)
-	const reason = `cannot determine terraform.source: the outputs and inputs of a dependency are not known to Terramate`
+	reason := regexp.QuoteMeta(`dependency.b.outputs is not yet supported in change detection (used in terraform.source)`)
 	AssertRunResult(t, cli.Run("create", "--all-terragrunt"), RunExpected{
 		Status:      1,
 		StderrRegex: reason,

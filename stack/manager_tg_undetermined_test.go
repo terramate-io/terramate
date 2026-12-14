@@ -122,7 +122,7 @@ locals {
 			},
 		},
 		{
-			name:    "unknown function in a read path of locals",
+			name:    "unsupported function in a read path of locals",
 			base:    tgUndeterminedLayout(workingDirInLocals, ""),
 			changes: map[string]string{"docs/README.md": "# changed"},
 			wantErrs: []string{
@@ -243,10 +243,19 @@ locals {
 }
 
 // The reasons why a path cannot be determined.
-const (
-	reasonDependency = "the outputs and inputs of a dependency are not known to Terramate"
-	reasonWorkingDir = "the working directory of Terragrunt is only known when Terragrunt runs"
+var (
+	reasonDependency = unsupportedRead("dependency.d.outputs")
+	reasonWorkingDir = unsupportedRead("get_working_dir()")
 )
+
+// unsupportedRead returns the reason why the path of a read is not known
+// that uses what change detection does not support yet.
+func unsupportedRead(what string) string {
+	return what + " is not yet supported in change detection " +
+		"(used in the path of a file that the configuration reads). " +
+		"If you need it, please open an issue at https://github.com/terramate-io/terramate/issues " +
+		"explaining your use case."
+}
 
 // undeterminedErr returns the message of the error of a read path at the
 // place pos of the module that cannot be determined.

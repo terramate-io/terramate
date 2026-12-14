@@ -1,0 +1,153 @@
+// Copyright 2026 Terramate GmbH
+// SPDX-License-Identifier: MPL-2.0
+
+package tg_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/madlambda/spells/assert"
+	"github.com/terramate-io/terramate/errors"
+	"github.com/terramate-io/terramate/project"
+	"github.com/terramate-io/terramate/test/sandbox"
+	"github.com/terramate-io/terramate/tg"
+)
+
+// unsupportedValue is a value that change detection does not support yet,
+// and what the error names as unsupported.
+type unsupportedValue struct {
+	// expr is an expression of a string that uses the value.
+	expr string
+	// name is what the error names.
+	name string
+}
+
+// unsupportedValues are the values that change detection does not support
+// yet. The configurations that use them have the dependency block d.
+var unsupportedValues = []unsupportedValue{
+	{expr: `get_terraform_command()`, name: "get_terraform_command()"},
+	{expr: `join("", get_terraform_cli_args())`, name: "get_terraform_cli_args()"},
+	{expr: `get_working_dir()`, name: "get_working_dir()"},
+	{expr: `dependency.d.outputs.name`, name: "dependency.d.outputs"},
+	{expr: `length(get_default_retryable_errors())`, name: "get_default_retryable_errors()"},
+	{expr: `join("", get_terraform_commands_that_need_vars())`, name: "get_terraform_commands_that_need_vars()"},
+	{expr: `join("", get_terraform_commands_that_need_locking())`, name: "get_terraform_commands_that_need_locking()"},
+	{expr: `join("", get_terraform_commands_that_need_input())`, name: "get_terraform_commands_that_need_input()"},
+	{
+		expr: `join("", get_terraform_commands_that_need_parallelism())`,
+		name: "get_terraform_commands_that_need_parallelism()",
+	},
+	{expr: `sops_decrypt_file("secrets.yaml")`, name: "sops_decrypt_file()"},
+	{expr: `join("", mark_glob_as_read("*.txt"))`, name: "mark_glob_as_read()"},
+	{expr: `timestamp()`, name: "timestamp()"},
+	{expr: `uuid()`, name: "uuid()"},
+	{expr: `bcrypt("secret")`, name: "bcrypt()"},
+	{expr: `abspath("../mod")`, name: "abspath()"},
+	{expr: `abspath("/mod")`, name: "abspath()"},
+	{expr: `core::uuid()`, name: "uuid()"},
+	{expr: `core::abspath("../mod")`, name: "abspath()"},
+}
+
+// unsupportedDependency is the dependency block d of the configurations that
+// use the unsupported values.
+const unsupportedDependency = `
+dependency "d" {
+  config_path = "../dep"
+}
+`
+
+// A fact that uses a value that change detection does not support yet is an
+// error that names the value and the fact, and asks for an issue: a source
+// fails the load, a read path is a read that cannot be determined, which
+// fails change detection.
+func TestExtractorFailsOnUnsupportedValuesInFacts(t *testing.T) {
+	t.Parallel()
+
+	for _, val := range unsupportedValues {
+		t.Run("source with "+val.expr, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree([]string{
+				`f:dep/terragrunt.hcl:` + prjSource,
+				`f:mod/terragrunt.hcl:terraform {
+  source = "https://some.etc/${` + val.expr + `}"
+}
+` + unsupportedDependency,
+			})
+			_, _, err := tg.LoadModule(s.RootDir(), project.NewPath("/mod"), "terragrunt.hcl", false)
+			assert.IsError(t, err, errors.E(tg.ErrParsing))
+			want := unsupported(val.name, "terraform.source")
+			assert.IsTrue(t, err != nil && strings.Contains(err.Error(), "/mod/terragrunt.hcl:2,12-") &&
+				strings.Contains(err.Error(), want), "want an error at the source that tells %q, got %v", want, err)
+		})
+		for _, block := range []string{"locals", "inputs ="} {
+			t.Run("read path of "+block+" with "+val.expr, func(t *testing.T) {
+				t.Parallel()
+				s := sandbox.NoGit(t, true)
+				s.BuildTree([]string{
+					`f:dep/terragrunt.hcl:` + prjSource,
+					`f:mod/terragrunt.hcl:` + prjSource + unsupportedDependency + block + ` {
+  doc = file("${` + val.expr + `}.txt")
+}
+`,
+				})
+				mod, ok, err := tg.LoadModule(s.RootDir(), project.NewPath("/mod"), "terragrunt.hcl", false)
+				assert.NoError(t, err)
+				assert.IsTrue(t, ok, "the configuration is a module")
+				assert.EqualInts(t, 1, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
+				assert.EqualStrings(t, unsupportedRead(val.name), mod.UndeterminedReads[0].Reason)
+				assert.EqualInts(t, 9, mod.UndeterminedReads[0].Range.Start.Line)
+			})
+		}
+	}
+}
+
+// A value that change detection does not support yet is no error where no
+// fact uses it: in a value of the locals or the inputs, in the hooks, in
+// extra_arguments other than the var files, or in skip. Terramate does not
+// evaluate them.
+func TestExtractorAcceptsUnsupportedValuesOutsideOfFacts(t *testing.T) {
+	t.Parallel()
+
+	for _, val := range unsupportedValues {
+		t.Run(val.expr, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree([]string{
+				`f:dep/terragrunt.hcl:` + prjSource,
+				`f:mod/terragrunt.hcl:terraform {
+  source = "https://some.etc/prj"
+
+  before_hook "before" {
+    commands = [` + val.expr + `]
+    execute  = ["echo", ` + val.expr + `]
+  }
+
+  extra_arguments "args" {
+    commands  = get_terraform_commands_that_need_vars()
+    arguments = ["-var", "value=${` + val.expr + `}"]
+    env_vars  = { VALUE = ` + val.expr + ` }
+  }
+}
+` + unsupportedDependency + `
+locals {
+  value = ` + val.expr + `
+}
+
+skip = ` + val.expr + ` == ""
+
+inputs = {
+  value = ` + val.expr + `
+  local = local.value
+}
+`,
+			})
+			mod, ok, err := tg.LoadModule(s.RootDir(), project.NewPath("/mod"), "terragrunt.hcl", false)
+			assert.NoError(t, err)
+			assert.IsTrue(t, ok, "the configuration is a module")
+			assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
+			assert.EqualInts(t, 0, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
+		})
+	}
+}

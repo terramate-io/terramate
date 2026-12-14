@@ -477,7 +477,7 @@ inputs = {
 						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
 						DependsOn:  paths("/abc/acct.tftpl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the working directory of Terragrunt is only known when Terragrunt runs"},
+							{Reason: unsupportedRead("get_working_dir()")},
 						},
 					},
 				},
@@ -531,7 +531,7 @@ locals {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the working directory of Terragrunt is only known when Terragrunt runs"},
+							{Reason: unsupportedRead("get_working_dir()")},
 						},
 					},
 				},
@@ -893,13 +893,8 @@ dependency "b" {
 			},
 		},
 		{
-			// Terragrunt before 0.99.0 returns 14 errors, 0.99.0 to
-			// 1.0.0 returns 15, and later versions return 30. Only the
-			// errors of the latest version are taken.
 			name: "read whose path depends on the default retryable errors",
 			layout: []string{
-				`f:data/14.txt:14`,
-				`f:data/15.txt:15`,
 				`f:data/30.txt:30`,
 				`f:terragrunt.hcl:` + prjSource + `
 locals {
@@ -913,7 +908,9 @@ locals {
 						Path:       project.NewPath("/"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
-						DependsOn:  paths("/data/30.txt"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: unsupportedRead("get_default_retryable_errors()")},
+						},
 					},
 				},
 			},
@@ -926,15 +923,7 @@ locals {
 }
 `,
 			},
-			want: want{
-				modules: tg.Modules{
-					{
-						Path:       project.NewPath("/"),
-						Source:     "https://some.etc/prj30",
-						ConfigFile: project.NewPath("/terragrunt.hcl"),
-					},
-				},
-			},
+			want: want{err: errors.E(tg.ErrParsing)},
 		},
 		{
 			name: "attributes and blocks that no fact depends on",
@@ -1359,7 +1348,7 @@ inputs = {
 						DependencyBlocks: paths("/b"),
 						DependsOn:        paths("/b"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.b.outputs")},
 						},
 					},
 				},
@@ -1442,15 +1431,13 @@ dependency "cache" {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the working directory of Terragrunt is only known when Terragrunt runs"},
+							{Reason: unsupportedRead("get_working_dir()")},
 						},
 					},
 				},
 			},
 		},
 		{
-			// Terramate loads the module with no arguments, as the embedded
-			// Terragrunt library did.
 			name: "module reading a file whose path depends on the arguments of the command of Terragrunt",
 			layout: []string{
 				`f:terragrunt.hcl:` + prjSource + `
@@ -1466,7 +1453,7 @@ inputs = {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "Invalid index: The given key does not identify an element in this collection value: the collection has no elements."},
+							{Reason: unsupportedRead("get_terraform_cli_args()")},
 						},
 					},
 				},
@@ -1495,8 +1482,7 @@ inputs = local.secrets
 			},
 		},
 		{
-			// The command line is empty, as the embedded Terragrunt library
-			// had it.
+			// The command line is only known when Terragrunt runs.
 			name: "source that depends on the command line",
 			layout: []string{
 				`f:terragrunt.hcl:terraform {
@@ -1504,15 +1490,7 @@ inputs = local.secrets
 }
 `,
 			},
-			want: want{
-				modules: tg.Modules{
-					{
-						Path:       project.NewPath("/"),
-						Source:     "../modules//",
-						ConfigFile: project.NewPath("/terragrunt.hcl"),
-					},
-				},
-			},
+			want: want{err: errors.E(tg.ErrParsing)},
 		},
 		{
 			name: "source that depends on a dependency",
@@ -2320,7 +2298,7 @@ inputs = {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.b.outputs")},
 						},
 					},
 				},
@@ -2343,7 +2321,7 @@ inputs = {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.b.outputs")},
 						},
 					},
 				},
@@ -2366,7 +2344,7 @@ inputs = {
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						DependsOn:  paths("/secrets.enc.yaml"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "Terramate does not decrypt files"},
+							{Reason: unsupportedRead("sops_decrypt_file()")},
 						},
 					},
 				},
@@ -2388,7 +2366,7 @@ inputs = {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.b.outputs")},
 						},
 					},
 				},
@@ -2436,7 +2414,7 @@ inputs = {
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						DependsOn:  paths("/docs.tftpl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.b.outputs")},
 						},
 					},
 				},
@@ -2460,7 +2438,7 @@ inputs = {
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						DependsOn:  paths("/docs.tftpl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.b.outputs")},
 						},
 					},
 				},
@@ -2484,7 +2462,7 @@ inputs = {
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						DependsOn:  paths("/docs.tftpl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.b.outputs")},
 						},
 					},
 				},
@@ -2508,7 +2486,7 @@ inputs = {
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						DependsOn:  paths("/docs.tftpl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.b.outputs")},
 						},
 					},
 				},
@@ -2699,7 +2677,7 @@ inputs = {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.b.outputs")},
 						},
 					},
 				},
@@ -2721,7 +2699,7 @@ inputs = {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.db.outputs")},
 						},
 					},
 				},
@@ -2743,7 +2721,7 @@ inputs = {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.db.outputs")},
 						},
 					},
 				},
@@ -2765,7 +2743,7 @@ inputs = {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.db.outputs")},
 						},
 					},
 				},
@@ -2789,7 +2767,7 @@ inputs = {
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						DependsOn:  paths("/docs.tftpl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.db.outputs")},
 						},
 					},
 				},
@@ -3263,7 +3241,7 @@ func TestExtractorReportsWhyAFactIsNotKnown(t *testing.T) {
 }
 `,
 			wantPos:    ":2,12",
-			wantReason: "cannot determine terraform.source: the outputs and inputs of a dependency are not known to Terramate",
+			wantReason: unsupported("dependency.b.outputs", "terraform.source"),
 		},
 		{
 			// Terragrunt evaluates the include blocks before the feature
@@ -3588,10 +3566,10 @@ terraform {
 	}
 }
 
-// Terramate loads a module with an empty command line of Terragrunt, as the
-// embedded Terragrunt library did: a source built from it is known. A source
-// that cannot be determined is an error, as it was for the library.
-func TestExtractorLoadsAModuleWhoseSourceUsesTheCommandLine(t *testing.T) {
+// The command line of Terragrunt is only known when Terragrunt runs, so a
+// source built from it is an error. v0.17.4 and v0.18.0-rc1 built it from an
+// empty command line.
+func TestExtractorFailsOnASourceThatUsesTheCommandLine(t *testing.T) {
 	t.Parallel()
 
 	s := sandbox.New(t)
@@ -3618,16 +3596,11 @@ inputs = {
 		`f:modules/plan/main.tf:# plan`,
 	})
 
-	modules, err := tg.ScanModules(s.RootDir(), project.NewPath("/"), true)
-	assert.NoError(t, err)
-	assert.EqualInts(t, 2, len(modules))
-	a, b := modules[0], modules[1]
-	assert.EqualStrings(t, "/a", a.Path.String())
-	assert.EqualStrings(t, "../modules//", a.Source)
-	assert.EqualStrings(t, "/a/doc.txt,/b,/root.hcl", strings.Join(a.DependsOn.Strings(), ","))
-	assert.EqualStrings(t, "/b", strings.Join(a.DependencyBlocks.Strings(), ","))
-	assert.EqualStrings(t, "/b", b.Path.String())
-	assert.EqualStrings(t, "https://some.etc/prj", b.Source)
+	_, err := tg.ScanModules(s.RootDir(), project.NewPath("/"), true)
+	assert.IsError(t, err, errors.E(tg.ErrParsing))
+	assert.IsTrue(t, strings.Contains(err.Error(), "/a/terragrunt.hcl:6,12-52") &&
+		strings.Contains(err.Error(), unsupported("get_terraform_command()", "terraform.source")),
+		"unexpected error: %v", err)
 
 	// The feature flags of --terragrunt-feature win over the ones of
 	// TG_FEATURE. If the source is not known with them, the load fails. The
@@ -3649,7 +3622,7 @@ terraform {
 	}
 	_, err = load(testEnv{Vars: map[string]string{"TG_FEATURE": "aws=false"}, Features: []string{"aws=true"}})
 	assert.IsError(t, err, errors.E(tg.ErrParsing))
-	assert.IsTrue(t, strings.Contains(err.Error(), "cannot determine terraform.source: the working directory of Terragrunt is only known when Terragrunt runs"),
+	assert.IsTrue(t, strings.Contains(err.Error(), unsupported("get_working_dir()", "terraform.source")),
 		"unexpected error: %v", err)
 
 	_, err = load(testEnv{Vars: map[string]string{"TG_FEATURE": "aws=true"}, Features: []string{"other=1"}})
@@ -4079,7 +4052,7 @@ dependency "db" {
   config_path = "../db"
 }
 `,
-			wantReason: "cannot determine dependency.vpc.config_path: the working directory of Terragrunt is only known when Terragrunt runs",
+			wantReason: unsupported("get_working_dir()", "dependency.vpc.config_path"),
 			wantAfter:  paths("/db"),
 			wantBlock:  true,
 		},
@@ -4090,7 +4063,7 @@ dependency "db" {
   enabled     = get_working_dir() == "123"
 }
 `,
-			wantReason: "cannot determine dependency.vpc.enabled: the working directory of Terragrunt is only known when Terragrunt runs",
+			wantReason: unsupported("get_working_dir()", "dependency.vpc.enabled"),
 			wantBlock:  true,
 		},
 		{
@@ -4099,7 +4072,7 @@ dependency "db" {
   paths = ["../vpc-${get_working_dir()}"]
 }
 `,
-			wantReason: "cannot determine dependencies.paths: the working directory of Terragrunt is only known when Terragrunt runs",
+			wantReason: unsupported("get_working_dir()", "dependencies.paths"),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4644,7 +4617,9 @@ locals {
 			// Whether the include is exposed is not known, so the values
 			// of the include are not known.
 			assert.EqualInts(t, 1, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
-			assert.IsTrue(t, strings.Contains(mod.UndeterminedReads[0].Reason, "cannot determine include.expose"),
+			reason := mod.UndeterminedReads[0].Reason
+			assert.IsTrue(t, strings.Contains(reason, "cannot determine include.expose") ||
+				strings.Contains(reason, "(used in include.expose)"),
 				"the reason %q does not tell about include.expose", mod.UndeterminedReads[0].Reason)
 		})
 	}
@@ -4805,10 +4780,10 @@ terraform {
 	assert.EqualStrings(t, "/qa.txt", strings.Join(mod.DependsOn.Strings(), ","))
 }
 
-// get_terragrunt_source_cli_flag returns an empty string, as the embedded
-// Terragrunt library did for Terramate, whatever TG_SOURCE and the deprecated
-// TERRAGRUNT_SOURCE set.
-func TestExtractorTakesNoSourceFlagFromTheEnvironment(t *testing.T) {
+// get_terragrunt_source_cli_flag returns the source that TG_SOURCE, or else
+// the deprecated TERRAGRUNT_SOURCE, sets, as in Terragrunt 1.2.4. The
+// embedded Terragrunt library returned an empty string.
+func TestExtractorTakesTheSourceFlagFromTheEnvironment(t *testing.T) {
 	t.Parallel()
 
 	s := sandbox.NoGit(t, true)
@@ -4830,19 +4805,24 @@ inputs = {
 	type testcase struct {
 		name string
 		vars map[string]string
+		want string
 	}
 	for _, tc := range []testcase{
-		{name: "no flag"},
-		{name: "flag", vars: map[string]string{"TG_SOURCE": "../mods"}},
-		{name: "deprecated flag", vars: map[string]string{"TERRAGRUNT_SOURCE": "../mirror"}},
-		{name: "both flags", vars: map[string]string{"TG_SOURCE": "../mods", "TERRAGRUNT_SOURCE": "../mirror"}},
+		{name: "no flag", want: "/default/main.tf"},
+		{name: "flag", vars: map[string]string{"TG_SOURCE": "../mods"}, want: "/mods/main.tf"},
+		{name: "deprecated flag", vars: map[string]string{"TERRAGRUNT_SOURCE": "../mirror"}, want: "/mirror/main.tf"},
+		{
+			name: "both flags",
+			vars: map[string]string{"TG_SOURCE": "../mods", "TERRAGRUNT_SOURCE": "../mirror"},
+			want: "/mods/main.tf",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false,
 				testEnv{Vars: tc.vars}.tg())
 			assert.NoError(t, err)
-			assert.EqualStrings(t, "/default/main.tf", strings.Join(mod.DependsOn.Strings(), ","))
+			assert.EqualStrings(t, tc.want, strings.Join(mod.DependsOn.Strings(), ","))
 		})
 	}
 }
@@ -5336,7 +5316,7 @@ func TestExtractorRedirectsASourceThatIsNotKnown(t *testing.T) {
 `,
 	})
 
-	const reason = "the working directory of Terragrunt is only known when Terragrunt runs"
+	reason := unsupported("get_working_dir()", "terraform.source")
 	for _, tc := range []struct {
 		name       string
 		vars       map[string]string
@@ -6979,4 +6959,18 @@ terraform {
 	assert.IsTrue(t, isModule)
 	assert.EqualStrings(t, "/other.hcl,/path.hcl,/root-b.hcl,/x-o.tfvars", strings.Join(mod.DependsOn.Strings(), ","))
 	assert.EqualInts(t, 0, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
+}
+
+// unsupported returns the reason why a fact is not known that uses what
+// change detection does not support yet.
+func unsupported(what, fact string) string {
+	return what + " is not yet supported in change detection (used in " + fact + "). " +
+		"If you need it, please open an issue at https://github.com/terramate-io/terramate/issues " +
+		"explaining your use case."
+}
+
+// unsupportedRead returns the reason why the path of a read is not known
+// that uses what change detection does not support yet.
+func unsupportedRead(what string) string {
+	return unsupported(what, "the path of a file that the configuration reads")
 }

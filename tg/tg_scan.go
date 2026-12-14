@@ -67,10 +67,6 @@ func LoadModuleWithEnv(
 		LookupEnv: env.LookupEnv,
 		Vars:      env.Vars,
 		Features:  env.Features,
-		// The command line is empty, as the embedded Terragrunt library
-		// had it: get_terraform_command() returns "", and
-		// get_terraform_cli_args() returns [].
-		CommandLine: &extract.CommandLine{},
 	})
 	if err != nil {
 		return nil, false, errors.E(ErrParsing, err, "parsing module at %s", absDir)

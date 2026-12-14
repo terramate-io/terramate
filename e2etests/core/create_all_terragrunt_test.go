@@ -639,7 +639,7 @@ locals {
 			wantOrder: []string{"."},
 		},
 		{
-			// Terragrunt runs such a unit, with the module of its command.
+			// The command of Terragrunt is only known when Terragrunt runs.
 			name: "Terragrunt module whose source is not known",
 			layout: []string{
 				`f:a/terragrunt.hcl:terraform {
@@ -655,12 +655,10 @@ dependency "b" {
 				)),
 			},
 			want: RunExpected{
-				Stdout: nljoin(
-					"Created stack /a",
-					"Created stack /b",
-				),
+				Status: 1,
+				StderrRegex: regexp.QuoteMeta(
+					"get_terraform_command() is not yet supported in change detection (used in terraform.source)"),
 			},
-			wantOrder: []string{"b", "a"},
 		},
 	} {
 		tc := tc

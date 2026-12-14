@@ -58,6 +58,14 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
   - Change detection fails if a Terragrunt module reads a file whose path cannot be determined, e.g. `file("${dependency.vpc.outputs.name}.txt")`, instead of ignoring the read.
     All such reads of all stacks are reported together. Such a read in `inputs` passed `--changed` in v0.17.4 and v0.18.0-rc1; in `locals`, it passed in v0.18.0-rc1.
     A known path whose file does not exist is not an error.
+  - (**BREAKING CHANGE**) A value of a Terragrunt module that change detection does not support yet is an error, naming the value and asking to open an issue,
+    if the source, an `include` path, a needed `dependency`, a var file or the path of a file that the module reads uses it.
+    These are `get_terraform_command()`, `get_terraform_cli_args()`, `get_working_dir()`, `dependency.<name>.outputs`, `get_default_retryable_errors()`,
+    `get_terraform_commands_that_need_vars()` and the other `get_terraform_commands_that_need_*()` functions, `sops_decrypt_file()`, `mark_glob_as_read()`,
+    `timestamp()`, `uuid()`, `bcrypt()` and `abspath()`. Their values are only known when Terragrunt runs, differ on each run, or depend on the directory Terragrunt runs in.
+    They are fine elsewhere, e.g. in hooks, `extra_arguments.commands`, `skip` or plain values of `inputs`.
+    v0.17.4 and v0.18.0-rc1 took `get_terraform_command()` as `""` and `get_terraform_cli_args()` as `[]`, e.g. `source = "../modules//${get_terraform_command()}"` as `../modules//`.
+  - `get_terragrunt_source_cli_flag()` returns the source that `TG_SOURCE` or `TERRAGRUNT_SOURCE` set, as in Terragrunt. v0.17.4 and v0.18.0-rc1 returned `""`.
   - Terramate does not assume IAM roles, e.g. of `iam_role` or `TG_IAM_ASSUME_ROLE`. The result of a `get_aws_*()` function is then not known,
     so a module whose source uses it fails to load. See [#2415](https://github.com/terramate-io/terramate/issues/2415).
   - A relative path in `file()` resolves against the directory of the file that contains the call, as in Terragrunt.
