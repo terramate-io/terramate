@@ -203,7 +203,6 @@ func LoadModuleWithEnv(
 	mod.DependsOn.Sort()
 	mod.After = sortedUnique(mod.After)
 	mod.DependencyBlocks = sortedUnique(mod.DependencyBlocks)
-	mod.OtherDependencyBlocks = sortedUnique(mod.OtherDependencyBlocks)
 
 	// A file outside of the project is in no change, so it is left out
 	// without a warning.
