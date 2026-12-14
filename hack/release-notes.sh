@@ -20,6 +20,7 @@ if [[ "$version" == *-* ]]; then
 fi
 
 # GitHub shows each line break of release notes, so wrapped lines are joined.
+# Lines of quotes, tables and HTML are kept as they are.
 notes="$(awk -v heading="## $section" '
     function flush() { if (have) print line; have = 0 }
 
@@ -29,6 +30,7 @@ notes="$(awk -v heading="## $section" '
     /^[ \t]*```/ { flush(); print; code = !code; next }
     code { print; next }
     /^[ \t]*$/ { flush(); print ""; next }
+    /^[ \t]*[>|<]/ { flush(); print; next }
     /^[ \t]*([-*+]|[0-9]+\.)[ \t]/ || /^#/ { flush(); line = $0; have = 1; next }
     have { sub(/^[ \t]+/, ""); line = line " " $0; next }
     { line = $0; have = 1 }
