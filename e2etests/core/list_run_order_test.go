@@ -57,3 +57,35 @@ func TestListRunOrder(t *testing.T) {
 		})
 	}
 }
+
+// A parent stack runs before the stacks nested in it, also when it is
+// reached through the order of another stack first. The parent here waits
+// for another stack, so a nested stack that lost the order would run before
+// it.
+func TestRunOrderOfNestedStacksWithOrderedParent(t *testing.T) {
+	t.Parallel()
+
+	s := sandbox.New(t)
+	s.BuildTree([]string{
+		"s:parent",
+		`s:parent/child:after=["/z-other"]`,
+		"s:parent/child/nested/grandchild",
+		"s:z-other",
+	})
+	s.Git().CommitAll("create stacks")
+	s.Git().Push("main")
+	s.Git().CheckoutNew("change-all")
+	for _, dir := range []string{"parent", "parent/child", "parent/child/nested/grandchild", "z-other"} {
+		s.RootEntry().CreateFile(dir+"/changed.txt", "changed")
+	}
+	s.Git().CommitAll("change all stacks")
+
+	cli := NewCLI(t, s.RootDir())
+	want := RunExpected{Stdout: "parent\nz-other\nparent/child\nparent/child/nested/grandchild\n"}
+	AssertRunResult(t, cli.Run("list", "--run-order"), want)
+	AssertRunResult(t, cli.Run("list", "--changed", "--run-order"), want)
+
+	wantRun := RunExpected{Stdout: nljoin("/parent", "/z-other", "/parent/child", "/parent/child/nested/grandchild")}
+	AssertRunResult(t, cli.Run("--quiet", "run", "-X", "--", HelperPath, "stack-abs-path", s.RootDir()), wantRun)
+	AssertRunResult(t, cli.Run("--quiet", "run", "-X", "--changed", "--", HelperPath, "stack-abs-path", s.RootDir()), wantRun)
+}
