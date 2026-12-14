@@ -1998,6 +1998,386 @@ terraform {
 			// for the embedded Terragrunt library.
 			want: want{err: errors.E(tg.ErrParsing)},
 		},
+		{
+			// Terragrunt converts a string to a boolean as HCL does: "1"
+			// and "0" are booleans too.
+			name: "booleans of an include and of dependencies given as strings",
+			layout: []string{
+				`f:inc/root.hcl:inputs = { name = "ok" }`,
+				`f:db/terragrunt.hcl:` + prjSource,
+				`f:vpc/terragrunt.hcl:` + prjSource,
+				`f:app/terragrunt.hcl:include "root" {
+  path   = "../inc/root.hcl"
+  expose = "1"
+}
+
+dependency "db" {
+  config_path = "../db"
+  enabled     = "0"
+}
+
+dependency "vpc" {
+  config_path = "../vpc"
+  enabled     = "1"
+}
+
+terraform {
+  source = "https://some.etc/${include.root.inputs.name}"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:             project.NewPath("/app"),
+						Source:           "https://some.etc/ok",
+						ConfigFile:       project.NewPath("/app/terragrunt.hcl"),
+						After:            paths("/vpc"),
+						DependencyBlocks: paths("/vpc"),
+						DependsOn:        paths("/inc/root.hcl", "/vpc"),
+					},
+					module("/db"),
+					module("/vpc"),
+				},
+			},
+		},
+		{
+			name: "dependency enabled given as a string HCL does not convert",
+			layout: []string{
+				`f:app/terragrunt.hcl:` + prjSource + `
+dependency "db" {
+  config_path = "../db"
+  enabled     = "True"
+}
+`,
+			},
+			want: want{err: errors.E(tg.ErrParsing)},
+		},
+		{
+			name: "include expose given as a string HCL does not convert",
+			layout: []string{
+				`f:inc/root.hcl:inputs = { name = "ok" }`,
+				`f:app/terragrunt.hcl:` + prjSource + `
+include "root" {
+  path   = "../inc/root.hcl"
+  expose = "t"
+}
+`,
+			},
+			want: want{err: errors.E(tg.ErrParsing)},
+		},
+		{
+			name: "source and dependencies that use the path to and from the repository root",
+			layout: []string{
+				`f:shared/terragrunt.hcl:` + prjSource,
+				`f:network/terragrunt.hcl:` + prjSource,
+				`f:env/app/terragrunt.hcl:terraform {
+  source = "https://some.etc/${get_path_from_repo_root()}/${get_path_to_repo_root()}"
+}
+
+dependencies {
+  paths = [
+    "${get_terragrunt_dir()}/${get_path_to_repo_root()}/network",
+    "${get_repo_root()}/${get_path_from_repo_root()}/../../shared",
+  ]
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/env/app"),
+						Source:     "https://some.etc/env/app/../..",
+						ConfigFile: project.NewPath("/env/app/terragrunt.hcl"),
+						After:      paths("/network", "/shared"),
+					},
+					module("/network"),
+					module("/shared"),
+				},
+			},
+		},
+		{
+			name: "try of an environment variable that is not set",
+			layout: []string{
+				`f:app/terragrunt.hcl:terraform {
+  source = "https://some.etc/${try(get_env("` + unsetEnvVar + `"), "fallback")}"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/app"),
+						Source:     "https://some.etc/fallback",
+						ConfigFile: project.NewPath("/app/terragrunt.hcl"),
+					},
+				},
+			},
+		},
+		{
+			// Without an include, the include is the unit itself.
+			name: "path functions of the include without an include",
+			layout: []string{
+				`f:app/terragrunt.hcl:terraform {
+  source = "https://some.etc/${path_relative_to_include()}/${path_relative_from_include()}/${basename(get_parent_terragrunt_dir())}"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/app"),
+						Source:     "https://some.etc/././app",
+						ConfigFile: project.NewPath("/app/terragrunt.hcl"),
+					},
+				},
+			},
+		},
+		{
+			// Terragrunt fails on a configuration that reads itself
+			// through another configuration.
+			name: "source that depends on a configuration that reads itself through another",
+			layout: []string{
+				`f:cfg/other.hcl:locals {
+  name  = "other"
+  cycle = read_terragrunt_config("../cycle/terragrunt.hcl")
+}
+`,
+				`f:cycle/terragrunt.hcl:locals {
+  other = read_terragrunt_config("../cfg/other.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.other.locals.name}"
+}
+`,
+			},
+			want: want{err: errors.E(tg.ErrParsing)},
+		},
+		{
+			// try catches the configuration that reads itself, directly,
+			// through another configuration, and when an included file
+			// reads the unit.
+			name: "try of a configuration that reads itself",
+			layout: []string{
+				`f:self/terragrunt.hcl:locals {
+  self = try(read_terragrunt_config("terragrunt.hcl"), { locals = { name = "fallback" } })
+}
+
+terraform {
+  source = "https://some.etc/${local.self.locals.name}"
+}
+`,
+				`f:cfg/other.hcl:locals {
+  name  = "other"
+  cycle = read_terragrunt_config("../cycle/terragrunt.hcl")
+}
+`,
+				`f:cycle/terragrunt.hcl:locals {
+  other = try(read_terragrunt_config("../cfg/other.hcl"), { locals = { name = "fallback" } })
+}
+
+terraform {
+  source = "https://some.etc/${local.other.locals.name}"
+}
+`,
+				`f:inc/root.hcl:locals {
+  unit = try(read_terragrunt_config("${get_original_terragrunt_dir()}/terragrunt.hcl").locals.name, "fallback")
+}
+
+terraform {
+  source = "https://some.etc/${local.unit}"
+}
+`,
+				`f:included/terragrunt.hcl:include "root" {
+  path = "../inc/root.hcl"
+}
+
+locals {
+  name = "unit"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/cycle"),
+						Source:     "https://some.etc/fallback",
+						ConfigFile: project.NewPath("/cycle/terragrunt.hcl"),
+						DependsOn:  paths("/cfg/other.hcl"),
+					},
+					{
+						Path:       project.NewPath("/included"),
+						Source:     "https://some.etc/fallback",
+						ConfigFile: project.NewPath("/included/terragrunt.hcl"),
+						DependsOn:  paths("/inc/root.hcl"),
+					},
+					{
+						Path:       project.NewPath("/self"),
+						Source:     "https://some.etc/fallback",
+						ConfigFile: project.NewPath("/self/terragrunt.hcl"),
+					},
+				},
+			},
+		},
+		{
+			// Terragrunt rejects a dependency that sets config_path to
+			// null without disabling itself, also in a configuration read.
+			name: "configuration read whose deep merge sets a dependency config_path to null",
+			layout: []string{
+				`f:root.hcl:dependency "db" {
+  config_path = "../db"
+}
+`,
+				`f:cfg/app.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "db" {
+  config_path = null
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  app = read_terragrunt_config("../cfg/app.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.app.dependency.db.config_path}"
+}
+`,
+			},
+			want: want{err: errors.E(tg.ErrParsing)},
+		},
+		{
+			name: "configuration read with a disabled dependency whose config_path is null",
+			layout: []string{
+				`f:cfg/app.hcl:dependency "db" {
+  config_path = null
+  enabled     = false
+}
+`,
+				`f:app/terragrunt.hcl:locals {
+  app = read_terragrunt_config("../cfg/app.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.app.dependency.db.enabled}"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/app"),
+						Source:     "https://some.etc/false",
+						ConfigFile: project.NewPath("/app/terragrunt.hcl"),
+						DependsOn:  paths("/cfg/app.hcl"),
+					},
+				},
+			},
+		},
+		{
+			// The block that sets config_path to null disables itself, so
+			// the deep merge keeps the path of the include.
+			name: "configuration read with a disabled dependency that sets config_path to null in a deep merge",
+			layout: []string{
+				`f:root.hcl:dependency "db" {
+  config_path = "../db"
+}
+`,
+				`f:cfg/app.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "db" {
+  config_path = null
+  enabled     = false
+}
+`,
+				`f:reader/terragrunt.hcl:locals {
+  app = read_terragrunt_config("../cfg/app.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.app.dependency.db.config_path}"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/reader"),
+						Source:     "https://some.etc/../db",
+						ConfigFile: project.NewPath("/reader/terragrunt.hcl"),
+						DependsOn:  paths("/cfg/app.hcl", "/root.hcl"),
+					},
+				},
+			},
+		},
+		{
+			// A null in the inputs replaces the input of the include. An
+			// inputs attribute that is null is not set.
+			name: "inputs that are null in a configuration read",
+			layout: []string{
+				`f:root.hcl:inputs = {
+  a = "x"
+  t = {
+    a = "x"
+    b = "y"
+  }
+}
+`,
+				`f:cfg/shallow.hcl:include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+inputs = {
+  a = null
+}
+`,
+				`f:cfg/deep.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+inputs = {
+  a = null
+  t = {
+    a = null
+  }
+}
+`,
+				`f:cfg/none.hcl:include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+inputs = null
+`,
+				`f:app/terragrunt.hcl:locals {
+  shallow = read_terragrunt_config("../cfg/shallow.hcl").inputs
+  deep    = read_terragrunt_config("../cfg/deep.hcl").inputs
+  none    = read_terragrunt_config("../cfg/none.hcl").inputs
+}
+
+terraform {
+  source = "https://some.etc/${local.shallow.a == null ? "null" : local.shallow.a}-${local.deep.a == null ? "null" : local.deep.a}-${local.deep.t.a == null ? "null" : local.deep.t.a}-${local.deep.t.b}-${local.none.a}"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/app"),
+						Source:     "https://some.etc/null-null-null-y-x",
+						ConfigFile: project.NewPath("/app/terragrunt.hcl"),
+						DependsOn:  paths("/cfg/deep.hcl", "/cfg/none.hcl", "/cfg/shallow.hcl", "/root.hcl"),
+					},
+				},
+			},
+		},
 
 		// For expressions that read files.
 		{
