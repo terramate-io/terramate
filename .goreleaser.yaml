@@ -84,18 +84,6 @@ signs:
 snapshot:
   name_template: "{{ incpatch .Version }}-next"
 
-changelog:
-  sort: asc
-  filters:
-    exclude:
-      - '^docs:'
-      - '^spec:'
-      - '^test:'
-      - '^tests:'
-      - '^testing:'
-      - '^refactor:'
-      - '^chore:'
-
 release:
   prerelease: auto
 

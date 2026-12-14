@@ -174,15 +174,22 @@ bench/cleanup:
 	rm -f *.prof
 	rm -f *.test
 
+## takes the release notes of the current version from the changelog
+RELEASE_NOTES=bin/release-notes.md
+.PHONY: release/notes
+release/notes:
+	@mkdir -p $(dir $(RELEASE_NOTES))
+	./hack/release-notes.sh "$(shell cat VERSION)" > $(RELEASE_NOTES)
+
 ## executes a dry run of the release process
 .PHONY: release/dry-run
-release/dry-run:
-	goreleaser release --snapshot --rm-dist 
+release/dry-run: release/notes
+	goreleaser release --snapshot --rm-dist --release-notes $(RELEASE_NOTES)
 
 ## generates a terramate release
 .PHONY: release
-release:
-	goreleaser release --rm-dist --key $(GORELEASER_KEY)
+release: release/notes
+	goreleaser release --rm-dist --release-notes $(RELEASE_NOTES) --key $(GORELEASER_KEY)
 
 ## sync the Terramate example stack with a success status.
 .PHONY: cloud/sync/ok
