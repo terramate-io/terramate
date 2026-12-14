@@ -28,7 +28,7 @@ var evaluatedBlocks = map[string]struct{}{
 // check of its own. In the JSON syntax, some of the blocks are attributes.
 func evaluatedToLoad(name string) bool {
 	switch name {
-	case "locals", "feature", "include":
+	case "locals", "feature", "include", attrIAMRole, attrIAMWebIdentityToken:
 		return true
 	}
 	_, ok := evaluatedBlocks[name]
@@ -37,8 +37,8 @@ func evaluatedToLoad(name string) bool {
 
 // checkValues fails if a value fails that Terragrunt evaluates to load the
 // configuration, also if no fact needs it: the default of a feature flag, a
-// local, or a value of the evaluatedBlocks, of the file or of a file that it
-// includes and merges.
+// local, the IAM role and its token, or a value of the evaluatedBlocks, of
+// the file or of a file that it includes and merges.
 //
 // Terragrunt before 1.2.4 also fails on an include that is not merged, and
 // 1.2.4 does not evaluate it, so it is not checked. A value that Terramate
@@ -61,6 +61,9 @@ func (s *scope) checkValues() error {
 
 // checkOwnValues does what checkValues does for the file of the scope.
 func (s *scope) checkOwnValues() error {
+	if err := s.checkRole(); err != nil {
+		return err
+	}
 	if _, _, reasons, failed := s.featureDefaults(); failed {
 		return errors.E(s.file.features[0].DefRange(), "evaluating the defaults of the feature flags: %s",
 			strings.Join(unique(reasons), "; "))

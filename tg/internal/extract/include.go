@@ -48,7 +48,38 @@ type include struct {
 }
 
 // loadIncludes evaluates the include blocks of the file.
+//
+// Terragrunt evaluates them without an IAM role to find the role of the
+// configuration, which an include can set, and then again with the role. If
+// a block calls AWS, they are evaluated twice too.
 func (s *scope) loadIncludes() error {
+	if err := s.evalIncludes(); err != nil || !s.awsInIncludes {
+		return err
+	}
+	// The role is evaluated again when it is needed, with the autoinclude
+	// file, which is loaded after the includes.
+	defer func() { s.role = nil }()
+	role, reasons, err := s.iamRole()
+	switch {
+	case err != nil:
+		return err
+	case len(reasons) > 0:
+		return errors.E(ErrUndetermined, s.file.includes[0].DefRange(),
+			"the IAM role for the include blocks is not known: %s", strings.Join(reasons, "; "))
+	case role.arn == "":
+		return nil
+	}
+	// The files of the first evaluation can set the role.
+	for _, inc := range s.includes {
+		s.run.read(inc.path)
+	}
+	s.includes, s.notLoaded = nil, nil
+	s.locals = map[string]*local{}
+	return s.evalIncludes()
+}
+
+// evalIncludes evaluates the include blocks once.
+func (s *scope) evalIncludes() error {
 	s.loadingIncludes = true
 	defer func() { s.loadingIncludes = false }()
 

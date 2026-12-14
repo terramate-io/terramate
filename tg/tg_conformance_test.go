@@ -91,7 +91,7 @@ func TestExtractorConformsToTerragrunt(t *testing.T) {
 		t.Run("terragrunt "+ver, func(t *testing.T) {
 			t.Parallel()
 			terragrunt := terragruntBinary(t, ver)
-			for _, fixture := range conformanceFixtures() {
+			for _, fixture := range conformanceFixtures(t) {
 				if fixture.since != "" && olderThan(t, ver, fixture.since) {
 					continue
 				}
@@ -106,7 +106,7 @@ func TestExtractorConformsToTerragrunt(t *testing.T) {
 	}
 }
 
-func conformanceFixtures() []conformanceFixture {
+func conformanceFixtures(t *testing.T) []conformanceFixture {
 	return []conformanceFixture{
 		{
 			name: "units with and without a source",
@@ -2609,7 +2609,7 @@ include "root" {
 			// it would call AWS instead of the server of the tests.
 			name:  "values that use the AWS identity",
 			since: "0.88.0",
-			env:   tg.Env{Vars: sharedFakeAWSEnv()},
+			env:   tg.Env{Vars: sharedFakeAWS().env()},
 			reads: []string{"/app/123456789012.tfvars"},
 			layout: []string{
 				`f:modules/123456789012/main.tf:# the module of the account`,
@@ -2645,8 +2645,100 @@ inputs = {
 `,
 			},
 		},
+		{
+			// The configurations are read with the role that they set or
+			// that they merge from an include. Terragrunt 0.82.0 does not
+			// take the endpoint, as above.
+			name:  "values that use the AWS identity of an IAM role",
+			since: "0.88.0",
+			env:   tg.Env{Vars: sharedFakeAWS().profileEnv(t)},
+			layout: []string{
+				`f:a.hcl:iam_role = "arn:aws:iam::111111111111:role/a"`,
+				`f:b.hcl:iam_role = "arn:aws:iam::222222222222:role/b"`,
+				`f:account.hcl:iam_role = "arn:aws:iam::444444444444:role/d"
+locals {
+  account = get_aws_account_id()
+}
+`,
+				`f:root-123456789012.hcl:`,
+				`f:root-333333333333.hcl:`,
+				`f:own/terragrunt.hcl:iam_role = "arn:aws:iam::333333333333:role/c"
+` + accountIDSource,
+				`f:include/terragrunt.hcl:include "a" {
+  path = "../a.hcl"
+}
+` + accountIDSource,
+				`f:last/terragrunt.hcl:include "b" {
+  path = "../b.hcl"
+}
+
+include "a" {
+  path = "../a.hcl"
+}
+` + accountIDSource,
+				`f:override/terragrunt.hcl:include "a" {
+  path = "../a.hcl"
+}
+
+iam_role = "arn:aws:iam::333333333333:role/c"
+` + accountIDSource,
+				`f:no-merge/terragrunt.hcl:include "a" {
+  path           = "../a.hcl"
+  merge_strategy = "no_merge"
+}
+` + accountIDSource,
+				`f:read/terragrunt.hcl:locals {
+  read = read_terragrunt_config("../account.hcl")
+}
+
+iam_role = "arn:aws:iam::333333333333:role/c"
+
+terraform {
+  source = "https://some.etc/${local.read.locals.account}/${get_aws_account_id()}"
+}
+`,
+				`f:local/terragrunt.hcl:locals {
+  account = get_aws_account_id()
+  roles   = { "123456789012" = "arn:aws:iam::333333333333:role/c" }
+}
+
+iam_role = lookup(local.roles, local.account, "arn:aws:iam::444444444444:role/d")
+
+terraform {
+  source = "https://some.etc/${local.account}"
+}
+`,
+				`f:path/terragrunt.hcl:include "root" {
+  path = "../root-${get_aws_account_id()}.hcl"
+}
+
+iam_role = "arn:aws:iam::333333333333:role/c"
+` + accountIDSource,
+				`f:token/terragrunt.hcl:iam_role = "arn:aws:iam::333333333333:role/c"
+iam_web_identity_token = "token"
+` + accountIDSource,
+			},
+		},
+		{
+			// With the access key in the environment, the role is not
+			// assumed to read the configuration.
+			name:  "values that use the AWS identity with an IAM role and an access key",
+			since: "0.88.0",
+			env:   tg.Env{Vars: sharedFakeAWS().env()},
+			layout: []string{
+				`f:app/terragrunt.hcl:iam_role = "arn:aws:iam::333333333333:role/c"
+` + accountIDSource,
+			},
+		},
 	}
 }
+
+// accountIDSource is a source that uses the id of the AWS account.
+const accountIDSource = `
+terraform {
+  source = "https://some.etc/${get_aws_account_id()}"
+}
+`
 
 // exposeInclude returns an include block that exposes the file inc/<name>.hcl
 // as include.root.
