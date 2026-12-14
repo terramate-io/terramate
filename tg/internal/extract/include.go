@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/terramate-io/hcl/v2"
 	"github.com/terramate-io/hcl/v2/hclsyntax"
@@ -22,11 +21,6 @@ const (
 	strategyShallow = "shallow"
 	strategyDeep    = "deep"
 )
-
-// varFileFlags are the spellings of the flag that passes a var file in the
-// arguments of an extra_arguments block. OpenTofu and Terraform take a flag
-// with one or two dashes, and its value after "=" or in the next argument.
-var varFileFlags = []string{"-var-file", "--var-file"}
 
 // include is an evaluated include block.
 type include struct {
@@ -563,11 +557,13 @@ func moduleDir(path string) string {
 	return path
 }
 
-// trackVarFiles records the var files of the block as read. A relative path
-// is taken as relative to basedir.
+// trackVarFiles records the var files of the block as read, whatever
+// commands the block is for. A relative path is taken as relative to basedir.
+// The arguments of the block are not read: Terramate does not interpret
+// command lines.
 func (args *extraArgsBlock) trackVarFiles(basedir string) {
 	s := args.scope
-	for _, name := range []string{"required_var_files", "optional_var_files", "arguments"} {
+	for _, name := range []string{"required_var_files", "optional_var_files"} {
 		attr := attr(args.block, name)
 		if attr == nil {
 			continue
@@ -584,51 +580,18 @@ func (args *extraArgsBlock) trackVarFiles(basedir string) {
 		if !val.CanIterateElements() {
 			continue
 		}
-		// pathIsNext tells that the last argument was the var file flag
-		// without a value, so the next argument is the path.
-		pathIsNext := false
 		for it := val.ElementIterator(); it.Next(); {
 			_, elem := it.Element()
-			isPath := name != "arguments" || pathIsNext
-			pathIsNext = false
 			if !elem.IsKnown() {
-				if isPath || mayBeVarFile(elem) {
-					s.run.addUndetermined(attr.Expr.Range(), reasons)
-				}
+				s.run.addUndetermined(attr.Expr.Range(), reasons)
 				continue
 			}
 			if elem.IsNull() || elem.Type() != cty.String {
 				continue
 			}
-			path := elem.AsString()
-			if !isPath {
-				flag, value, hasValue := strings.Cut(path, "=")
-				if !slices.Contains(varFileFlags, flag) {
-					continue
-				}
-				if !hasValue {
-					pathIsNext = true
-					continue
-				}
-				path = value
-			}
-			s.run.read(resolvePath(basedir, path))
+			s.run.read(resolvePath(basedir, elem.AsString()))
 		}
 	}
-}
-
-// mayBeVarFile tells if an argument that is not known may pass a var file.
-func mayBeVarFile(arg cty.Value) bool {
-	if arg.Type() != cty.String {
-		return arg.Type() == cty.DynamicPseudoType
-	}
-	prefix := arg.Range().StringPrefix()
-	for _, flag := range varFileFlags {
-		if strings.HasPrefix(flag, prefix) || strings.HasPrefix(prefix, flag) {
-			return true
-		}
-	}
-	return false
 }
 
 // needOptionalBool evaluates the expression of attr, which a fact depends

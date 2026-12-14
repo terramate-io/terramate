@@ -271,6 +271,92 @@ func TestListChangedStacks(t *testing.T) {
 			},
 		},
 		{
+			name: "Terragrunt stack with var files: a required var file changed",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStackWithVarFilesRepo(t, "required.tfvars", false)
+			},
+			want: listTestResult{
+				list:    []string{"/tg-stack"},
+				changed: []string{"/tg-stack"},
+			},
+		},
+		{
+			name: "Terragrunt stack with var files: an optional var file changed",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStackWithVarFilesRepo(t, "optional.tfvars", false)
+			},
+			want: listTestResult{
+				list:    []string{"/tg-stack"},
+				changed: []string{"/tg-stack"},
+			},
+		},
+		{
+			name: "Terragrunt stack with var files: an optional var file was deleted",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStackWithVarFilesRepo(t, "optional.tfvars", true)
+			},
+			want: listTestResult{
+				list:    []string{"/tg-stack"},
+				changed: []string{"/tg-stack"},
+			},
+		},
+		{
+			name: "Terragrunt stack with var files: an optional var file that did not exist was added",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStackWithVarFilesRepo(t, "absent.tfvars", false)
+			},
+			want: listTestResult{
+				list:    []string{"/tg-stack"},
+				changed: []string{"/tg-stack"},
+			},
+		},
+		{
+			name: "Terragrunt stack with var files: a var file of a block for the destroy command changed",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStackWithVarFilesRepo(t, "destroy.tfvars", false)
+			},
+			want: listTestResult{
+				list:    []string{"/tg-stack"},
+				changed: []string{"/tg-stack"},
+			},
+		},
+		{
+			name: "Terragrunt stack with var files: a var file of an included configuration changed",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStackWithVarFilesRepo(t, "parent.tfvars", false)
+			},
+			want: listTestResult{
+				list:    []string{"/tg-stack"},
+				changed: []string{"/tg-stack"},
+			},
+		},
+		{
+			name: "Terragrunt stack with var files: a var file passed in the arguments changed",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStackWithVarFilesRepo(t, "argument.tfvars", false)
+			},
+			want: listTestResult{
+				list: []string{"/tg-stack"},
+			},
+		},
+		{
+			name: "Terragrunt stack with var files: another file changed",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStackWithVarFilesRepo(t, "other.tfvars", false)
+			},
+			want: listTestResult{
+				list: []string{"/tg-stack"},
+			},
+		},
+		{
 			name: "(terragrunt: auto): single Terragrunt stack with single local Terraform module changed",
 			repobuilder: func(t *testing.T) repository {
 				t.Helper()
@@ -950,6 +1036,81 @@ func terragruntStackWithUndeterminedReadRepo(t *testing.T, changeFile bool) repo
 		assert.NoError(t, g.Add(repo.Dir), "add files")
 		assert.NoError(t, g.Commit("data changed"), "commit files")
 	}
+	return repo
+}
+
+// terragruntStackWithVarFilesRepo creates a repository with a Terragrunt
+// stack that has no changes and passes the var files in the directory vars,
+// which is no stack, in every way that Terragrunt has. The file change of
+// vars changes: it is deleted if remove is set.
+func terragruntStackWithVarFilesRepo(t *testing.T, change string, remove bool) repository {
+	repo := singleMergeCommitRepoNoStack(t)
+	test.WriteFile(t, repo.Dir, "terramate.tm.hcl", Doc(
+		Block("terramate",
+			Block("config",
+				Expr("experiments", `["terragrunt"]`),
+			),
+		),
+	).String())
+
+	stack := test.Mkdir(t, repo.Dir, "tg-stack")
+	root, err := config.LoadRoot(repo.Dir, false)
+	assert.NoError(t, err)
+	createStack(t, root, stack)
+
+	g := test.NewGitWrapper(t, repo.Dir, []string{})
+	assert.NoError(t, g.Checkout("testbranch", true), "create branch failed")
+
+	test.WriteFile(t, repo.Dir, "root.hcl", `terraform {
+  extra_arguments "parent" {
+    commands           = ["plan"]
+    required_var_files = ["${get_parent_terragrunt_dir()}/vars/parent.tfvars"]
+  }
+}
+`)
+	test.WriteFile(t, stack, "terragrunt.hcl", `include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+terraform {
+  source = "https://some.etc/prj"
+
+  extra_arguments "vars" {
+    commands           = ["plan"]
+    required_var_files = ["../vars/required.tfvars"]
+    optional_var_files = ["${get_terragrunt_dir()}/../vars/optional.tfvars", "../vars/absent.tfvars"]
+  }
+
+  extra_arguments "destroy" {
+    commands           = ["destroy"]
+    required_var_files = ["../vars/destroy.tfvars"]
+  }
+
+  extra_arguments "args" {
+    commands  = ["plan"]
+    arguments = ["-var-file=../vars/argument.tfvars"]
+  }
+}
+`)
+	vars := test.Mkdir(t, repo.Dir, "vars")
+	for _, name := range []string{"required", "optional", "destroy", "parent", "argument", "other"} {
+		test.WriteFile(t, vars, name+".tfvars", `key = "value"`)
+	}
+
+	assert.NoError(t, g.Add(repo.Dir), "add files")
+	assert.NoError(t, g.Commit("files"), "commit files")
+
+	addMergeCommit(t, repo.Dir, "testbranch")
+	assert.NoError(t, g.DeleteBranch("testbranch"), "delete testbranch")
+
+	assert.NoError(t, g.Checkout("testbranch2", true), "create branch testbranch2 failed")
+	if remove {
+		test.RemoveAll(t, filepath.Join(vars, change))
+	} else {
+		test.WriteFile(t, vars, change, `key = "changed"`)
+	}
+	assert.NoError(t, g.Add(repo.Dir), "add files")
+	assert.NoError(t, g.Commit("vars changed"), "commit files")
 	return repo
 }
 

@@ -216,7 +216,7 @@ dependency "a" {
 			},
 		},
 		{
-			name: "module passing a var file found in a parent folder depends on it",
+			name: "module depends on a file that find_in_parent_folders finds in its arguments",
 			layout: []string{
 				`f:common.tfvars:hello = "world"`,
 				`f:abc/terragrunt.hcl:terraform {
@@ -266,9 +266,9 @@ dependency "a" {
 			},
 		},
 		{
-			// OpenTofu and Terraform take a flag with one or two dashes, and
-			// its value in the same argument or in the next one.
-			name: "module depends on the var files of every form of the var-file flag",
+			// Terramate does not interpret command lines. A var file passed in
+			// the arguments is not tracked, whatever form the flag has.
+			name: "module does not depend on the var files passed in its arguments",
 			layout: []string{
 				`f:abc/terragrunt.hcl:terraform {
   source = "https://some.etc/prj"
@@ -293,12 +293,6 @@ dependency "a" {
 						Path:       project.NewPath("/abc"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
-						DependsOn: paths(
-							"/abc/a.tfvars",
-							"/abc/b.tfvars",
-							"/abc/c.tfvars",
-							"/abc/d.tfvars",
-						),
 					},
 				},
 			},
@@ -1444,8 +1438,8 @@ dependency "cache" {
   source = "https://some.etc/prj"
 
   extra_arguments "vars" {
-    commands  = ["plan"]
-    arguments = ["-var=account=${get_working_dir()}", "-var-file=${get_working_dir()}.tfvars"]
+    commands           = ["plan"]
+    required_var_files = ["${get_working_dir()}.tfvars"]
   }
 }
 `,
@@ -1459,60 +1453,6 @@ dependency "cache" {
 						UndeterminedReads: []tg.UndeterminedRead{
 							{Reason: "the working directory of Terragrunt is only known when Terragrunt runs"},
 						},
-					},
-				},
-			},
-		},
-		{
-			name: "module passing a var file in an argument of its own whose path is not known",
-			layout: []string{
-				`f:terragrunt.hcl:terraform {
-  source = "https://some.etc/prj"
-
-  extra_arguments "vars" {
-    commands  = ["plan"]
-    arguments = ["-var-file", "env-${get_working_dir()}.tfvars"]
-  }
-}
-`,
-			},
-			want: want{
-				modules: tg.Modules{
-					{
-						Path:       project.NewPath("/"),
-						Source:     "https://some.etc/prj",
-						ConfigFile: project.NewPath("/terragrunt.hcl"),
-						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the working directory of Terragrunt is only known when Terragrunt runs"},
-						},
-					},
-				},
-			},
-		},
-		{
-			// Terragrunt returns the command it runs: plan, apply, render,
-			// and so on. Terramate does not know which one, and loads the
-			// module with an empty command, as the embedded Terragrunt
-			// library did.
-			name: "module passing a var file whose path depends on the command of Terragrunt",
-			layout: []string{
-				`f:terragrunt.hcl:terraform {
-  source = "https://some.etc/prj"
-
-  extra_arguments "vars" {
-    commands  = get_terraform_commands_that_need_vars()
-    arguments = ["-var-file=${get_terraform_command()}.tfvars"]
-  }
-}
-`,
-			},
-			want: want{
-				modules: tg.Modules{
-					{
-						Path:       project.NewPath("/"),
-						Source:     "https://some.etc/prj",
-						ConfigFile: project.NewPath("/terragrunt.hcl"),
-						DependsOn:  paths("/.tfvars"),
 					},
 				},
 			},
@@ -3026,7 +2966,7 @@ locals {
   extra_arguments "vars" {
     commands           = ["plan"]
     required_var_files = sensitive(["${get_terragrunt_dir()}/secret.tfvars"])
-    arguments          = ["-var-file=${sensitive("other.tfvars")}"]
+    optional_var_files = ["${sensitive("other.tfvars")}"]
   }
 }
 

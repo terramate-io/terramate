@@ -31,6 +31,8 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
   - Where versions differ, e.g. an autoinclude file that only v1.1.0 and later read, the dependency filters of `list` and `run` select and exclude the dependencies of every version. The run order only follows the dependencies that all versions share.
 - Add change detection for more files that Terragrunt modules read:
   - Var files of `extra_arguments`, files read with any file function or `sops_decrypt_file()`, and files marked with `mark_as_read()`.
+    The var files are the ones of `required_var_files` and `optional_var_files`, whatever `commands` the block is for.
+    A `-var-file` flag in `arguments` is not tracked: pass the file with `required_var_files` or `optional_var_files` instead, which Terragrunt passes to OpenTofu and Terraform the same way.
   - The directories that `fileset()` and `mark_glob_as_read()` select files in.
   - Files that a module looks for and that do not exist yet.
 - Add reading Terragrunt configurations in the environment that `terramate run` runs Terragrunt with.
