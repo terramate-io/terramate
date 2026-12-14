@@ -77,14 +77,6 @@ func newFakeAWS(t *testing.T, fail bool) *fakeAWS {
 	return f
 }
 
-// sharedFakeAWSEnv returns the environment of Terragrunt that calls an AWS
-// server that the tests share, as env does.
-var sharedFakeAWSEnv = sync.OnceValue(func() map[string]string {
-	f := &fakeAWS{calls: map[string]int{}}
-	f.srv = httptest.NewServer(f.handler(false))
-	return f.env()
-})
-
 // handler answers the calls to AWS and counts them.
 func (f *fakeAWS) handler(fail bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
