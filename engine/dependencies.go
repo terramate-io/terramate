@@ -43,6 +43,8 @@ func (e *Engine) NewDependencyGraph(stacks config.List[*config.SortableStack], t
 	}
 
 	rootcfg := e.Config()
+	rootcfg.WarnTerragruntConfigFiles()
+	tgEnabled := rootcfg.IsTerragruntChangeDetectionEnabled()
 
 	// Build a map of stack paths for quick lookup
 	stackPaths := make(map[string]bool)
@@ -103,7 +105,7 @@ func (e *Engine) NewDependencyGraph(stacks config.List[*config.SortableStack], t
 			graph.addDependency(stackPath, depPath)
 		}
 
-		if cfg.IsTerragruntModule() {
+		if tgEnabled && cfg.IsTerragruntModule() {
 			mod, err := cfg.TerragruntModule()
 			if err != nil {
 				return nil, errors.E(err, "failed to get terragrunt module for stack %s", stackPath)

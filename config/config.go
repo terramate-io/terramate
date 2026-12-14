@@ -48,14 +48,16 @@ type Root struct {
 	// hasTerragruntStacks tells if the repository has any Terragrunt stack.
 	hasTerragruntStacks *bool
 
-	loadTerragruntModules bool
-
 	maxTgWorkers int
 
 	// tgTrees are the nodes of the Terragrunt configurations, which
 	// tgLoadOnce loads, all at once, when a module is first needed.
 	tgTrees    []*Tree
 	tgLoadOnce sync.Once
+
+	// tgWarnings warn about Terragrunt configurations that Terramate does
+	// not read. WarnTerragruntConfigFiles prints them.
+	tgWarnings []func()
 
 	// The mutex and files below are needed until we figure a better way
 	// of discovering Terragrunt modules.
@@ -160,7 +162,7 @@ type List[T DirElem] []T
 // the config in fromdir and all parent directories until / is reached.
 // If the configuration is found, it returns the whole configuration tree,
 // configpath != "" and found as true.
-func TryLoadConfig(fromdir string, loadTerragruntModules bool, hclOpts ...hcl.Option) (tree *Root, configpath string, found bool, err error) {
+func TryLoadConfig(fromdir string, _ bool, hclOpts ...hcl.Option) (tree *Root, configpath string, found bool, err error) {
 	for {
 		parser, err := hcl.NewTerramateParser(fromdir, fromdir, hclOpts...)
 		if err != nil {
@@ -183,10 +185,6 @@ func TryLoadConfig(fromdir string, loadTerragruntModules bool, hclOpts ...hcl.Op
 			rootTree := NewTree(fromdir)
 			rootTree.Node = *cfg
 			root := NewRoot(rootTree, hclOpts...)
-			root.loadTerragruntModules = loadTerragruntModules
-			if loadTerragruntModules {
-				tg.WarnConfigEnv()
-			}
 			err = root.loadTree(rootTree, fromdir, hclOpts...)
 			if err != nil {
 				return nil, fromdir, true, err
@@ -312,7 +310,7 @@ func (tree *Tree) terragruntEnv() tg.Env {
 }
 
 // LoadRoot loads the root configuration tree.
-func LoadRoot(rootdir string, loadTerragruntModules bool, hclOpts ...hcl.Option) (*Root, error) {
+func LoadRoot(rootdir string, _ bool, hclOpts ...hcl.Option) (*Root, error) {
 	rootcfg, err := hcl.ParseDir(rootdir, rootdir, hclOpts...)
 	if err != nil {
 		return nil, err
@@ -320,10 +318,6 @@ func LoadRoot(rootdir string, loadTerragruntModules bool, hclOpts ...hcl.Option)
 	rootTree := NewTree(rootdir)
 	rootTree.Node = *rootcfg
 	root := NewRoot(rootTree, hclOpts...)
-	root.loadTerragruntModules = loadTerragruntModules
-	if loadTerragruntModules {
-		tg.WarnConfigEnv()
-	}
 	err = root.loadTree(rootTree, rootdir, hclOpts...)
 	if err != nil {
 		return nil, err
@@ -667,6 +661,19 @@ func (tree *Tree) resolveTerragruntModule() {
 	tree.tgModuleErr = ferr
 }
 
+// WarnTerragruntConfigFiles warns about the Terragrunt configurations that
+// change detection and the dependency filters miss, since Terramate does not
+// read them, unless Terragrunt change detection is off.
+func (root *Root) WarnTerragruntConfigFiles() {
+	if root.TerragruntEnabledOption() == hcl.TerragruntOffOption {
+		return
+	}
+	tg.WarnConfigEnv()
+	for _, warn := range root.tgWarnings {
+		warn()
+	}
+}
+
 // IsTerragruntModule tells if the node is a Terragrunt module.
 func (tree *Tree) IsTerragruntModule() bool {
 	return tree.TgRootFile != ""
@@ -675,14 +682,15 @@ func (tree *Tree) IsTerragruntModule() bool {
 // TerragruntModule returns the Terragrunt module for this node, in the
 // environment that Terramate runs Terragrunt with in the stack of the node.
 // It returns nil and no error if the configuration is not a module. The
-// first call loads the modules of all nodes.
+// first call loads the modules of all nodes. It must only be called if
+// [Root.IsTerragruntChangeDetectionEnabled] is true.
 func (tree *Tree) TerragruntModule() (*tg.Module, error) {
 	if !tree.IsTerragruntModule() {
 		return nil, errors.E(errors.ErrInternal, "node is not a Terragrunt module")
 	}
 	root := tree.Root()
-	if !root.loadTerragruntModules {
-		return nil, errors.E(errors.ErrInternal, "the Terragrunt modules are not loaded")
+	if !root.IsTerragruntChangeDetectionEnabled() {
+		return nil, errors.E(errors.ErrInternal, "Terragrunt change detection is disabled")
 	}
 	root.tgLoadOnce.Do(root.loadAllTerragruntModules)
 	tree.tgModuleOnce.Do(tree.resolveTerragruntModule)
@@ -818,17 +826,19 @@ func (root *Root) loadTree(parentTree *Tree, cfgdir string, hclOpts ...hcl.Optio
 		parentTree.TgRootFile = filesResult.TgRootFile
 	}
 
-	if root.loadTerragruntModules && parentTree.Node.HasRunEnv() {
+	if parentTree.Node.HasRunEnv() {
 		for name := range parentTree.Node.Terramate.Config.Run.Env.Attributes {
 			if setsTerragruntConfigFile(root.goos, name) {
-				tg.WarnOtherConfigFile(fmt.Sprintf("The variable %s of terramate.config.run.env in %s", name, parentTree.Dir()))
+				origin := fmt.Sprintf("The variable %s of terramate.config.run.env in %s", name, parentTree.Dir())
+				root.tgWarnings = append(root.tgWarnings, func() { tg.WarnOtherConfigFile(origin) })
 			}
 		}
 	}
-	if filesResult.TgUnreadRootFile != "" && root.loadTerragruntModules {
-		tg.WarnUnreadRootFile(cfgdir, filesResult.TgRootFile, filesResult.TgUnreadRootFile)
+	if unread := filesResult.TgUnreadRootFile; unread != "" {
+		used := filesResult.TgRootFile
+		root.tgWarnings = append(root.tgWarnings, func() { tg.WarnUnreadRootFile(cfgdir, used, unread) })
 	}
-	if filesResult.TgRootFile != "" && root.loadTerragruntModules {
+	if filesResult.TgRootFile != "" {
 		root.tgTrees = append(root.tgTrees, parentTree)
 	}
 
@@ -1002,13 +1012,14 @@ func (root *Root) ChangeDetectionGitConfig() (*hcl.GitChangeDetectionConfig, boo
 	return nil, false
 }
 
-// HasTerragruntStacks returns true if the stack loading has detected Terragrunt files.
+// HasTerragruntStacks returns true if a stack has a Terragrunt configuration.
+// [LoadAllStacks] computes it, or the first call if no stacks were loaded.
 func (root *Root) HasTerragruntStacks() bool {
-	b := root.hasTerragruntStacks
-	if b == nil {
-		panic(errors.E(errors.ErrInternal, "root.HasTerragruntStacks should be called after stacks list is computed"))
+	if root.hasTerragruntStacks == nil {
+		has := slices.ContainsFunc(root.tree.Stacks(), (*Tree).IsTerragruntModule)
+		root.hasTerragruntStacks = &has
 	}
-	return *b
+	return *root.hasTerragruntStacks
 }
 
 // IsTerragruntChangeDetectionEnabled returns true if Terragrunt change detection integration

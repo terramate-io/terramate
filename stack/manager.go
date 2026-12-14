@@ -208,6 +208,8 @@ func (m *Manager) ListChanged(cfg ChangeConfig) (*Report, error) {
 		return nil, errors.E(ErrListChanged, err)
 	}
 
+	m.root.WarnTerragruntConfigFiles()
+
 	var dirtyFiles project.Paths
 
 	allowUntracked := true

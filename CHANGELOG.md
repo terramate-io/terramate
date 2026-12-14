@@ -77,6 +77,11 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
   Commands then failed with `unable to reach remote default branch`.
 - Fix change detection missing a changed local Terraform module when two modules call different modules with the same relative source, e.g. `../common`.
 - Fix change detection parsing a local Terraform module again for every stack that uses it. Each module is now checked once per command.
+- Fix `debug show metadata`, `debug show globals`, `debug show runtime-env`, `debug show generate-origins`, `script info` and `trigger` hanging forever with `--changed` in a project with Terragrunt stacks.
+  They now select the stacks that `list --changed` selects.
+- Fix `terramate.config.change_detection.terragrunt.enabled = "off"` not turning off Terragrunt completely.
+  The dependency flags of `list`, `run` and `script run`, e.g. `--include-all-dependencies`, still followed Terragrunt `dependency` blocks,
+  and `--changed` and the dependency flags still read the Terragrunt configurations and reported their errors and warnings.
 
 ## 0.17.4
 
