@@ -118,6 +118,11 @@ func buildValidStackDAG[S ~[]E, E any](
 		return strings.Compare(getStack(a).Dir.String(), getStack(b).Dir.String())
 	})
 
+	// A parent stack runs before the stacks nested in it, as if its before
+	// had their paths. They are kept by the directory of the parent, and not
+	// added to its stack: the DAG can reach the parent through the order of
+	// another stack, with another value for the same stack.
+	nestedBefore := map[string][]string{}
 	for _, a := range items {
 		for _, b := range items {
 			if getStack(a).Dir == getStack(b).Dir {
@@ -125,11 +130,19 @@ func buildValidStackDAG[S ~[]E, E any](
 			}
 
 			if isParentStack(getStack(a), getStack(b)) {
-				logger.Debug().Msgf("stack %q runs before %q since it is its parent", getStackDir(a), getStackDir(b))
+				logger.Debug().Msgf("stack %q runs before %q since it is its parent", getStackDir(b), getStackDir(a))
 
-				getStack(b).AppendBefore(getStack(a).Dir.String())
+				parent := getStackDir(b)
+				nestedBefore[parent] = append(nestedBefore[parent], getStackDir(a))
 			}
 		}
+	}
+	before := func(s config.Stack) []string {
+		extra := nestedBefore[s.Dir.String()]
+		if len(extra) == 0 {
+			return s.Before
+		}
+		return append(slices.Clip(s.Before), extra...)
 	}
 
 	visited := dag.Visited{}
@@ -147,7 +160,7 @@ func buildValidStackDAG[S ~[]E, E any](
 			root,
 			getStack(elem),
 			"before",
-			func(s config.Stack) []string { return s.Before },
+			before,
 			"after",
 			func(s config.Stack) []string { return s.After },
 			visited,

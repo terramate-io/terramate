@@ -68,6 +68,7 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
   Commands then failed with `unable to reach remote default branch`.
 - Fix change detection missing a changed local Terraform module when two modules call different modules with the same relative source, e.g. `../common`.
 - Fix change detection parsing a local Terraform module again for every stack that uses it. Each module is now checked once per command.
+- Fix `list --run-order` and `list --changed --run-order` printing nested stacks in another order than `run` runs them, e.g. a nested stack before its parent stack.
 
 ## 0.17.4
 
