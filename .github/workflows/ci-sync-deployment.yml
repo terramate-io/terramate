@@ -107,6 +107,28 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           TM_TEST_TERRAFORM_REQUIRED_VERSION: "1.7.5"
 
+      # Terramate selects only the packages whose own directory changed. Also
+      # test every package that depends on a changed package.
+      - name: List Go packages that depend on changed Go packages
+        id: list_go_dependents
+        if: ${{ steps.list_go_packages.outputs.stdout }}
+        run: |
+          packages=$(./hack/dependent-packages.sh 'HEAD^' | tr '\n' ' ')
+          echo "$packages" | tr ' ' '\n'
+          echo "packages=$packages" >>"$GITHUB_OUTPUT"
+        env:
+          TERRAMATE: terramate-bin
+
+      - name: Test Go packages that depend on changed Go packages
+        if: ${{ steps.list_go_dependents.outputs.packages }}
+        timeout-minutes: 30
+        # Same environment as terramate.config.run.env gives the scripts.
+        run: PATH="$PWD/bin:$PATH" go test -race -count=1 -timeout 30m ${{ steps.list_go_dependents.outputs.packages }}
+        env:
+          NO_COLOR: "1"
+          GITHUB_TOKEN: ${{ github.token }}
+          TM_TEST_TERRAFORM_REQUIRED_VERSION: "1.7.5"
+
       - name: Run all e2e tests if any Go packages changed
         if: ${{ steps.list_go_packages.outputs.stdout }}
         timeout-minutes: 30
