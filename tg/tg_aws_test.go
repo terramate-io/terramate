@@ -476,6 +476,71 @@ func TestExtractorDoesNotCallAWSIfTheEnvironmentFails(t *testing.T) {
 	}
 }
 
+// A call to AWS that fails, in the path of a read of the locals or the
+// inputs, leaves the path undetermined, which fails change detection.
+func TestExtractorLeavesAReadUndeterminedOnACallToAWSThatFails(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		config string
+		// unreachable tells to call an endpoint where no server listens,
+		// instead of a server that fails the call.
+		unreachable bool
+		wantReason  string
+	}{
+		{
+			name:        "read path of locals with an unreachable endpoint",
+			unreachable: true,
+			wantReason:  "calling AWS for get_aws_account_id",
+			config: prjSource + `
+locals {
+  doc = file("${get_aws_account_id()}.txt")
+}
+`,
+		},
+		{
+			name:       "read path of locals",
+			wantReason: "InvalidClientTokenId",
+			config: prjSource + `
+locals {
+  doc = file("${get_aws_account_id()}.txt")
+}
+`,
+		},
+		{
+			name:       "read path of inputs",
+			wantReason: "InvalidClientTokenId",
+			config: prjSource + `
+inputs = {
+  doc = file("${get_aws_account_id()}.txt")
+}
+`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			aws := newFakeAWS(t, true)
+			vars := aws.env()
+			if tc.unreachable {
+				// The AWS SDK retries the call, which takes a few
+				// seconds.
+				aws.srv.Close()
+			}
+			s := sandbox.NoGit(t, true)
+			s.BuildTree([]string{`f:mod/terragrunt.hcl:` + tc.config})
+			mod, ok, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/mod"), "terragrunt.hcl", false,
+				testEnv{Vars: vars}.tg())
+			assert.NoError(t, err)
+			assert.IsTrue(t, ok, "the configuration is a module")
+			assert.EqualInts(t, 1, len(mod.UndeterminedReads), "undetermined reads: %v", mod.UndeterminedReads)
+			assert.IsTrue(t, strings.Contains(mod.UndeterminedReads[0].Reason, tc.wantReason),
+				"want a reason containing %q, got %q", tc.wantReason, mod.UndeterminedReads[0].Reason)
+		})
+	}
+}
+
 // The AWS SDK takes its settings from the environment of the process.
 // Terramate passes to it the ones that the environment of Terragrunt changes,
 // and the module looks them up, so that it is loaded again in the

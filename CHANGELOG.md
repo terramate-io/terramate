@@ -52,7 +52,11 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
 
 - (**BREAKING CHANGE**) Replace the embedded Terragrunt library with Terramate's own reader of Terragrunt configurations.
   - Terramate decrypts no SOPS files. It runs `run_cmd()`, and calls AWS for `get_aws_account_id()` and the other `get_aws_*()` functions, only when it needs the result.
-    A value it cannot know is an error only if an `include`, a needed `dependency` or the source of a module uses it.
+    A value it cannot know is an error only if an `include`, a needed `dependency` or the source of a module uses it,
+    or if change detection needs it for the path of a file that a module reads.
+  - Change detection fails if a Terragrunt module reads a file whose path cannot be determined, e.g. `file("${dependency.vpc.outputs.name}.txt")`, instead of ignoring the read.
+    All such reads of all stacks are reported together. Such a read in `inputs` passed `--changed` in v0.17.4 and v0.18.0-rc1; in `locals`, it passed in v0.18.0-rc1.
+    A known path whose file does not exist is not an error.
     A value on which Terragrunt fails, e.g. a local that reads a missing file, is an error, as before.
   - Terramate does not assume IAM roles, e.g. of `iam_role` or `TG_IAM_ASSUME_ROLE`. The result of a `get_aws_*()` function is then not known,
     so a module whose source uses it fails to load. See [#2415](https://github.com/terramate-io/terramate/issues/2415).

@@ -1,0 +1,181 @@
+// Copyright 2026 Terramate GmbH
+// SPDX-License-Identifier: MPL-2.0
+
+package stack_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/madlambda/spells/assert"
+	"github.com/terramate-io/terramate/errors"
+	"github.com/terramate-io/terramate/stack"
+)
+
+// tgChangeDetectionConfig enables the change detection of Terragrunt modules.
+const tgChangeDetectionConfig = `terramate {
+  config {
+    change_detection {
+      terragrunt {
+        enabled = "force"
+      }
+    }
+  }
+}
+`
+
+// tgModuleReading is the configuration of a Terragrunt module with a local
+// source that has the given extra content.
+func tgModuleReading(extra string) string {
+	return `terraform {
+  source = "../modules/m"
+}
+` + extra
+}
+
+// tgUndeterminedLayout has the stacks a and b, whose Terragrunt modules read
+// the given files, the stack dep that a module can depend on, and the files
+// shared/data.txt and docs/README.md, which no module needs to read.
+func tgUndeterminedLayout(readsA, readsB string) map[string]string {
+	return map[string]string{
+		"terramate.tm.hcl":     tgChangeDetectionConfig,
+		"modules/m/main.tf":    "# module",
+		"shared/data.txt":      "data",
+		"docs/README.md":       "# docs",
+		"dep/stack.tm.hcl":     "stack {}",
+		"dep/terragrunt.hcl":   tgModuleReading(""),
+		"a/stack.tm.hcl":       "stack {}",
+		"a/terragrunt.hcl":     tgModuleReading(readsA),
+		"b/stack.tm.hcl":       "stack {}",
+		"b/terragrunt.hcl":     tgModuleReading(readsB),
+		"other/stack.tm.hcl":   "stack {}",
+		"other/terragrunt.hcl": tgModuleReading(""),
+	}
+}
+
+// A Terragrunt module that reads a file whose path cannot be determined fails
+// change detection: whether the file changed is not known. A path that is
+// known is tracked whether or not the file exists.
+func TestListChangedTerragruntUndeterminedReads(t *testing.T) {
+	t.Parallel()
+
+	const (
+		dependencyInInputs = `
+dependency "d" {
+  config_path = "../dep"
+}
+
+inputs = {
+  data = file("../shared/${dependency.d.outputs.name}.txt")
+}
+`
+		workingDirInLocals = `
+locals {
+  data = file("../shared/${get_working_dir()}.txt")
+}
+`
+		missingFile = `
+inputs = {
+  data = file("../shared/missing.txt")
+}
+`
+	)
+
+	type testcase struct {
+		name    string
+		base    map[string]string
+		changes map[string]string
+
+		// wantErrs are the messages of the errors, one per error.
+		wantErrs []string
+		want     []changedStackWant
+	}
+
+	for _, tc := range []testcase{
+		{
+			name:    "dependency output in a read path of inputs",
+			base:    tgUndeterminedLayout(dependencyInInputs, ""),
+			changes: map[string]string{"docs/README.md": "# changed"},
+			wantErrs: []string{
+				undeterminedErr("/a/terragrunt.hcl:10,10-60", "/a", reasonDependency),
+			},
+		},
+		{
+			name:    "unknown function in a read path of locals",
+			base:    tgUndeterminedLayout(workingDirInLocals, ""),
+			changes: map[string]string{"docs/README.md": "# changed"},
+			wantErrs: []string{
+				undeterminedErr("/a/terragrunt.hcl:6,10-52", "/a", reasonWorkingDir),
+			},
+		},
+		{
+			// The change of another stack does not hide the error.
+			name:    "undetermined read path and another stack changed",
+			base:    tgUndeterminedLayout(dependencyInInputs, ""),
+			changes: map[string]string{"other/terragrunt.hcl": tgModuleReading("# changed")},
+			wantErrs: []string{
+				undeterminedErr("/a/terragrunt.hcl:10,10-60", "/a", reasonDependency),
+			},
+		},
+		{
+			// The errors of all stacks are reported together.
+			name:    "undetermined read paths in two stacks",
+			base:    tgUndeterminedLayout(dependencyInInputs, workingDirInLocals),
+			changes: map[string]string{"docs/README.md": "# changed"},
+			wantErrs: []string{
+				undeterminedErr("/a/terragrunt.hcl:10,10-60", "/a", reasonDependency),
+				undeterminedErr("/b/terragrunt.hcl:6,10-52", "/b", reasonWorkingDir),
+			},
+		},
+		{
+			name:    "known path of a file that does not exist",
+			base:    tgUndeterminedLayout(missingFile, ""),
+			changes: map[string]string{"docs/README.md": "# changed"},
+		},
+		{
+			name:    "known path of a file that is added",
+			base:    tgUndeterminedLayout(missingFile, ""),
+			changes: map[string]string{"shared/missing.txt": "added"},
+			want: []changedStackWant{
+				{
+					dir:    "/a",
+					reason: `stack changed because module "/a" changed because module "/a" changed because "/shared/missing.txt" changed`,
+				},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			repodir := localModulesRepo(t, tc.base, tc.changes)
+			m := newManager(t, repodir)
+			report, err := m.ListChanged(stack.ChangeConfig{BaseRef: defaultBranch})
+			if len(tc.wantErrs) == 0 {
+				assert.NoError(t, err)
+				assertChangedStacks(t, tc.want, report.Stacks)
+				return
+			}
+			assert.IsTrue(t, errors.IsKind(err, stack.ErrUndeterminedRead),
+				"want an error of kind %q, got %v", stack.ErrUndeterminedRead, err)
+			var list *errors.List
+			assert.IsTrue(t, errors.As(err, &list), "want a list of errors, got %v", err)
+			var got []string
+			for _, e := range list.Errors() {
+				got = append(got, e.Error())
+			}
+			assert.EqualStrings(t, strings.Join(tc.wantErrs, "\n"), strings.Join(got, "\n"))
+		})
+	}
+}
+
+// The reasons why a path cannot be determined.
+const (
+	reasonDependency = "the outputs and inputs of a dependency are not known to Terramate"
+	reasonWorkingDir = "the working directory of Terragrunt is only known when Terragrunt runs"
+)
+
+// undeterminedErr returns the message of the error of a read path at the
+// place pos of the module that cannot be determined.
+func undeterminedErr(pos, module, reason string) string {
+	return pos + ": listing changed stacks error: checking if Terragrunt module changes: " +
+		"cannot determine the path of a file that a Terragrunt module reads: module " + module + ": " + reason
+}

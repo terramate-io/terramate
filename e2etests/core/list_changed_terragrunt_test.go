@@ -116,8 +116,8 @@ inputs = {
 			},
 		},
 		{
-			// A file whose path Terramate cannot determine is not tracked,
-			// as before Terramate read Terragrunt configurations itself.
+			// Whether a file whose path Terramate cannot determine changed
+			// is not known, so the module fails change detection.
 			name: "module that reads a file whose path cannot be determined",
 			layout: []string{
 				`f:shared.txt:content`,
@@ -127,10 +127,16 @@ inputs = {
 				).String(),
 			},
 			change: "data/123456789012.txt",
-			want:   RunExpected{},
+			want: RunExpected{
+				Status: 1,
+				StderrRegex: regexp.QuoteMeta("a/terragrunt.hcl:10,9-41: listing changed stacks error: " +
+					"checking if Terragrunt module changes: " +
+					"cannot determine the path of a file that a Terragrunt module reads: module /a: " +
+					"the working directory of Terragrunt is only known when Terragrunt runs"),
+			},
 		},
 		{
-			// The files whose paths it can determine are tracked.
+			// It fails even if a file whose path it can determine changed.
 			name: "module that reads a file whose path cannot be determined and a file that changed",
 			layout: []string{
 				`f:shared.txt:content`,
@@ -141,7 +147,11 @@ inputs = {
 			},
 			change: "shared.txt",
 			want: RunExpected{
-				Stdout: nljoin("a"),
+				Status: 1,
+				StderrRegex: regexp.QuoteMeta("a/terragrunt.hcl:10,9-41: listing changed stacks error: " +
+					"checking if Terragrunt module changes: " +
+					"cannot determine the path of a file that a Terragrunt module reads: module /a: " +
+					"the working directory of Terragrunt is only known when Terragrunt runs"),
 			},
 		},
 		{
