@@ -79,6 +79,13 @@ inputs = {
   data = file("../shared/missing.txt")
 }
 `
+		// Terragrunt fails on a local that reads a file that does not
+		// exist, unless the local catches the error.
+		missingFileInLocals = `
+locals {
+  data = try(file("../shared/missing.txt"), "")
+}
+`
 	)
 
 	type testcase struct {
@@ -135,6 +142,22 @@ inputs = {
 		{
 			name:    "known path of a file that is added",
 			base:    tgUndeterminedLayout(missingFile, ""),
+			changes: map[string]string{"shared/missing.txt": "added"},
+			want: []changedStackWant{
+				{
+					dir:    "/a",
+					reason: `stack changed because module "/a" changed because module "/a" changed because "/shared/missing.txt" changed`,
+				},
+			},
+		},
+		{
+			name:    "known path in locals of a file that does not exist",
+			base:    tgUndeterminedLayout(missingFileInLocals, ""),
+			changes: map[string]string{"docs/README.md": "# changed"},
+		},
+		{
+			name:    "known path in locals of a file that is added",
+			base:    tgUndeterminedLayout(missingFileInLocals, ""),
 			changes: map[string]string{"shared/missing.txt": "added"},
 			want: []changedStackWant{
 				{
