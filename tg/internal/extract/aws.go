@@ -347,10 +347,12 @@ func cmpOr(vals ...string) string {
 
 // awsCache makes the calls to AWS and keeps their results, once for each
 // call and each environment, since the identity does not change while
-// Terramate runs.
+// Terramate runs. The calls in one environment share the credentials of an
+// IAM role, so that it is assumed once.
 type awsCache struct {
 	mu      sync.Mutex
 	entries map[string]*awsEntry
+	roles   map[string]*aws.CredentialsCache
 }
 
 // awsEntry is the result of a call to AWS.
@@ -376,15 +378,34 @@ func (c *awsCache) call(call string, set awsSettings) awsResult {
 	entry.once.Do(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), awsTimeout)
 		defer cancel()
-		entry.res = callAWS(ctx, call, set)
+		entry.res = callAWS(ctx, call, set, c.roleCredentials)
 	})
 	return entry.res
+}
+
+// roleCredentials returns the credentials of the role of the settings, which
+// newProvider assumes. The calls with the same settings share them.
+func (c *awsCache) roleCredentials(set awsSettings, newProvider func() aws.CredentialsProvider) *aws.CredentialsCache {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.roles == nil {
+		c.roles = map[string]*aws.CredentialsCache{}
+	}
+	key := set.key()
+	creds, ok := c.roles[key]
+	if !ok {
+		creds = aws.NewCredentialsCache(newProvider())
+		c.roles[key] = creds
+	}
+	return creds
 }
 
 // callAWS makes the call to AWS with the credentials that the AWS SDK finds
 // in the environment, or with the ones of the role that it assumes with them,
 // as Terragrunt does.
-func callAWS(ctx context.Context, call string, set awsSettings) awsResult {
+func callAWS(ctx context.Context, call string, set awsSettings,
+	roleCredentials func(awsSettings, func() aws.CredentialsProvider) *aws.CredentialsCache,
+) awsResult {
 	opts := []func(*awsconfig.LoadOptions) error{awsconfig.WithRegion(set.region)}
 	if set.accessKeyID != "" {
 		opts = append(opts, awsconfig.WithCredentialsProvider(
@@ -417,21 +438,22 @@ func callAWS(ctx context.Context, call string, set awsSettings) awsResult {
 		})
 	}
 	if role := set.role; role.arn != "" {
-		var provider aws.CredentialsProvider
-		if role.token != "" {
-			provider = stscreds.NewWebIdentityRoleProvider(newSTS(), role.arn, roleToken(role),
-				func(o *stscreds.WebIdentityRoleOptions) {
-					o.RoleSessionName = role.session
-					o.Duration = role.duration
-				})
-		} else {
-			provider = stscreds.NewAssumeRoleProvider(newSTS(), role.arn,
+		cfg.Credentials = roleCredentials(set, func() aws.CredentialsProvider {
+			// Terragrunt names a session by the time.
+			session := cmpOr(role.session, strconv.FormatInt(time.Now().UTC().UnixNano(), 10))
+			if role.token != "" || role.tokenFile != "" {
+				return stscreds.NewWebIdentityRoleProvider(newSTS(), role.arn, roleToken(role),
+					func(o *stscreds.WebIdentityRoleOptions) {
+						o.RoleSessionName = session
+						o.Duration = role.duration
+					})
+			}
+			return stscreds.NewAssumeRoleProvider(newSTS(), role.arn,
 				func(o *stscreds.AssumeRoleOptions) {
-					o.RoleSessionName = role.session
+					o.RoleSessionName = session
 					o.Duration = role.duration
 				})
-		}
-		cfg.Credentials = aws.NewCredentialsCache(provider)
+		})
 	}
 
 	if call == awsCallAlias {

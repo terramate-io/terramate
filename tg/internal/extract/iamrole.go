@@ -47,20 +47,23 @@ const iamRoleDuration = time.Hour
 type iamRole struct {
 	arn string
 
-	// session is the name of the session. If it is empty, the AWS SDK
-	// makes one up.
+	// session is the name of the session. If it is empty, the time is,
+	// as in Terragrunt.
 	session  string
 	duration time.Duration
 
-	// token is the web identity token, or the path of the file that has
-	// it. If it is empty, the role is assumed with the credentials of the
-	// environment.
+	// token is the web identity token. If it is empty, the role is
+	// assumed with the credentials of the environment.
 	token string
+
+	// tokenFile is the file that has the web identity token, if the
+	// token names one.
+	tokenFile string
 }
 
 // key returns the key that the result of a call with the role is kept by.
 func (role iamRole) key() string {
-	return strings.Join([]string{role.arn, role.session, role.duration.String(), role.token}, "\x00")
+	return strings.Join([]string{role.arn, role.session, role.duration.String(), role.token, role.tokenFile}, "\x00")
 }
 
 // roleToken gives the web identity token of a role to the AWS SDK.
@@ -68,10 +71,10 @@ type roleToken iamRole
 
 // GetIdentityToken returns the token.
 func (role roleToken) GetIdentityToken() ([]byte, error) {
-	if !fileExists(role.token) {
+	if role.tokenFile == "" {
 		return []byte(role.token), nil
 	}
-	return os.ReadFile(role.token)
+	return os.ReadFile(role.tokenFile)
 }
 
 // evaluatedRole is the role of a scope. If the role is not known, the
@@ -132,10 +135,15 @@ func (s *scope) iamRole() (iamRole, []string, error) {
 	if role.arn == "" {
 		return iamRole{}, nil, nil
 	}
-	if role.token != "" && !filepath.IsAbs(role.token) {
-		// Terragrunt runs in the directory of the unit.
-		if path := filepath.Join(filepath.Dir(r.original), role.token); fileExists(path) {
-			role.token = path
+	if role.token != "" {
+		// The token can name a file. Terragrunt runs in the directory of
+		// the unit.
+		path := role.token
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(filepath.Dir(r.original), path)
+		}
+		if fileExists(path) {
+			role.token, role.tokenFile = "", path
 		}
 	}
 	return role, nil, nil

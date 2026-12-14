@@ -56,6 +56,9 @@ func (s *scope) loadIncludes() error {
 	if err := s.evalIncludes(); err != nil || !s.awsInIncludes {
 		return err
 	}
+	// The role is evaluated again when it is needed, with the autoinclude
+	// file, which is loaded after the includes.
+	defer func() { s.role = nil }()
 	role, reasons, err := s.iamRole()
 	switch {
 	case err != nil:

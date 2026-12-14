@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -633,6 +634,8 @@ terraform {
 		wantRoles     []fakeAWSRole
 		wantDependsOn []string
 		wantError     string
+		// wantSessionLike matches the names of the sessions.
+		wantSessionLike string
 	}
 	assumed := func(arn string) fakeAWSRole {
 		return fakeAWSRole{accessKeyID: "AKIAPROFILE", arn: arn, duration: "3600"}
@@ -986,6 +989,45 @@ inputs = {
 			wantSource: "https://some.etc/prj",
 		},
 		{
+			// The include is evaluated before the autoinclude file is
+			// loaded, so the role is evaluated again after.
+			name: "role of an autoinclude file and an include path that uses the account id",
+			layout: []string{
+				`f:root-123456789012.hcl:`,
+				`f:mod/terragrunt.autoinclude.hcl:` + roleB,
+				`f:mod/terragrunt.hcl:include "root" {
+  path = "../root-${get_aws_account_id()}.hcl"
+}
+` + accountSource,
+			},
+			wantSource: accountB,
+			// Terragrunt before 1.1.0 ignore the file.
+			wantRoles: []fakeAWSRole{b},
+		},
+		{
+			// The token is the value, since the unit has no such file,
+			// also if the working directory of Terramate has one.
+			name: "web identity token that is a file of the working directory",
+			layout: []string{`f:mod/terragrunt.hcl:` + roleA + accountSource + `
+iam_web_identity_token = "tg_aws_test.go"
+`},
+			wantSource: accountA,
+			wantRoles:  []fakeAWSRole{{arn: a.arn, duration: "3600", token: "tg_aws_test.go"}},
+		},
+		{
+			// The role is assumed once for both calls, with a session
+			// name like the one of Terragrunt.
+			name: "account id and alias of a role",
+			layout: []string{`f:mod/terragrunt.hcl:` + roleA + `
+terraform {
+  source = "https://some.etc/${get_aws_account_id()}/${get_aws_account_alias()}"
+}
+`},
+			wantSource:      accountA + "/" + testAWSAlias,
+			wantRoles:       []fakeAWSRole{a},
+			wantSessionLike: `^[0-9]+$`,
+		},
+		{
 			// Terragrunt 1.1.0 and later merge the file, older versions
 			// ignore it. The facts are the ones of the later versions.
 			name: "role of an autoinclude file",
@@ -1027,6 +1069,10 @@ inputs = {
 			for i, want := range tc.wantRoles {
 				got := roles[i]
 				assert.IsTrue(t, got.session != "", "the session of %s has a name", got.arn)
+				if tc.wantSessionLike != "" {
+					assert.IsTrue(t, regexp.MustCompile(tc.wantSessionLike).MatchString(got.session),
+						"session %q is like %s", got.session, tc.wantSessionLike)
+				}
 				if want.session == "" {
 					got.session = ""
 				}
