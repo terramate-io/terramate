@@ -27,8 +27,8 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
 ### Added
 
 - Add support for a range of Terragrunt versions. Terramate is verified against Terragrunt v0.82.0, v0.88.0, v0.91.3, v1.0.0 and v1.2.4.
-  - Constructs of newer versions are read, e.g. `dependency.<name>.inputs`, autoinclude files, or an `include` block without a label.
-  - Where versions differ, e.g. an autoinclude file that only v1.1.0 and later read, the dependency filters of `list` and `run` select and exclude the dependencies of every version. The run order only follows the dependencies that all versions share.
+  - Constructs of newer versions are read, e.g. `dependency.<name>.inputs` or an `include` block without a label.
+  - Where versions differ, e.g. the feature flags of an included file, which v0.91.3 and earlier take from the unit, the dependency filters of `list` and `run` select and exclude the dependencies of every version. The run order only follows the dependencies that all versions share.
 - Add change detection for more files that Terragrunt modules read:
   - Var files of `extra_arguments`, files read with any file function or `sops_decrypt_file()`, and files marked with `mark_as_read()`.
     The var files are the ones of `required_var_files` and `optional_var_files`, whatever `commands` the block is for.
@@ -56,6 +56,9 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
 - Change detection and the dependency flags of `list` and `run` no longer fail on a cycle of Terragrunt dependencies.
   `terramate create --all-terragrunt` still reports it.
 - Hide the deprecation warnings and log messages of Terragrunt.
+- Terragrunt change detection does not read the autoinclude file `terragrunt.autoinclude.hcl`, as in v0.17.4.
+  Terragrunt Stacks, which generate it, are not part of change detection. A change to the file still changes the stack of its directory.
+  If you need Terragrunt Stacks in change detection, please open an issue at https://github.com/terramate-io/terramate/issues.
 - Reduce the size of the `terramate` and `terramate-ls` binaries by about 24 MB each.
 
 ### Fixed

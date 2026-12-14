@@ -94,9 +94,6 @@ func (r *run) readConfig(path string) *readConfig {
 	defer func() { read.loading = false }()
 	err = s.loadIncludes()
 	if err == nil {
-		err = s.loadAutoinclude()
-	}
-	if err == nil {
 		err = s.checkFeatureDefaults()
 	}
 	// If the configuration fails to load, Terragrunt has read the files
@@ -192,8 +189,8 @@ var shallowMergeLevels = map[string]int{
 	"terraform":  2,
 }
 
-// readValue returns the configuration of the file merged with its includes
-// and autoincludes, which is what read_terragrunt_config returns. The locals
+// readValue returns the configuration of the file merged with its includes,
+// which is what read_terragrunt_config returns. The locals
 // are the ones of the file. It tells if a part of it failed, as evalFailing
 // does.
 func (s *scope) readValue() (cty.Value, []string, bool) {
@@ -217,8 +214,7 @@ func (s *scope) readValue() (cty.Value, []string, bool) {
 }
 
 // withIncludeValues merges vals, which are the values of the file of the
-// scope, into the values of its includes, and merges the values of its
-// autoinclude into them. If names is not nil, only the attributes and blocks
+// scope, into the values of its includes. If names is not nil, only the attributes and blocks
 // with these names are evaluated and merged. The locals are not merged. It
 // tells if a value that it merges failed, as evalFailing does.
 func (s *scope) withIncludeValues(vals map[string]cty.Value, names map[string]struct{}) (map[string]cty.Value, []string, bool) {
@@ -234,13 +230,9 @@ func (s *scope) withIncludeValues(vals map[string]cty.Value, names map[string]st
 		included, includedReasons, includedFailed := inc.scope.topValues(names)
 		reasons = append(reasons, includedReasons...)
 		failed = failed || includedFailed
-		included, includedReasons, includedFailed = inc.scope.withAutoincludeValues(included, names)
-		reasons = append(reasons, includedReasons...)
-		failed = failed || includedFailed
 		vals = mergeValues(included, vals, inc.strategy == strategyDeep)
 	}
-	vals, autoReasons, autoFailed := s.withAutoincludeValues(vals, names)
-	return vals, append(reasons, autoReasons...), failed || autoFailed
+	return vals, reasons, failed
 }
 
 // mergeValue merges the value override of a configuration into the value
@@ -546,7 +538,7 @@ func (s *scope) featureValue() (cty.Value, []string) {
 		reasons = append(reasons, flagReasons...)
 	}
 	unit := s.run.unit
-	other := unit != nil && s != unit && !s.isAutoinclude
+	other := unit != nil && s != unit
 	if other {
 		if unit.loadingIncludes {
 			s.run.featureBeforeUnitIncludes = true

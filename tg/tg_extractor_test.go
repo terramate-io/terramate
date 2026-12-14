@@ -113,12 +113,6 @@ const prjSource = `terraform {
 }
 `
 
-// reasonAutoincludeDisagree is why the reads of a module are not determined
-// when Terragrunt versions disagree on it because of an autoinclude file.
-const reasonAutoincludeDisagree = "Terragrunt versions disagree on this configuration: " +
-	"Terragrunt 1.1.0 and later merge the autoinclude file terragrunt.autoinclude.hcl, " +
-	"older versions ignore it"
-
 // module returns the module that a configuration with only prjSource is.
 func module(dir string) *tg.Module {
 	return &tg.Module{
@@ -3098,26 +3092,31 @@ include "root" {
 			want: want{err: errors.E(tg.ErrParsing)},
 		},
 		{
-			// Since Terragrunt 1.1.0, the autoinclude file of the directory
-			// of a unit is merged into the unit, and overrides it. Older
-			// versions ignore it, so the dependency that it overrides is
-			// a change trigger too.
+			// The autoinclude file, which Terragrunt 1.1.0 and later merge
+			// into the configurations of its directory, is not read:
+			// Terragrunt Stacks, which generate it, are not supported. What
+			// it overrides is taken as the unit has it, and what it adds or
+			// reads is no change trigger.
 			name: "autoinclude file of a unit",
 			layout: []string{
-				`f:app/terragrunt.hcl:` + prjSource + `
+				`f:modules/app/main.tf:# app`,
+				`f:app/terragrunt.hcl:terraform {
+  source = "../modules/app"
+}
+
 dependency "db" {
   config_path = "../db"
 }
-
-dependency "store" {
-  config_path = "../cache"
-}
 `,
-				`f:app/terragrunt.autoinclude.hcl:dependency "vpc" {
+				`f:app/terragrunt.autoinclude.hcl:terraform {
+  source = "https://some.etc/auto"
+}
+
+dependency "vpc" {
   config_path = "../vpc"
 }
 
-dependency "store" {
+dependency "db" {
   config_path = "../vpc"
 }
 
@@ -3141,13 +3140,12 @@ inputs = {
 			want: want{
 				modules: tg.Modules{
 					{
-						Path:                  project.NewPath("/app"),
-						Source:                "https://some.etc/prj",
-						ConfigFile:            project.NewPath("/app/terragrunt.hcl"),
-						DependsOn:             paths("/app/cfg.txt", "/app/terragrunt.autoinclude.hcl", "/cache", "/db", "/vpc"),
-						After:                 paths("/cache", "/db", "/vpc"),
-						DependencyBlocks:      paths("/db", "/vpc"),
-						OtherDependencyBlocks: paths("/cache"),
+						Path:             project.NewPath("/app"),
+						Source:           "../modules/app",
+						ConfigFile:       project.NewPath("/app/terragrunt.hcl"),
+						DependsOn:        paths("/db"),
+						After:            paths("/db"),
+						DependencyBlocks: paths("/db"),
 					},
 					module("/cache"),
 					module("/db"),
@@ -3156,36 +3154,8 @@ inputs = {
 			},
 		},
 		{
-			// The module of each version is tracked: the local source of
-			// the older versions is read as a whole.
-			name: "autoinclude file that sets another local source",
-			layout: []string{
-				`f:modules/a/main.tf:# a`,
-				`f:modules/b/main.tf:# b`,
-				`f:app/terragrunt.hcl:terraform {
-  source = "../modules//a"
-}
-`,
-				`f:app/terragrunt.autoinclude.hcl:terraform {
-  source = "../modules/b"
-}
-`,
-			},
-			want: want{
-				modules: tg.Modules{
-					{
-						Path:              project.NewPath("/app"),
-						Source:            "../modules/b",
-						ConfigFile:        project.NewPath("/app/terragrunt.hcl"),
-						DependsOn:         paths("/app/terragrunt.autoinclude.hcl", "/modules/a"),
-						UndeterminedReads: []tg.UndeterminedRead{{Reason: reasonAutoincludeDisagree}},
-					},
-				},
-			},
-		},
-		{
-			// Older versions take the source of the unit, or no source, so
-			// the source is not determined.
+			// A unit whose source only its autoinclude file sets is no
+			// module.
 			name: "autoinclude file that sets the source of a unit",
 			layout: []string{
 				`f:app/terragrunt.hcl:locals {
@@ -3196,40 +3166,23 @@ inputs = {
   source = "https://some.etc/auto"
 }
 `,
-				`f:prj/terragrunt.hcl:` + prjSource,
-				`f:prj/terragrunt.autoinclude.hcl:terraform {
-  source = "https://some.etc/auto"
-}
-`,
 			},
-			want: want{
-				modules: tg.Modules{
-					{
-						Path:       project.NewPath("/app"),
-						Source:     "https://some.etc/auto",
-						ConfigFile: project.NewPath("/app/terragrunt.hcl"),
-						DependsOn:  paths("/app/terragrunt.autoinclude.hcl"),
-						UndeterminedReads: []tg.UndeterminedRead{{
-							Reason: reasonAutoincludeDisagree + "; for Terragrunt before 1.1.0, the configuration is no module",
-						}},
-					},
-					{
-						Path:              project.NewPath("/prj"),
-						Source:            "https://some.etc/auto",
-						ConfigFile:        project.NewPath("/prj/terragrunt.hcl"),
-						DependsOn:         paths("/prj/terragrunt.autoinclude.hcl"),
-						UndeterminedReads: []tg.UndeterminedRead{{Reason: reasonAutoincludeDisagree}},
-					},
-				},
-			},
+			want: want{},
 		},
 		{
-			// The autoinclude file of the directory of an included file is
-			// merged into the included file. It is evaluated with the
-			// functions of the unit, and reads files relative to itself.
-			name: "autoinclude file of an included file",
+			// The autoinclude files of the directories of an included file
+			// and of a configuration that is read are not read either.
+			name: "autoinclude files of an included file and of a configuration that is read",
 			layout: []string{
-				`f:inc/root.hcl:` + prjSource,
+				`f:inc/root.hcl:` + prjSource + `
+locals {
+  common = read_terragrunt_config("${get_repo_root()}/shared/common.hcl")
+}
+
+inputs = {
+  region = local.common.inputs.region
+}
+`,
 				`f:inc/terragrunt.autoinclude.hcl:dependency "net" {
   config_path = "${get_terragrunt_dir()}/../net"
 }
@@ -3239,6 +3192,15 @@ locals {
 }
 `,
 				`f:inc/data.txt:data`,
+				`f:shared/common.hcl:inputs = {
+  region = "eu"
+}
+`,
+				`f:shared/terragrunt.autoinclude.hcl:locals {
+  x = file("x.txt")
+}
+`,
+				`f:shared/x.txt:x`,
 				`f:net/terragrunt.hcl:` + prjSource,
 				`f:web/terragrunt.hcl:include "root" {
   path = "../inc/root.hcl"
@@ -3249,253 +3211,25 @@ locals {
 				modules: tg.Modules{
 					module("/net"),
 					{
-						Path:             project.NewPath("/web"),
-						Source:           "https://some.etc/prj",
-						ConfigFile:       project.NewPath("/web/terragrunt.hcl"),
-						DependsOn:        paths("/inc/data.txt", "/inc/root.hcl", "/inc/terragrunt.autoinclude.hcl", "/net"),
-						After:            paths("/net"),
-						DependencyBlocks: paths("/net"),
-					},
-				},
-			},
-		},
-		{
-			// Versions before 1.1.0 take the local source and the
-			// dependency that the autoinclude file overrides. The sources
-			// differ, so the source is not determined, and the local
-			// source and the dependency are change triggers.
-			name: "autoinclude file that overrides a local source and a dependency",
-			layout: []string{
-				`f:modules/app/main.tf:# app`,
-				`f:app/terragrunt.hcl:terraform {
-  source = "../modules/app"
-}
-
-dependency "x" {
-  config_path = "../a"
-}
-`,
-				`f:app/terragrunt.autoinclude.hcl:terraform {
-  source = "https://some.etc/remote"
-}
-
-dependency "x" {
-  config_path = "../b"
-}
-`,
-				`f:a/terragrunt.hcl:` + prjSource,
-				`f:b/terragrunt.hcl:` + prjSource,
-			},
-			want: want{
-				modules: tg.Modules{
-					module("/a"),
-					{
-						Path:                  project.NewPath("/app"),
-						Source:                "https://some.etc/remote",
-						ConfigFile:            project.NewPath("/app/terragrunt.hcl"),
-						DependsOn:             paths("/a", "/app/terragrunt.autoinclude.hcl", "/b", "/modules/app"),
-						After:                 paths("/b"),
-						DependencyBlocks:      paths("/b"),
-						OtherDependencyBlocks: paths("/a"),
-						UndeterminedReads:     []tg.UndeterminedRead{{Reason: reasonAutoincludeDisagree}},
-					},
-					module("/b"),
-				},
-			},
-		},
-		{
-			// An exposed include has the values of its autoinclude file,
-			// which override its own. Its locals are its own.
-			name: "autoinclude file of an exposed include",
-			layout: []string{
-				`f:inc/root.hcl:locals {
-  name = "root"
-}
-
-inputs = {
-  region = "eu"
-  keep   = "k"
-}
-`,
-				`f:inc/terragrunt.autoinclude.hcl:locals {
-  name = "auto"
-}
-
-inputs = {
-  region = "auto"
-}
-`,
-				`f:web/terragrunt.hcl:include "root" {
-  path   = "../inc/root.hcl"
-  expose = true
-}
-
-terraform {
-  source = "https://some.etc/${include.root.inputs.region}/${include.root.inputs.keep}/${include.root.locals.name}"
-}
-`,
-				`f:whole/terragrunt.hcl:include {
-  path   = "../inc/root.hcl"
-  expose = true
-}
-
-locals {
-  all = include
-}
-
-terraform {
-  source = "https://some.etc/${local.all.inputs.region}/${local.all.locals.name}"
-}
-`,
-			},
-			want: want{
-				modules: tg.Modules{
-					{
-						Path:              project.NewPath("/web"),
-						Source:            "https://some.etc/auto/k/root",
-						ConfigFile:        project.NewPath("/web/terragrunt.hcl"),
-						DependsOn:         paths("/inc/root.hcl", "/inc/terragrunt.autoinclude.hcl"),
-						UndeterminedReads: []tg.UndeterminedRead{{Reason: reasonAutoincludeDisagree}},
-					},
-					{
-						Path:              project.NewPath("/whole"),
-						Source:            "https://some.etc/auto/root",
-						ConfigFile:        project.NewPath("/whole/terragrunt.hcl"),
-						DependsOn:         paths("/inc/root.hcl", "/inc/terragrunt.autoinclude.hcl"),
-						UndeterminedReads: []tg.UndeterminedRead{{Reason: reasonAutoincludeDisagree}},
-					},
-				},
-			},
-		},
-		{
-			name: "autoinclude file of a configuration that is read",
-			layout: []string{
-				`f:shared/common.hcl:inputs = {
-  region = "eu"
-}
-`,
-				`f:shared/terragrunt.autoinclude.hcl:locals {
-  x = file("x.txt")
-}
-
-inputs = {
-  region = "auto"
-}
-`,
-				`f:shared/x.txt:x`,
-				`f:api/terragrunt.hcl:locals {
-  common = read_terragrunt_config("../shared/common.hcl")
-}
-
-terraform {
-  source = "https://some.etc/${local.common.inputs.region}"
-}
-`,
-			},
-			want: want{
-				modules: tg.Modules{
-					{
-						Path:              project.NewPath("/api"),
-						Source:            "https://some.etc/auto",
-						ConfigFile:        project.NewPath("/api/terragrunt.hcl"),
-						DependsOn:         paths("/shared/common.hcl", "/shared/terragrunt.autoinclude.hcl", "/shared/x.txt"),
-						UndeterminedReads: []tg.UndeterminedRead{{Reason: reasonAutoincludeDisagree}},
-					},
-				},
-			},
-		},
-		{
-			// The files that an autoinclude file includes get no
-			// autoinclude file of their own.
-			name: "autoinclude file that includes a file",
-			layout: []string{
-				`f:app/terragrunt.hcl:` + prjSource,
-				`f:app/terragrunt.autoinclude.hcl:include "common" {
-  path = "../common/common.hcl"
-}
-`,
-				`f:common/common.hcl:dependency "db" {
-  config_path = "../db"
-}
-`,
-				`f:common/terragrunt.autoinclude.hcl:dependency "vpc" {
-  config_path = "../vpc"
-}
-`,
-				`f:db/terragrunt.hcl:` + prjSource,
-				`f:vpc/terragrunt.hcl:` + prjSource,
-			},
-			want: want{
-				modules: tg.Modules{
-					{
-						Path:             project.NewPath("/app"),
-						Source:           "https://some.etc/prj",
-						ConfigFile:       project.NewPath("/app/terragrunt.hcl"),
-						DependsOn:        paths("/app/terragrunt.autoinclude.hcl", "/common/common.hcl", "/db"),
-						After:            paths("/db"),
-						DependencyBlocks: paths("/db"),
-					},
-					module("/db"),
-					module("/vpc"),
-				},
-			},
-		},
-		{
-			// Terragrunt 1.2.4 fails on a dependency block whose
-			// config_path is null, in an autoinclude file too. Versions
-			// before 1.1.0 ignore the file, so the block is taken as a
-			// dependency that is not enabled, as in a unit that no deep
-			// merge merges it into.
-			name: "autoinclude file with a dependency whose config_path is null",
-			layout: []string{
-				`f:app/terragrunt.hcl:` + prjSource,
-				`f:app/terragrunt.autoinclude.hcl:dependency "none" {
-  config_path = null
-}
-
-dependency "db" {
-  config_path = "../db"
-}
-`,
-				`f:db/terragrunt.hcl:` + prjSource,
-				`f:db/terragrunt.autoinclude.hcl:locals {
-  common = read_terragrunt_config("../shared/common.hcl")
-}
-`,
-				`f:shared/common.hcl:locals {}`,
-				`f:shared/terragrunt.autoinclude.hcl:dependency "none" {
-  config_path = null
-}
-`,
-			},
-			want: want{
-				modules: tg.Modules{
-					{
-						Path:             project.NewPath("/app"),
-						Source:           "https://some.etc/prj",
-						ConfigFile:       project.NewPath("/app/terragrunt.hcl"),
-						DependsOn:        paths("/app/terragrunt.autoinclude.hcl", "/db"),
-						After:            paths("/db"),
-						DependencyBlocks: paths("/db"),
-					},
-					{
-						Path:       project.NewPath("/db"),
+						Path:       project.NewPath("/web"),
 						Source:     "https://some.etc/prj",
-						ConfigFile: project.NewPath("/db/terragrunt.hcl"),
-						DependsOn:  paths("/db/terragrunt.autoinclude.hcl", "/shared/common.hcl", "/shared/terragrunt.autoinclude.hcl"),
+						ConfigFile: project.NewPath("/web/terragrunt.hcl"),
+						DependsOn:  paths("/inc/root.hcl", "/shared/common.hcl"),
 					},
 				},
 			},
 		},
 		{
-			// Terragrunt 1.1.0 and later fail on the cycle too. Older
-			// versions ignore the autoinclude file.
-			name: "modules with a dependency cycle through an autoinclude file",
+			// An autoinclude file that is not valid, or that would close a
+			// dependency cycle, does not fail the unit.
+			name: "autoinclude file that is not valid or closes a dependency cycle",
 			layout: []string{
 				`f:a/terragrunt.hcl:` + prjSource + `
 dependency "b" {
   config_path = "../b"
 }
+`,
+				`f:a/terragrunt.autoinclude.hcl:locals {
 `,
 				`f:b/terragrunt.hcl:` + prjSource,
 				`f:b/terragrunt.autoinclude.hcl:dependency "a" {
@@ -3503,7 +3237,19 @@ dependency "b" {
 }
 `,
 			},
-			want: want{err: errors.E(tg.ErrDependencyCycle)},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:             project.NewPath("/a"),
+						Source:           "https://some.etc/prj",
+						ConfigFile:       project.NewPath("/a/terragrunt.hcl"),
+						DependsOn:        paths("/b"),
+						After:            paths("/b"),
+						DependencyBlocks: paths("/b"),
+					},
+					module("/b"),
+				},
+			},
 		},
 	}
 }
@@ -3991,43 +3737,6 @@ terraform {
 `,
 			},
 			wantErr: missing,
-		},
-		{
-			// Terragrunt before 1.1.0 ignores the autoinclude file, so
-			// the source is the one of the older versions.
-			name: "autoinclude file of an exposed include that fails",
-			layout: []string{
-				`f:common/root.hcl:inputs = { name = "ok" }`,
-				`f:common/terragrunt.autoinclude.hcl:inputs = { name = file("missing.txt") }`,
-				`f:app/terragrunt.hcl:include "root" {
-  path   = "../common/root.hcl"
-  expose = true
-}
-
-terraform {
-  source = "https://some.etc/${include.root.inputs.name}"
-}
-`,
-			},
-			wantSource:       "https://some.etc/ok",
-			wantUndetermined: "Terragrunt 1.1.0 and later fail",
-		},
-		{
-			name: "autoinclude file of a configuration read that fails",
-			layout: []string{
-				`f:cfg/cfg.hcl:inputs = { name = "ok" }`,
-				`f:cfg/terragrunt.autoinclude.hcl:inputs = { name = file("missing.txt") }`,
-				`f:app/terragrunt.hcl:locals {
-  cfg = read_terragrunt_config("../cfg/cfg.hcl")
-}
-
-terraform {
-  source = "https://some.etc/${local.cfg.inputs.name}"
-}
-`,
-			},
-			wantSource:       "https://some.etc/ok",
-			wantUndetermined: "Terragrunt 1.1.0 and later fail",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4685,8 +4394,10 @@ func TestScanModulesWithAFileThatFailsOnItsOwn(t *testing.T) {
 			config: `locals { cfg = read_terragrunt_config(run_cmd("echo", "-n", "../cfg/cfg.hcl")) }`,
 		},
 		{
+			// The autoinclude file is not read.
 			name:        "read by a local of the autoinclude",
 			autoinclude: `locals { root = file("../../terragrunt.hcl") }`,
+			wantErr:     true,
 		},
 		{
 			name:    "read by the inputs",
@@ -4970,9 +4681,6 @@ terraform {
 func TestExtractorKeepsTheLookupsOfVersionsThatFail(t *testing.T) {
 	t.Parallel()
 
-	exe, err := os.Executable()
-	assert.NoError(t, err)
-
 	for _, tc := range []struct {
 		name         string
 		layout       []string
@@ -4981,31 +4689,6 @@ func TestExtractorKeepsTheLookupsOfVersionsThatFail(t *testing.T) {
 		wantEnv      string
 		wantCommands bool
 	}{
-		{
-			name: "autoinclude file that fails on a file named by a variable",
-			layout: []string{
-				`f:app/terragrunt.hcl:` + prjSource,
-				`f:app/terragrunt.autoinclude.hcl:terraform {
-  source = file(get_env("TM_TEST_TG_MODULE_FILE", "missing.txt"))
-}
-`,
-			},
-			wantSource: "https://some.etc/prj",
-			wantEnv:    "TM_TEST_TG_MODULE_FILE",
-		},
-		{
-			name: "autoinclude file that fails on a file named by a command",
-			layout: []string{
-				`f:app/terragrunt.hcl:` + prjSource,
-				fmt.Sprintf(`f:app/terragrunt.autoinclude.hcl:terraform {
-  source = file(run_cmd("--terragrunt-quiet", %q, %q, "TM_TEST_TG_CMD_FILE"))
-}
-`, filepath.ToSlash(exe), envSpyCommand),
-			},
-			env:          tg.Env{Vars: map[string]string{"TM_TEST_TG_CMD_FILE": "missing.txt"}},
-			wantSource:   "https://some.etc/prj",
-			wantCommands: true,
-		},
 		{
 			// Terragrunt 0.82.0 merges the feature flags of the environment
 			// into the ones of the command line, so it looks up another
@@ -5707,11 +5390,8 @@ locals {
 	// The files in the folders that find_in_parent_folders looks at before
 	// it finds one, or up to the root of the project if it finds none.
 	// Without a name, it looks for both names of a configuration file.
-	// The autoinclude files of the directories of the unit, of the files
-	// that it includes and of the configurations that it reads, are not
-	// found either.
+	// The autoinclude files are not read, so they are not looked for.
 	want := paths(
-		"/a/b/c/terragrunt.autoinclude.hcl",
 		"/a/b/env.hcl",
 		"/a/b/region.hcl",
 		"/a/b/root.hcl",
@@ -5719,10 +5399,8 @@ locals {
 		"/a/b/terragrunt.hcl.json",
 		"/a/env.hcl",
 		"/a/root.hcl",
-		"/a/terragrunt.autoinclude.hcl",
 		"/a/terragrunt.hcl",
 		"/env.hcl",
-		"/terragrunt.autoinclude.hcl",
 	)
 	assert.EqualStrings(t, strings.Join(want.Strings(), "\n"), strings.Join(modules[0].Absent.Strings(), "\n"))
 	assert.EqualStrings(t,
@@ -6169,96 +5847,6 @@ terraform {
 }
 `,
 			wantRan: []bool{false, true, true},
-		},
-		{
-			// The reads of the parts that are not evaluated are found by
-			// the sweep.
-			name: "commands of the autoinclude of an exposed include that the source does not depend on",
-			root: `locals {
-  module = "prj"
-}
-`,
-			files: []string{
-				`f:terragrunt.autoinclude.hcl:locals {
-  unused = try(%[1]s, file("fallback.txt"))
-}
-
-inputs = {
-  id  = %[2]s
-  doc = file("data.txt")
-}
-`,
-			},
-			config: includeRoot + `
-terraform {
-  source = "https://some.etc/${include.root.locals.module}"
-}
-`,
-			wantRan:       []bool{false, false},
-			wantDependsOn: []string{"/terragrunt.autoinclude.hcl", "/fallback.txt", "/data.txt"},
-		},
-		{
-			name: "commands that the autoinclude of an exposed include inherits and that the source does not depend on",
-			root: `locals {
-  module = "prj"
-}
-`,
-			files: []string{
-				`f:terragrunt.autoinclude.hcl:include {
-  path = find_in_parent_folders("common.hcl")
-}
-`,
-				`f:common.hcl:inputs = {
-  id = %[1]s
-}
-
-generate "provider" {
-  path      = "provider.tf"
-  if_exists = "overwrite"
-  contents  = %[2]s
-}
-`,
-			},
-			config: includeRoot + `
-terraform {
-  source = "https://some.etc/${include.root.locals.module}"
-}
-`,
-			wantRan:       []bool{false, false},
-			wantDependsOn: []string{"/terragrunt.autoinclude.hcl", "/common.hcl"},
-		},
-		{
-			name: "command that the autoinclude of an exposed include inherits and that the source depends on",
-			root: `inputs = {
-  module = "prj"
-}
-`,
-			files: []string{
-				`f:terragrunt.autoinclude.hcl:include {
-  path = find_in_parent_folders("common.hcl")
-}
-
-locals {
-  unused = %[1]s
-}
-
-generate "provider" {
-  path      = "provider.tf"
-  if_exists = "overwrite"
-  contents  = %[2]s
-}
-`,
-				`f:common.hcl:inputs = {
-  module = %[3]s
-}
-`,
-			},
-			config: includeRoot + `
-terraform {
-  source = "https://some.etc/${include.root.inputs.module}"
-}
-`,
-			wantRan: []bool{false, false, true},
 		},
 		{
 			// The files that the read configuration reads are tracked without
@@ -6793,103 +6381,8 @@ func TestExtractorKeepsAnAbsoluteSourceThatDoesNotExist(t *testing.T) {
 	}
 }
 
-// Terragrunt before 1.1.0 ignores the autoinclude file, so a unit whose
-// autoinclude file is not valid works with these versions, and is loaded.
-// Any change changes it, since later versions fail on it.
-func TestExtractorLoadsAModuleWhoseAutoincludeFileIsNotValid(t *testing.T) {
-	t.Parallel()
-	s := sandbox.NoGit(t, true)
-	s.BuildTree([]string{
-		`f:app/terragrunt.hcl:` + prjSource,
-		`f:app/terragrunt.autoinclude.hcl:locals {
-  x =
-`,
-	})
-	mod, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
-	assert.NoError(t, err)
-	assert.IsTrue(t, isModule)
-	assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
-	assert.EqualInts(t, 1, len(mod.UndeterminedReads), "undetermined reads: %v", mod.UndeterminedReads)
-	reason := mod.UndeterminedReads[0].Reason
-	assert.IsTrue(t, strings.HasPrefix(reason, reasonAutoincludeDisagree+"; Terragrunt 1.1.0 and later fail: "),
-		"unexpected reason: %s", reason)
-}
-
-func TestExtractorLoadsADeepMergedNullDependencyThatAnAutoincludeReplaces(t *testing.T) {
-	t.Parallel()
-	s := sandbox.NoGit(t, true)
-	s.BuildTree([]string{
-		`f:root.hcl:dependency "db" {
-  config_path = "../db"
-}
-`,
-		`f:app/terragrunt.hcl:` + prjSource + `
-include "root" {
-  path           = find_in_parent_folders("root.hcl")
-  merge_strategy = "deep"
-}
-
-dependency "db" {
-  config_path = null
-}
-`,
-		`f:app/terragrunt.autoinclude.hcl:dependency "db" {
-  config_path = "../db"
-}
-`,
-		`f:db/terragrunt.hcl:` + prjSource,
-	})
-	mod, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
-	assert.NoError(t, err)
-	assert.IsTrue(t, isModule)
-	assert.EqualStrings(t, "[/db]", fmt.Sprint(mod.DependencyBlocks.Strings()))
-	assert.EqualInts(t, 1, len(mod.UndeterminedReads), "undetermined reads: %v", mod.UndeterminedReads)
-	reason := mod.UndeterminedReads[0].Reason
-	assert.IsTrue(t, strings.HasPrefix(reason, reasonAutoincludeDisagree+"; Terragrunt before 1.1.0 fails: "),
-		"unexpected reason: %s", reason)
-}
-
-// Terragrunt 1.1.0 and later merge the autoinclude file, which moves the
-// dependency to a known directory. Older versions ignore it, and their
-// dependency block cannot be determined. The module tells that its
-// dependency blocks are incomplete for these versions. The block orders
-// nothing, and any change changes the module, so a load that tracks the
-// dependencies does not fail on it.
-func TestExtractorKeepsTheUnresolvedDependenciesOfOtherVersions(t *testing.T) {
-	t.Parallel()
-	s := sandbox.NoGit(t, true)
-	s.BuildTree([]string{
-		`f:new/terragrunt.hcl:` + prjSource,
-		`f:app/terragrunt.hcl:` + prjSource + `
-dependency "x" {
-  config_path = "../${get_working_dir()}"
-}
-`,
-		`f:app/terragrunt.autoinclude.hcl:dependency "x" {
-  config_path = "../new"
-}
-`,
-	})
-	for _, trackDependencies := range []bool{false, true} {
-		mod, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl",
-			trackDependencies)
-		assert.NoError(t, err, "trackDependencies %t", trackDependencies)
-		assert.IsTrue(t, isModule)
-		assert.EqualStrings(t, "[/new]", fmt.Sprint(mod.DependencyBlocks.Strings()))
-		assert.EqualStrings(t, "[/new]", fmt.Sprint(mod.After.Strings()))
-		assert.EqualInts(t, 1, len(mod.UnresolvedDependencies), "unresolved dependencies: %v", mod.UnresolvedDependencies)
-		dep := mod.UnresolvedDependencies[0]
-		assert.IsTrue(t, dep.DependencyBlock, "the unresolved dependency is a dependency block")
-		assert.EqualStrings(t, "cannot determine dependency.x.config_path: the working directory of Terragrunt is only known when Terragrunt runs",
-			dep.Reason)
-		assert.IsTrue(t, slices.ContainsFunc(mod.UndeterminedReads, func(read tg.UndeterminedRead) bool {
-			return read.Reason == dep.Reason
-		}), "any change changes the module: %v", mod.UndeterminedReads)
-	}
-}
-
-// read_terragrunt_config fails on a configuration whose includes or
-// autoinclude fail to load, or that has a feature flag without default, and
+// read_terragrunt_config fails on a configuration whose includes fail to
+// load, or that has a feature flag without default, and
 // try catches it. Terragrunt reads the files that it loads before it fails,
 // and a change to them can make the read succeed, which changes the value
 // of the try. So the module depends on them.
@@ -6967,43 +6460,6 @@ include "other" {
 				`f:shared/other.hcl:` + includeBase,
 			},
 			wantDependsOn: []string{"/shared/cfg.hcl", "/shared/base.hcl", "/shared/other.hcl"},
-		},
-		{
-			name: "autoinclude file that is not valid",
-			layout: []string{
-				`f:shared/cfg.hcl:` + cfgLocals,
-				`f:shared/terragrunt.autoinclude.hcl:locals {
-`,
-			},
-			wantDependsOn: []string{"/shared/cfg.hcl", "/shared/terragrunt.autoinclude.hcl"},
-		},
-		{
-			name: "autoinclude file whose included file does not exist",
-			layout: []string{
-				`f:shared/cfg.hcl:` + cfgLocals,
-				`f:shared/terragrunt.autoinclude.hcl:` + includeBase + includeOther,
-				base,
-			},
-			wantDependsOn: []string{
-				"/shared/cfg.hcl", "/shared/terragrunt.autoinclude.hcl",
-				"/shared/base.hcl", "/shared/other.hcl",
-			},
-		},
-		{
-			name: "autoinclude file of an included file that is not valid",
-			layout: []string{
-				`f:shared/cfg.hcl:include "base" {
-  path = "../inc/base.hcl"
-}
-` + cfgLocals,
-				`f:inc/base.hcl:locals {
-  base = "b"
-}
-`,
-				`f:inc/terragrunt.autoinclude.hcl:locals {
-`,
-			},
-			wantDependsOn: []string{"/shared/cfg.hcl", "/inc/base.hcl", "/inc/terragrunt.autoinclude.hcl"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

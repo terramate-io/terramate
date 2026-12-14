@@ -42,16 +42,6 @@ var unitFeaturesSplit = versionSplit{
 	older: "Terragrunt 0.91.3 and earlier",
 }
 
-// autoincludeSplit is the split of Terragrunt versions on the autoinclude
-// files.
-var autoincludeSplit = versionSplit{
-	reason: "Terragrunt versions disagree on this configuration: " +
-		"Terragrunt 1.1.0 and later merge the autoinclude file " + autoincludeFileName +
-		", older versions ignore it",
-	later: "Terragrunt 1.1.0 and later",
-	older: "Terragrunt before 1.1.0",
-}
-
 // combineFacts combines the facts of a configuration as the later versions
 // of the split take it, with the facts older as the older versions take it.
 // The result is on the safe side for change detection: a change that
@@ -167,8 +157,7 @@ func combineFacts(cfgfile string, split versionSplit, facts *Facts, err error, o
 			}
 		}
 	}
-	// The included files of either are taken, in their order. Only the
-	// later versions merge autoinclude files.
+	// The included files of either are taken, in their order.
 	for _, inc := range older.Includes {
 		if !slices.Contains(combined.Includes, inc) {
 			combined.Includes = append(combined.Includes, inc)

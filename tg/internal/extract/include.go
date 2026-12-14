@@ -107,14 +107,7 @@ func (s *scope) loadIncludes() error {
 		}
 		inc.scope = s.run.newScope(included, s.cfgPath)
 		inc.scope.includedBy = inc
-		// The include is kept if its autoinclude fails to load, so that
-		// the files that are loaded are swept.
 		s.includes = append(s.includes, inc)
-		if !s.isAutoinclude {
-			if err := inc.scope.loadAutoinclude(); err != nil {
-				return err
-			}
-		}
 	}
 	return nil
 }
@@ -207,7 +200,7 @@ func (s *scope) includeValue(refs []hcl.Traversal) (cty.Value, []string, bool) {
 			// to a value of the include fails, as it does in Terragrunt.
 			return cty.NullVal(cty.DynamicPseudoType), nil, false
 		}
-		return bare.scope.exposedValue(parts[""])
+		return bare.scope.partialConfigValue(parts[""])
 	}
 	exposed := map[string]cty.Value{}
 	var (
@@ -224,7 +217,7 @@ func (s *scope) includeValue(refs []hcl.Traversal) (cty.Value, []string, bool) {
 		if !ok || !inc.expose {
 			continue
 		}
-		val, valReasons, valFailed := inc.scope.exposedValue(incParts)
+		val, valReasons, valFailed := inc.scope.partialConfigValue(incParts)
 		exposed[name] = val
 		reasons = append(reasons, valReasons...)
 		failed = failed || valFailed
@@ -277,7 +270,7 @@ type config struct {
 
 	// deepMerged are the dependency blocks that set config_path and that
 	// a deep merge merges into a block of the same name, unless a shallow
-	// merge replaced them since, as the autoinclude file does.
+	// merge replaced them since.
 	deepMerged []blockRef
 
 	extraArgNames []string
@@ -333,8 +326,7 @@ func (s *scope) ownConfig() *config {
 
 // mergedConfig returns the parts of the file merged with the parts of its
 // includes. The file overrides its includes, and an include overrides the
-// includes before it. An autoinclude overrides the file that it is merged
-// into.
+// includes before it.
 func (s *scope) mergedConfig() *config {
 	cfg := s.ownConfig()
 	for i := len(s.includes) - 1; i >= 0; i-- {
@@ -343,11 +335,9 @@ func (s *scope) mergedConfig() *config {
 			continue
 		}
 		base := inc.scope.ownConfig()
-		base.mergeAutoinclude(inc.scope)
 		base.merge(cfg, inc.strategy == strategyDeep)
 		cfg = base
 	}
-	cfg.mergeAutoinclude(s)
 	return cfg
 }
 
@@ -619,4 +609,40 @@ func (s *scope) needOptionalBoolFailing(attr *hclsyntax.Attribute, what string) 
 		return false, false, false, errors.E(attr.Expr.Range(), "%s must be a boolean", what)
 	}
 	return b.True(), true, false, nil
+}
+
+// mergeValues merges the values override of the attributes and blocks of a
+// configuration into the values base of a configuration that it includes.
+func mergeValues(base, override map[string]cty.Value, deep bool) map[string]cty.Value {
+	vals := make(map[string]cty.Value, len(base)+len(override))
+	for name, val := range override {
+		vals[name] = val
+	}
+	for name, baseVal := range base {
+		overrideVal, ok := vals[name]
+		if !ok {
+			vals[name] = baseVal
+			continue
+		}
+		// The paths of the dependencies blocks are always joined. An
+		// attribute that is null is not set, but the inputs are a map,
+		// where null is a value like any other.
+		mergeDeep := deep || name == "dependencies"
+		vals[name] = mergeValue(baseVal, overrideVal, shallowMergeLevels[name], mergeDeep, name == "inputs")
+	}
+	return vals
+}
+
+// configScopes returns the scopes of the files that make up the
+// configuration: the file of the scope and its includes. It also returns
+// the files that are included, which are parts of the configuration, and the
+// ones that failed to load.
+func (s *scope) configScopes() ([]*scope, []string) {
+	scopes := []*scope{s}
+	included := slices.Clone(s.notLoaded)
+	for _, inc := range s.includes {
+		included = append(included, inc.path)
+		scopes = append(scopes, inc.scope)
+	}
+	return scopes, included
 }

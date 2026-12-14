@@ -48,8 +48,7 @@ type Facts struct {
 	// DependenciesPaths are the directories listed in dependencies.paths.
 	DependenciesPaths []string
 
-	// Includes are the included configuration files, and the autoinclude
-	// files that are merged into the configuration.
+	// Includes are the included configuration files.
 	Includes []string
 
 	// Reads are the files and directories that the configuration reads,
@@ -67,10 +66,9 @@ type Facts struct {
 	Undetermined []Undetermined
 
 	// Absent are the files that find_in_parent_folders looked for and did
-	// not find, in the folders below the one where it found the file, and
-	// the autoinclude files that would be merged into the configuration if
-	// they existed. If one of them is added, it is found instead. If one
-	// of them was deleted, it was found before.
+	// not find, in the folders below the one where it found the file. If
+	// one of them is added, it is found instead. If one of them was
+	// deleted, it was found before.
 	Absent []string
 
 	// UnresolvedDependencies are the dependency blocks whose paths, or
@@ -192,8 +190,9 @@ func (x *Extractor) Load(cfgfile string) (*Facts, error) {
 // LoadWithEnv reads the configuration file at the absolute path cfgfile, in
 // the environment that env changes.
 //
-// Terragrunt 1.1.0 and later merge autoinclude files, which older versions
-// ignore. If the configuration has one, it is evaluated both ways.
+// The autoinclude file terragrunt.autoinclude.hcl, which Terragrunt 1.1.0
+// and later merge into a configuration, is not read: Terragrunt Stacks,
+// which generate it, are not supported.
 //
 // If the command line sets feature flags, Terragrunt 0.88.0 and later ignore
 // the ones of the environment, and Terragrunt 0.82.0 merges them. If the
@@ -220,23 +219,16 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	}
 	runs := []*run{r}
 	envFeaturesIgnored := r.envFeaturesIgnored
-	if r.autoincluded {
-		older, olderRun, olderErr := x.load(cfgfile, env, loadOptions{ignoreAutoinclude: true})
-		runs = append(runs, olderRun)
-		envFeaturesIgnored = envFeaturesIgnored || (olderRun != nil && olderRun.envFeaturesIgnored)
-		facts, err = combineFacts(cfgfile, autoincludeSplit, facts, err, older, olderErr)
-	}
 	unitFeatures := false
 	for _, r := range runs {
 		unitFeatures = unitFeatures || (r != nil && r.usesUnitFeatures())
 	}
 	if unitFeatures {
-		// These versions ignore the autoinclude files too, and return the
-		// retryable errors of Terragrunt before 0.99.0.
+		// These versions return the retryable errors of Terragrunt before
+		// 0.99.0.
 		older, olderRuns, olderErr := x.loadWithUnitFeatures(cfgfile, env, loadOptions{
-			unitFeatures:      true,
-			ignoreAutoinclude: true,
-			retryableErrors:   retryableErrors082,
+			unitFeatures:    true,
+			retryableErrors: retryableErrors082,
 		})
 		runs = append(runs, olderRuns...)
 		olderRun := olderRuns[len(olderRuns)-1]
@@ -244,23 +236,18 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 		facts, err = combineFacts(cfgfile, unitFeaturesSplit, facts, err, older, olderErr)
 	}
 	if envFeaturesIgnored {
-		// Terragrunt 0.82.0 ignores the autoinclude files too.
 		merged, mergedRuns, mergedErr := x.loadWithUnitFeatures(cfgfile, env, loadOptions{
-			mergeEnvFeatures:  true,
-			unitFeatures:      unitFeatures,
-			ignoreAutoinclude: true,
-			retryableErrors:   retryableErrors082,
+			mergeEnvFeatures: true,
+			unitFeatures:     unitFeatures,
+			retryableErrors:  retryableErrors082,
 		})
 		runs = append(runs, mergedRuns...)
 		facts, err = combineFacts(cfgfile, featureSplit, facts, err, merged, mergedErr)
 	}
 	if usesRetryableErrors(runs) {
-		// The versions that return other errors ignore the autoinclude
-		// files too.
 		for _, older := range retryableErrorsSplits {
 			olderFacts, olderRun, olderErr := x.load(cfgfile, env, loadOptions{
-				ignoreAutoinclude: true,
-				retryableErrors:   older.errors,
+				retryableErrors: older.errors,
 			})
 			runs = append(runs, olderRun)
 			facts, err = combineFacts(cfgfile, older.split, facts, err, olderFacts, olderErr)
@@ -284,9 +271,8 @@ func (x *Extractor) loadWithUnitFeatures(cfgfile string, env Env, opts loadOptio
 		return facts, []*run{r}, err
 	}
 	_, firstRun, _ := x.load(cfgfile, env, loadOptions{
-		mergeEnvFeatures:  opts.mergeEnvFeatures,
-		ignoreAutoinclude: opts.ignoreAutoinclude,
-		retryableErrors:   opts.retryableErrors,
+		mergeEnvFeatures: opts.mergeEnvFeatures,
+		retryableErrors:  opts.retryableErrors,
 	})
 	if firstRun == nil {
 		return facts, []*run{r}, err
@@ -341,10 +327,6 @@ type loadOptions struct {
 	// the ones of the environment, as Terragrunt 0.82.0 does.
 	mergeEnvFeatures bool
 
-	// ignoreAutoinclude ignores the autoinclude files, as Terragrunt
-	// before 1.1.0 does.
-	ignoreAutoinclude bool
-
 	// unitFeatures evaluates the variable feature of the files other than
 	// the configuration with the feature flags of the configuration over
 	// their own, as Terragrunt 0.91.3 and earlier do.
@@ -373,7 +355,6 @@ func (x *Extractor) load(cfgfile string, env Env, opts loadOptions) (*Facts, *ru
 		mergeEnvFeatures:   opts.mergeEnvFeatures,
 		unitFeatures:       opts.unitFeatures,
 		firstParseIncludes: opts.firstParseIncludes,
-		ignoreAutoinclude:  opts.ignoreAutoinclude,
 		retryableErrors:    opts.retryableErrors,
 		x:                  x,
 		original:           cfgfile,
@@ -388,9 +369,6 @@ func (x *Extractor) load(cfgfile string, env Env, opts loadOptions) (*Facts, *ru
 	child := r.newScope(f, cfgfile)
 	r.unit = child
 	if err := child.loadIncludes(); err != nil {
-		return nil, r, err
-	}
-	if err := child.loadAutoinclude(); err != nil {
 		return nil, r, err
 	}
 	if err := child.checkFeatureDefaults(); err != nil {
@@ -598,10 +576,6 @@ type run struct {
 	// too, which only Terragrunt 0.82.0 takes.
 	envFeaturesIgnored bool
 
-	// ignoreAutoinclude tells to ignore the autoinclude files, as
-	// Terragrunt before 1.1.0 does.
-	ignoreAutoinclude bool
-
 	// unit evaluates the configuration being loaded.
 	unit *scope
 
@@ -626,10 +600,6 @@ type run struct {
 	// feature while the include blocks of the unit are evaluated, when
 	// the feature flags that the unit merges are not all known.
 	featureBeforeUnitIncludes bool
-
-	// autoincluded is set if an autoinclude file is merged into a
-	// configuration of the run.
-	autoincluded bool
 
 	// retryableErrors are the errors that get_default_retryable_errors
 	// returns, as loadOptions has them.
@@ -823,18 +793,10 @@ type scope struct {
 	// loadingIncludes is set while the include blocks are evaluated.
 	loadingIncludes bool
 
-	// notLoaded are the files that the scope includes or autoincludes and
+	// notLoaded are the files that the scope includes and
 	// that failed to load, which only a configuration that fails to load
 	// has.
 	notLoaded []string
-
-	// autoinclude evaluates the autoinclude file that is merged into the
-	// file, if there is one.
-	autoinclude *scope
-
-	// isAutoinclude is set if the file is an autoinclude file. The files
-	// that it includes get no autoinclude.
-	isAutoinclude bool
 
 	locals map[string]*local
 	funcs  map[string]function.Function

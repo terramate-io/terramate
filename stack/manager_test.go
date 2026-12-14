@@ -172,6 +172,38 @@ func TestListChangedStacks(t *testing.T) {
 			},
 		},
 		{
+			// The autoinclude file is not read, but it is in the stack.
+			name: "Terragrunt stack with an autoinclude file: the autoinclude file of the stack changed",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStackWithAutoincludeFilesRepo(t, "tg-stack/terragrunt.autoinclude.hcl")
+			},
+			want: listTestResult{
+				list:    []string{"/tg-stack"},
+				changed: []string{"/tg-stack"},
+			},
+		},
+		{
+			name: "Terragrunt stack with an autoinclude file: the autoinclude file of an included file changed",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStackWithAutoincludeFilesRepo(t, "inc/terragrunt.autoinclude.hcl")
+			},
+			want: listTestResult{
+				list: []string{"/tg-stack"},
+			},
+		},
+		{
+			name: "Terragrunt stack with an autoinclude file: a file that an autoinclude file reads changed",
+			repobuilder: func(t *testing.T) repository {
+				t.Helper()
+				return terragruntStackWithAutoincludeFilesRepo(t, "inc/data.txt")
+			},
+			want: listTestResult{
+				list: []string{"/tg-stack"},
+			},
+		},
+		{
 			name: "Terragrunt stack that reads the files of its own directory: another file changed",
 			repobuilder: func(t *testing.T) repository {
 				t.Helper()
@@ -2539,4 +2571,61 @@ func TestListChangedLocalModuleSymlinkAliases(t *testing.T) {
 			assertChangedStacks(t, tc.want, report.Stacks)
 		})
 	}
+}
+
+// terragruntStackWithAutoincludeFilesRepo creates a repository with a
+// Terragrunt stack that includes inc/root.hcl. The directories of the stack
+// and of inc have autoinclude files, which Terramate does not read. The one
+// of inc reads inc/data.txt. The file change changes.
+func terragruntStackWithAutoincludeFilesRepo(t *testing.T, change string) repository {
+	repo := singleMergeCommitRepoNoStack(t)
+	test.WriteFile(t, repo.Dir, "terramate.tm.hcl", Doc(
+		Block("terramate",
+			Block("config",
+				Expr("experiments", `["terragrunt"]`),
+			),
+		),
+	).String())
+
+	stack := test.Mkdir(t, repo.Dir, "tg-stack")
+	root, err := config.LoadRoot(repo.Dir, false)
+	assert.NoError(t, err)
+	createStack(t, root, stack)
+
+	g := test.NewGitWrapper(t, repo.Dir, []string{})
+	assert.NoError(t, g.Checkout("testbranch", true), "create branch failed")
+
+	test.WriteFile(t, stack, "terragrunt.hcl", `include "root" {
+  path = "../inc/root.hcl"
+}
+
+terraform {
+  source = "https://some.etc/prj"
+}
+`)
+	test.WriteFile(t, stack, "terragrunt.autoinclude.hcl", `locals {
+  x = "x"
+}
+`)
+	test.WriteFile(t, repo.Dir, "inc/root.hcl", `locals {
+  root = "root"
+}
+`)
+	test.WriteFile(t, repo.Dir, "inc/terragrunt.autoinclude.hcl", `locals {
+  data = file("data.txt")
+}
+`)
+	test.WriteFile(t, repo.Dir, "inc/data.txt", `content`)
+
+	assert.NoError(t, g.Add(repo.Dir), "add files")
+	assert.NoError(t, g.Commit("files"), "commit files")
+
+	addMergeCommit(t, repo.Dir, "testbranch")
+	assert.NoError(t, g.DeleteBranch("testbranch"), "delete testbranch")
+
+	assert.NoError(t, g.Checkout("testbranch2", true), "create branch testbranch2 failed")
+	test.WriteFile(t, repo.Dir, change, `# changed`)
+	assert.NoError(t, g.Add(repo.Dir), "add files")
+	assert.NoError(t, g.Commit("autoinclude changed"), "commit files")
+	return repo
 }
