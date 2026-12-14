@@ -82,8 +82,8 @@ func newAnnotations(all []hcl.LinterAnnotation, content *hclsyntax.Body) *annota
 	}
 
 	// Checkov only reads the lines between the first and the last one of a
-	// top-level block. If other annotations were placed, then they would start
-	// to hide issues.
+	// top-level block, and only the first annotation of a line. If other ones
+	// were placed, then they would start to hide issues.
 	ignoredLines := map[int]bool{}
 	for _, block := range content.Blocks {
 		ignoredLines[block.TypeRange.Start.Line] = true
@@ -91,8 +91,12 @@ func newAnnotations(all []hcl.LinterAnnotation, content *hclsyntax.Body) *annota
 	}
 	for _, annotation := range all {
 		a.byLine[annotation.Line] = append(a.byLine[annotation.Line], annotation)
-		if annotation.Kind == hcl.CheckovAnnotation && ignoredLines[annotation.Range.Start.Line] {
-			a.ignored[annotation.Range.Start.Byte] = true
+		if annotation.Kind == hcl.CheckovAnnotation {
+			line := annotation.Range.Start.Line
+			if ignoredLines[line] {
+				a.ignored[annotation.Range.Start.Byte] = true
+			}
+			ignoredLines[line] = true
 		}
 	}
 	return a

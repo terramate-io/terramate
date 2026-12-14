@@ -1312,6 +1312,38 @@ resource "a" "other" {
 	})
 }
 
+func TestGenerateHCLAnnotationsOfCheckovOnTheSameLine(t *testing.T) {
+	t.Parallel()
+
+	// Checkov only reads the first annotation of a line. The other ones must not
+	// start to have an effect because they get their own line.
+	got := loadAnnotated(t, []string{`f:stack/gen.tm:generate_hcl "main.tf" {
+  content {
+    resource "a" "b" {
+      a = 1 # checkov:skip=CKV_1:a # trivy:ignore:rule # checkov:skip=CKV_2:b
+      b = 1 /* checkov:skip=CKV_3:a */ # checkov:skip=CKV_4:b
+    }
+  }
+}`})
+	assert.EqualInts(t, 1, len(got))
+	assertHCLEquals(t, got[0].Body(), `resource "a" "b" {
+  # trivy:ignore:rule
+  a = 1
+  # checkov:skip=CKV_1:a
+  b = 1
+  /* checkov:skip=CKV_3:a */
+}`)
+
+	var unplaced []string
+	for _, annotation := range got[0].UnplacedAnnotations() {
+		unplaced = append(unplaced, annotation.Text)
+	}
+	test.AssertDiff(t, unplaced, []string{
+		"# checkov:skip=CKV_2:b",
+		"# checkov:skip=CKV_4:b",
+	})
+}
+
 func TestGenerateHCLAnnotationsAreExperimental(t *testing.T) {
 	t.Parallel()
 
