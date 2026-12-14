@@ -122,12 +122,6 @@ func TestTerragruntModuleDoesNotEvaluateTheEnvThatItDoesNotRead(t *testing.T) {
 				return nil, errors.E("run.env fails to evaluate")
 			}},
 		},
-		{
-			name: "feature flags that fail to evaluate",
-			env: TerragruntEnv{Features: func(*Stack) ([]string, error) {
-				return nil, errors.E("feature flags fail to evaluate")
-			}},
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

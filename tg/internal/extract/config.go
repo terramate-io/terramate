@@ -697,20 +697,11 @@ const featureFlagOption = "--feature"
 // environment sets, in the order that Terragrunt applies them. The
 // environment is ignored if the command line sets any.
 func (r *run) featureFlags() ([]envFeature, error) {
-	var features []string
-	if r.env.Features != nil {
-		var err error
-		features, err = r.env.Features()
-		if err != nil {
-			r.failEnv(err)
-			return nil, err
-		}
-	}
-	if len(features) == 0 {
+	if len(r.env.Features) == 0 {
 		return r.envFeatureFlags()
 	}
 	var flags []envFeature
-	for _, entry := range features {
+	for _, entry := range r.env.Features {
 		flag, err := parseFeature(featureFlagOption, entry)
 		if err != nil {
 			return nil, err

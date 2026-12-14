@@ -13,7 +13,7 @@ import (
 
 // testEnv is an environment of Terragrunt that a test sets: the variables
 // that are set in addition to the ones of the process, or instead of them,
-// and the feature flags of the command line.
+// and the feature flags that are set instead of the ones of the environment.
 type testEnv struct {
 	Vars     map[string]string
 	Features []string
@@ -24,11 +24,7 @@ func (env testEnv) tg() tg.Env {
 	e := tg.NewEnv(nil, func() (map[string]string, error) {
 		return env.Vars, nil
 	})
-	if env.Features != nil {
-		e.Features = func() ([]string, error) {
-			return env.Features, nil
-		}
-	}
+	e.Features = env.Features
 	return e
 }
 

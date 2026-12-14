@@ -15,7 +15,7 @@ import (
 // in this environment. Its functions are only called for the values that
 // the load needs, so that what they evaluate is only evaluated if Terragrunt
 // reads it. An error of one of them is an error of the load. The zero Env is
-// the environment of Terramate, with no feature flags on the command line.
+// the environment of Terramate.
 type Env struct {
 	// LookupEnv returns the value of the environment variable name, and
 	// tells if it is set. If it is nil, the variables are the ones of
@@ -27,10 +27,10 @@ type Env struct {
 	// run_cmd, which can read any variable. If it is nil, there are none.
 	Vars func() (map[string]string, error)
 
-	// Features returns the feature flags, as KEY=VALUE, that the command
-	// line of Terragrunt sets. It is only called if the module evaluates
-	// feature flags. If it is nil, the command line sets none.
-	Features func() ([]string, error)
+	// Features are the feature flags, as KEY=VALUE, that are set instead
+	// of the ones of TG_FEATURE and TERRAGRUNT_FEATURE. If there are none,
+	// the ones of the environment are taken.
+	Features []string
 }
 
 // NewEnv returns the environment of Terramate in which the variables that

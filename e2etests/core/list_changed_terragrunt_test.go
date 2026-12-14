@@ -849,9 +849,9 @@ func TestListChangedTerragruntStacksWithTheSourceOfTheAWSAccount(t *testing.T) {
 	})
 }
 
-// Terramate runs Terragrunt with the variables of terramate.config.run.env
-// and with the feature flags of the command, so a module reads the files that
-// they select.
+// Terramate runs Terragrunt with the variables of terramate.config.run.env,
+// so a module reads the files that they select. The feature flags of the
+// command that Terramate runs are not read.
 func TestListChangedTerragruntStacksInTheEnvironmentOfTerragrunt(t *testing.T) {
 	t.Parallel()
 
@@ -965,10 +965,9 @@ terraform {
 			change: "data/dev.txt",
 		},
 		{
-			name:    "file that the feature flags of the command select",
+			name:    "file that the feature flags of the command would select",
 			change:  "settings/qa.txt",
 			command: []string{"terragrunt", "plan", "--feature=env=qa"},
-			want:    []string{"app"},
 		},
 		{
 			name:   "file that the default of a feature flag selects",
@@ -979,6 +978,7 @@ terraform {
 			name:    "file that the default of a feature flag selects, set by the command",
 			change:  "settings/dev.txt",
 			command: []string{"terragrunt", "plan", "--feature", "env=qa"},
+			want:    []string{"app"},
 		},
 		{
 			name:   "file that the feature flags of run.env select",
@@ -987,18 +987,18 @@ terraform {
 			want:   []string{"app"},
 		},
 		{
-			name:    "file that the feature flags of run.env select, overridden by the command",
+			name:    "file that the feature flags of run.env select, set by the command",
 			runEnv:  `TG_FEATURE = "env=qa"`,
 			change:  "settings/qa.txt",
 			command: []string{"terragrunt", "plan", "--feature=env=dev"},
+			want:    []string{"app"},
 		},
 		{
-			name:    "file that the evaluated feature flags of the command select",
+			name:    "file that the evaluated feature flags of the command would select",
 			files:   []string{`f:globals.tm:globals { env = "qa" }`},
 			change:  "settings/qa.txt",
 			command: []string{"terragrunt", "plan", "--feature=env=${global.env}"},
 			eval:    true,
-			want:    []string{"app"},
 		},
 		{
 			name:    "file that the default of a feature flag selects, set by the evaluated command",
@@ -1006,15 +1006,7 @@ terraform {
 			change:  "settings/dev.txt",
 			command: []string{"terragrunt", "plan", "--feature", "${global.env == \"qa\" ? \"env=qa\" : \"env=dev\"}"},
 			eval:    true,
-		},
-		{
-			// The module evaluates the feature flags, which fail to
-			// evaluate in its stack.
-			name:    "feature flags of the command that fail to evaluate",
-			change:  "data/dev.txt",
-			command: []string{"terragrunt", "plan", "--feature=env=${global.env}"},
-			eval:    true,
-			wantErr: `evaluating the feature flags of Terragrunt in stack /app`,
+			want:    []string{"app"},
 		},
 		{
 			name: "file that a variable selects, whose name run.env selects",
@@ -1143,12 +1135,11 @@ terraform {
 			pathHelper: true,
 		},
 		{
-			name:    "file that feature flags of the command select in an include that run.env selects",
+			name:    "file that feature flags of the command would select in an include that run.env selects",
 			config:  includeConfig("none", source),
 			runEnv:  `TM_TEST_TG_INCLUDE = "features"`,
 			change:  "settings/qa.txt",
 			command: []string{"terragrunt", "plan", "--feature=env=qa"},
-			want:    []string{"app"},
 		},
 		{
 			name:    "file that the default of a feature flag selects in an include that run.env selects, set by the command",
@@ -1156,6 +1147,7 @@ terraform {
 			runEnv:  `TM_TEST_TG_INCLUDE = "features"`,
 			change:  "settings/dev.txt",
 			command: []string{"terragrunt", "plan", "--feature=env=qa"},
+			want:    []string{"app"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1428,8 +1420,8 @@ func TestListChangedTerragruntConfigFileNames(t *testing.T) {
 }
 
 // Terragrunt reads another configuration file than terragrunt.hcl in each
-// unit if TG_CONFIG, TERRAGRUNT_CONFIG or --config names one. Terramate only
-// reads the default names, so it warns.
+// unit if TG_CONFIG or TERRAGRUNT_CONFIG names one. Terramate only reads the
+// default names, so it warns.
 func TestTerragruntOtherConfigFileWarning(t *testing.T) {
 	t.Parallel()
 
@@ -1483,21 +1475,6 @@ func TestTerragruntOtherConfigFileWarning(t *testing.T) {
 				StderrRegexes: []string{warning, regexp.QuoteMeta(`The variable TG_CONFIG of terramate.config.run.env in / sets`)},
 			},
 		},
-		{
-			name: "--config in the command of terramate run",
-			args: []string{"run", "--changed", "--", "terragrunt", "--config", "main.hcl", "plan"},
-			want: RunExpected{
-				IgnoreStdout:  true,
-				StderrRegexes: []string{warning, regexp.QuoteMeta(`The option --config main.hcl of the command sets`)},
-			},
-		},
-		{
-			name: "--config without change detection",
-			args: []string{"run", "--quiet", "--dry-run", "--", "terragrunt", "--config", "main.hcl", "plan"},
-			want: RunExpected{
-				IgnoreStdout: true,
-			},
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1510,232 +1487,6 @@ func TestTerragruntOtherConfigFileWarning(t *testing.T) {
 
 			cli := NewCLI(t, s.RootDir(), append(RemoveEnv(os.Environ(), "TG_CONFIG", "TERRAGRUNT_CONFIG"), tc.env...)...)
 			AssertRunResult(t, cli.Run(tc.args...), tc.want)
-		})
-	}
-}
-
-// With --eval, the warning about --config is about the command as it runs
-// in each stack, whose program or configuration file can be interpolated.
-func TestTerragruntOtherConfigFileWarningOfAnEvaluatedCommand(t *testing.T) {
-	t.Parallel()
-
-	const warning = `Warning: Terramate only reads Terragrunt configurations named terragrunt\.hcl or terragrunt\.hcl\.json`
-
-	for _, tc := range []struct {
-		name string
-		args []string
-		want []string
-	}{
-		{
-			name: "program that is interpolated",
-			args: []string{"${global.program}", "--config", "main.hcl", "plan"},
-			want: []string{warning, regexp.QuoteMeta(`The option --config main.hcl of the command sets`)},
-		},
-		{
-			name: "configuration file that is interpolated",
-			args: []string{"terragrunt", "--config=${global.config}", "plan"},
-			want: []string{warning, regexp.QuoteMeta(`The option --config main.hcl of the command sets`)},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			s := sandbox.New(t)
-			s.BuildTree([]string{
-				`s:a`,
-				`f:a/globals.tm.hcl:` + Globals(
-					Str("program", "terragrunt"),
-					Str("config", "main.hcl"),
-				).String(),
-				`f:a/main.hcl:` + Block("terraform", Str("source", "github.com/some/repo")).String(),
-			})
-			s.Git().CommitAll("create the stacks")
-			s.Git().Push("main")
-			s.Git().CheckoutNew("change")
-			s.RootEntry().CreateFile("a/changed.txt", "changed")
-			s.Git().CommitAll("change the stack")
-
-			cli := NewCLI(t, s.RootDir(), RemoveEnv(os.Environ(), "TG_CONFIG", "TERRAGRUNT_CONFIG")...)
-			args := append([]string{"run", "--changed", "--dry-run", "--eval", "--"}, tc.args...)
-			AssertRunResult(t, cli.Run(args...), RunExpected{
-				IgnoreStdout:  true,
-				StderrRegexes: tc.want,
-			})
-		})
-	}
-}
-
-// With --eval, a --config value that is not interpolated is warned about
-// before the command is evaluated, so also when no stack is selected, and
-// only once. An interpolated value is only known in a stack that runs the
-// command.
-func TestTerragruntOtherConfigFileWarningOfAnEvaluatedCommandWithoutStacks(t *testing.T) {
-	t.Parallel()
-
-	const warning = `Warning: Terramate only reads Terragrunt configurations named terragrunt\.hcl or terragrunt\.hcl\.json`
-
-	for _, tc := range []struct {
-		name string
-		// change is the file that the branch changes.
-		change string
-		args   []string
-		// wantWarnings is how many times the warning is printed.
-		wantWarnings int
-	}{
-		{
-			name:         "configuration file that is not interpolated and no stack",
-			change:       "other.txt",
-			args:         []string{"terragrunt", "--config", "main.hcl", "plan"},
-			wantWarnings: 1,
-		},
-		{
-			name:         "configuration file that is not interpolated and a stack",
-			change:       "a/changed.txt",
-			args:         []string{"terragrunt", "--config=main.hcl", "plan"},
-			wantWarnings: 1,
-		},
-		{
-			name:         "configuration file that is interpolated and no stack",
-			change:       "other.txt",
-			args:         []string{"terragrunt", "--config", "${global.config}", "plan"},
-			wantWarnings: 0,
-		},
-		{
-			name:         "configuration file that is a template directive and no stack",
-			change:       "other.txt",
-			args:         []string{"terragrunt", "--config", `%{if true}main.hcl%{endif}`, "plan"},
-			wantWarnings: 0,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			s := sandbox.New(t)
-			s.BuildTree([]string{
-				`s:a`,
-				`f:a/globals.tm.hcl:` + Globals(Str("config", "main.hcl")).String(),
-				`f:a/main.hcl:` + Block("terraform", Str("source", "github.com/some/repo")).String(),
-			})
-			s.Git().CommitAll("create the stacks")
-			s.Git().Push("main")
-			s.Git().CheckoutNew("change")
-			s.RootEntry().CreateFile(tc.change, "changed")
-			s.Git().CommitAll("change a file")
-
-			cli := NewCLI(t, s.RootDir(), RemoveEnv(os.Environ(), "TG_CONFIG", "TERRAGRUNT_CONFIG")...)
-			args := append([]string{"run", "--changed", "--dry-run", "--eval", "--"}, tc.args...)
-			res := cli.Run(args...)
-			AssertRunResult(t, res, RunExpected{IgnoreStdout: true, IgnoreStderr: true})
-			got := len(regexp.MustCompile(warning).FindAllStringIndex(res.Stderr, -1))
-			assert.EqualInts(t, tc.wantWarnings, got, "warnings in stderr:\n%s", res.Stderr)
-			if tc.wantWarnings > 0 {
-				assert.IsTrue(t, strings.Contains(res.Stderr, `The option --config main.hcl of the command sets`),
-					"stderr:\n%s", res.Stderr)
-			}
-		})
-	}
-}
-
-func TestRunEvalSelectsStacksWhoseFeatureFlagsFailToEvaluateElsewhere(t *testing.T) {
-	t.Parallel()
-
-	// The module of app uses a feature flag, so the feature flags of the
-	// command are asked for app, which does not change and has no globals.
-	// Where they fail to evaluate, the module of app cannot be loaded in
-	// the environment of its stack, which is an error.
-	const appConfig = `
-feature "env" {
-  default = "dev"
-}
-
-locals {
-  settings = file("../settings/${feature.env.value}.txt")
-}
-
-terraform {
-  source = "github.com/some/repo"
-}
-`
-	const source = `
-terraform {
-  source = "github.com/some/repo"
-}
-`
-	const wantErr = `evaluating the feature flags of Terragrunt in stack /app`
-	for _, tc := range []struct {
-		name    string
-		args    []string
-		want    []string
-		wantErr string
-	}{
-		{
-			name: "command that does not run Terragrunt",
-			args: []string{"--", "echo", "${global.message}"},
-			want: []string{"sel"},
-		},
-		{
-			name: "Terragrunt command with an argument that fails elsewhere and sets no feature flag",
-			args: []string{"--", "terragrunt", "plan", "--feature=env=qa", "-var=msg=${global.message}"},
-			want: []string{"sel"},
-		},
-		{
-			name: "Terragrunt command with feature flags after the arguments of Terraform",
-			args: []string{"--", "terragrunt", "plan", "--", "--feature=env=${global.env}"},
-			want: []string{"sel"},
-		},
-		{
-			name:    "Terragrunt command whose feature flags fail to evaluate in a stack that is filtered out",
-			args:    []string{"--tags=sel", "--", "terragrunt", "plan", "--feature", "env=${global.env}"},
-			wantErr: wantErr,
-		},
-		{
-			name:    "Terragrunt command whose feature flags fail to evaluate in a stack that did not change",
-			args:    []string{"--", "terragrunt", "plan", "--feature=env=${global.env}"},
-			wantErr: wantErr,
-		},
-		{
-			name:    "Terragrunt command whose feature flags fail to evaluate in a stack that a dependency filter looks at",
-			args:    []string{"--tags=sel", "--include-all-dependents", "--", "terragrunt", "plan", "--feature=env=${global.env}"},
-			wantErr: wantErr,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			s := sandbox.New(t)
-			s.BuildTree([]string{
-				"s:app",
-				"f:app/terragrunt.hcl:" + appConfig,
-				"s:sel:tags=[\"sel\"]",
-				"f:sel/terragrunt.hcl:" + source,
-				`f:sel/globals.tm:globals {
-  message = "hello"
-  env     = "qa"
-}
-`,
-				"f:settings/dev.txt:dev",
-				"f:settings/qa.txt:qa",
-			})
-			s.Git().CommitAll("init")
-			s.Git().Push("main")
-			s.Git().CheckoutNew("change")
-			s.RootEntry().CreateFile("sel/changed.txt", "changed")
-			s.Git().CommitAll("change")
-
-			cli := NewCLI(t, s.RootDir())
-			args := append([]string{"run", "--changed", "--dry-run", "--eval"}, tc.args...)
-			res := cli.Run(args...)
-			if tc.wantErr != "" {
-				AssertRunResult(t, res, RunExpected{Status: 1, IgnoreStdout: true, StderrRegexes: []string{tc.wantErr}})
-				return
-			}
-			AssertRunResult(t, res, RunExpected{IgnoreStdout: true, IgnoreStderr: true})
-			entered := regexp.MustCompile(`(?m)^terramate: \(dry-run\) Entering stack in /(\w+)$`).FindAllStringSubmatch(res.Stdout+res.Stderr, -1)
-			var ran []string
-			for _, m := range entered {
-				ran = append(ran, m[1])
-			}
-			assert.EqualStrings(t, strings.Join(tc.want, ","), strings.Join(ran, ","))
 		})
 	}
 }
