@@ -40,6 +40,7 @@ import (
 	"github.com/terramate-io/terramate/engine"
 	"github.com/terramate-io/terramate/errors"
 	"github.com/terramate-io/terramate/safeguard"
+	"github.com/terramate-io/terramate/tg"
 	"github.com/terramate-io/terramate/ui/tui/clitest"
 
 	"github.com/alecthomas/kong"
@@ -192,6 +193,9 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 			statusStr = expStatus
 		}
 
+		if err := tg.CheckFeatureFlags(parsedArgs.List.TerragruntFeature); err != nil {
+			return nil, err
+		}
 		gitfilter, err := engine.NewGitFilter(
 			parsedArgs.Changed,
 			parsedArgs.GitChangeBase,
@@ -227,6 +231,7 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 				OnlyAllDependents:         parsedArgs.List.OnlyAllDependents,
 				ExcludeAllDependents:      parsedArgs.List.ExcludeAllDependents,
 			},
+			TerragruntFeatures: parsedArgs.List.TerragruntFeature,
 		}, nil
 
 	case "generate":
@@ -313,6 +318,9 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 		if err != nil {
 			return nil, err
 		}
+		if err := tg.CheckFeatureFlags(parsedArgs.Run.TerragruntFeature); err != nil {
+			return nil, err
+		}
 		gitfilter, err := engine.NewGitFilter(
 			parsedArgs.Changed,
 			parsedArgs.GitChangeBase,
@@ -368,6 +376,7 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 				OnlyAllDependents:         parsedArgs.Run.OnlyAllDependents,
 				ExcludeAllDependents:      parsedArgs.Run.ExcludeAllDependents,
 			},
+			TerragruntFeatures: parsedArgs.Run.TerragruntFeature,
 		}, nil
 
 	case "cloud info":
@@ -521,6 +530,9 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 		if err != nil {
 			return nil, err
 		}
+		if err := tg.CheckFeatureFlags(parsedArgs.Script.Run.TerragruntFeature); err != nil {
+			return nil, err
+		}
 		gitfilter, err := engine.NewGitFilter(
 			parsedArgs.Changed,
 			parsedArgs.GitChangeBase,
@@ -563,7 +575,8 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 				DriftStatus:      parsedArgs.Script.Run.DriftStatus,
 				DeploymentStatus: parsedArgs.Script.Run.DeploymentStatus,
 			},
-			Labels: parsedArgs.Script.Run.Cmds,
+			Labels:             parsedArgs.Script.Run.Cmds,
+			TerragruntFeatures: parsedArgs.Script.Run.TerragruntFeature,
 		}, nil
 
 	case "debug show globals":

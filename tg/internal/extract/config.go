@@ -682,33 +682,26 @@ const (
 	envFeatureDeprecated = "TERRAGRUNT_FEATURE"
 )
 
-// envFeature is a feature flag that the environment sets.
+// envFeature is a feature flag that the environment or FeatureFlagOption
+// sets. env is the one that sets it.
 type envFeature struct {
 	env   string
 	name  string
 	value string
 }
 
-// featureFlagOption is the option of the command line of Terragrunt that sets
-// a feature flag.
-const featureFlagOption = "--feature"
+// FeatureFlagOption is the option of Terramate that sets the feature flags
+// of Terragrunt instead of the environment.
+const FeatureFlagOption = "--terragrunt-feature"
 
-// featureFlags returns the feature flags that the command line or the
-// environment sets, in the order that Terragrunt applies them. The
-// environment is ignored if the command line sets any.
+// featureFlags returns the feature flags that FeatureFlagOption or the
+// environment sets, in the order that Terragrunt applies them. If the option
+// is given, the environment is not looked up.
 func (r *run) featureFlags() ([]envFeature, error) {
 	if len(r.env.Features) == 0 {
 		return r.envFeatureFlags()
 	}
-	var flags []envFeature
-	for _, entry := range r.env.Features {
-		flag, err := parseFeature(featureFlagOption, entry)
-		if err != nil {
-			return nil, err
-		}
-		flags = append(flags, flag)
-	}
-	return flags, nil
+	return parseFeatureFlags(r.env.Features)
 }
 
 // envFeatureFlags returns the feature flags that the environment sets, in
@@ -717,31 +710,60 @@ func (r *run) envFeatureFlags() ([]envFeature, error) {
 	var flags []envFeature
 	for _, env := range []string{envFeatureVar, envFeatureDeprecated} {
 		val, ok := r.lookupEnv(env)
-		if !ok || val == "" {
+		if !ok {
 			continue
 		}
-		for _, entry := range strings.Split(val, ",") {
-			flag, err := parseFeature(env, entry)
-			if err != nil {
-				return nil, err
-			}
-			flags = append(flags, flag)
+		envFlags, err := parseFeatures(env, val)
+		if err != nil {
+			return nil, err
 		}
+		flags = append(flags, envFlags...)
 	}
 	return flags, nil
 }
 
-// parseFeature parses a feature flag that from sets as KEY=VALUE.
-func parseFeature(from, entry string) (envFeature, error) {
-	parts := strings.Split(entry, "=")
-	if len(parts) != 2 {
-		return envFeature{}, errors.E("%s is not a list of KEY=VALUE pairs, so Terragrunt does not run", from)
+// CheckFeatureFlags fails if a value of FeatureFlagOption is not a list of
+// KEY=VALUE pairs.
+func CheckFeatureFlags(values []string) error {
+	_, err := parseFeatureFlags(values)
+	return err
+}
+
+// parseFeatureFlags parses the values of FeatureFlagOption, in the order
+// that they are given.
+func parseFeatureFlags(values []string) ([]envFeature, error) {
+	var flags []envFeature
+	for _, val := range values {
+		valFlags, err := parseFeatures(FeatureFlagOption, val)
+		if err != nil {
+			return nil, err
+		}
+		flags = append(flags, valFlags...)
 	}
-	return envFeature{
-		env:   from,
-		name:  strings.TrimSpace(parts[0]),
-		value: strings.TrimSpace(parts[1]),
-	}, nil
+	return flags, nil
+}
+
+// parseFeatures parses the feature flags that from sets as KEY=VALUE pairs
+// separated by commas, as Terragrunt parses TG_FEATURE: an empty pair is
+// skipped, a pair has exactly one "=", and the spaces around a key and a
+// value are trimmed. There is no escaping.
+func parseFeatures(from, val string) ([]envFeature, error) {
+	var flags []envFeature
+	for _, entry := range strings.Split(val, ",") {
+		if entry == "" {
+			continue
+		}
+		parts := strings.Split(entry, "=")
+		if len(parts) != 2 {
+			return nil, errors.E("%s is not a list of KEY=VALUE pairs: %q is not a KEY=VALUE pair", from, entry)
+		}
+		flags = append(flags, envFeature{
+			env:   from,
+			name:  strings.TrimSpace(parts[0]),
+			value: strings.TrimSpace(parts[1]),
+		})
+	}
+	return flags, nil
 }
 
 // constraintCheckFunc returns the function constraint_check, which tells if

@@ -72,6 +72,9 @@ type Spec struct {
 
 	engine.DependencyFilters
 
+	// TerragruntFeatures are the values of --terragrunt-feature.
+	TerragruntFeatures []string
+
 	Safeguards Safeguards
 
 	state cloudsync.CloudRunState
@@ -106,7 +109,7 @@ func (s *Spec) Name() string { return "run" }
 
 // Requirements returns the requirements of the command.
 func (s *Spec) Requirements(context.Context, commands.CLI) any {
-	return commands.RequireEngine()
+	return commands.RequireEngine(commands.WithTerragruntFeatures(s.TerragruntFeatures))
 }
 
 // Exec executes the run command.

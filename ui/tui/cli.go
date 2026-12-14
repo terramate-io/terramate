@@ -332,7 +332,7 @@ func (c *CLI) setWorkingDirectory(parsedArgs *FlagSpec) error {
 	return nil
 }
 
-func (c *CLI) initEngine(ctx context.Context) error {
+func (c *CLI) initEngine(ctx context.Context, req *commands.EngineRequirement) error {
 	engine, foundRoot, err := engine.Load(ctx, c.state.wd, c.clicfg, c.state.uimode, c.printers, c.state.verbose, c.hclOptions...)
 	if err != nil {
 		// TODO: This should return the error.
@@ -351,6 +351,10 @@ Alternatively you can create a Terramate config to make the current directory th
 
 Please see https://terramate.io/docs/cli/projects/configuration for details.
 `)
+	}
+
+	if len(req.TerragruntFeatures) > 0 {
+		engine.SetTerragruntFeatures(req.TerragruntFeatures)
 	}
 
 	c.state.engine = engine
@@ -510,7 +514,7 @@ func (c *CLI) Exec(args []string) {
 		mustSucceed(c.setWorkingDirectory(parsedArgs))
 
 		// Init the engine, this includes loading the config tree.
-		mustSucceed(c.initEngine(ctx))
+		mustSucceed(c.initEngine(ctx, req))
 
 		mustSucceed(c.checkEngineInvariants(parsedArgs))
 

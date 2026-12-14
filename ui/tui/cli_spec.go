@@ -53,12 +53,14 @@ type FlagSpec struct {
 
 		changeDetectionFlags
 		outputsSharingFlags
+		terragruntFlags
 	} `cmd:"" help:"List stacks."`
 
 	Run struct {
 		runCommandFlags `envprefix:"TM_ARG_RUN_"`
 		runSafeguardsCliSpec
 		outputsSharingFlags
+		terragruntFlags
 	} `cmd:"" help:"Run command in the stacks"`
 
 	Generate struct {
@@ -76,6 +78,7 @@ type FlagSpec struct {
 			runScriptFlags `envprefix:"TM_ARG_RUN_"`
 			runSafeguardsCliSpec
 			outputsSharingFlags
+			terragruntFlags
 		} `cmd:"" help:"Run a Terramate Script in stacks."`
 	} `cmd:"" help:"Use Terramate Scripts"`
 
@@ -265,6 +268,10 @@ type outputsSharingFlags struct {
 	OnlyDirectDependents    bool `help:"Replace selection with only stacks that directly depend on the selected stacks (Terragrunt + Terramate)"`
 	OnlyAllDependents       bool `help:"Replace selection with only stacks that depend on the selected stacks (direct + transitive) (Terragrunt + Terramate)"`
 	ExcludeAllDependents    bool `help:"Remove all dependent stacks from the selection (Terragrunt + Terramate)"`
+}
+
+type terragruntFlags struct {
+	TerragruntFeature []string `sep:"none" placeholder:"NAME=VALUE" help:"Set feature flags of Terragrunt for change detection and the dependency filters, instead of TG_FEATURE. Takes a comma-separated list of NAME=VALUE pairs, as TG_FEATURE does, and can be repeated."`
 }
 
 type cloudTargetFlags struct {

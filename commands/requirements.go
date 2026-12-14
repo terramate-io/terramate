@@ -7,6 +7,10 @@ package commands
 // Commands that don't have this requirement set may not call CLI.Engine().
 type EngineRequirement struct {
 	Experiments []string
+
+	// TerragruntFeatures are the values of --terragrunt-feature, which
+	// set the feature flags of Terragrunt instead of TG_FEATURE.
+	TerragruntFeatures []string
 }
 
 // RequireEngine creates a new EngineRequirement with the given options.
@@ -20,6 +24,14 @@ func RequireEngine(opts ...RequireEngineOpt) *EngineRequirement {
 
 // RequireEngineOpt is the option type for RequireEngine().
 type RequireEngineOpt func(*EngineRequirement)
+
+// WithTerragruntFeatures an option for RequireEngine() to load the Terragrunt
+// modules with the feature flags of --terragrunt-feature, if any.
+func WithTerragruntFeatures(features []string) RequireEngineOpt {
+	return func(req *EngineRequirement) {
+		req.TerragruntFeatures = features
+	}
+}
 
 // WithExperiments an option for RequireEngine() to require given experiments to be enabled.
 // This is part of the engine requirement, because experiments are specified in the config.

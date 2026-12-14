@@ -3348,9 +3348,10 @@ terraform {
 }
 `
 	type testcase struct {
-		name   string
-		env    map[string]string
-		config string
+		name     string
+		env      map[string]string
+		features []string
+		config   string
 
 		wantSource    string
 		wantDependsOn project.Paths
@@ -3363,6 +3364,108 @@ terraform {
 			config:        readsEnv,
 			wantSource:    "https://some.etc/dev",
 			wantDependsOn: paths("/dev.hcl"),
+		},
+		{
+			name:          "value set by --terragrunt-feature",
+			features:      []string{"env=prod"},
+			config:        readsEnv,
+			wantSource:    "https://some.etc/prod",
+			wantDependsOn: paths("/prod.hcl"),
+		},
+		{
+			name:          "pairs of --terragrunt-feature separated by a comma and spaces",
+			features:      []string{"other=x, env = prod "},
+			config:        readsEnv,
+			wantSource:    "https://some.etc/prod",
+			wantDependsOn: paths("/prod.hcl"),
+		},
+		{
+			name:          "last pair of --terragrunt-feature for a flag",
+			features:      []string{"env=qa,env=prod"},
+			config:        readsEnv,
+			wantSource:    "https://some.etc/prod",
+			wantDependsOn: paths("/prod.hcl"),
+		},
+		{
+			name:          "last --terragrunt-feature for a flag",
+			features:      []string{"env=qa", "env=prod"},
+			config:        readsEnv,
+			wantSource:    "https://some.etc/prod",
+			wantDependsOn: paths("/prod.hcl"),
+		},
+		{
+			name:          "--terragrunt-feature that replaces TG_FEATURE",
+			env:           map[string]string{"TG_FEATURE": "env=prod"},
+			features:      []string{"other=x"},
+			config:        readsEnv,
+			wantSource:    "https://some.etc/dev",
+			wantDependsOn: paths("/dev.hcl"),
+		},
+		{
+			name:          "--terragrunt-feature that replaces a TG_FEATURE that Terragrunt fails on",
+			env:           map[string]string{"TG_FEATURE": "env=a=b"},
+			features:      []string{"env=prod"},
+			config:        readsEnv,
+			wantSource:    "https://some.etc/prod",
+			wantDependsOn: paths("/prod.hcl"),
+		},
+		{
+			name:       "--terragrunt-feature with more than one = in a pair",
+			features:   []string{"env=a=b"},
+			config:     readsEnv,
+			wantReason: `--terragrunt-feature is not a list of KEY=VALUE pairs: "env=a=b" is not a KEY=VALUE pair`,
+		},
+		{
+			name:       "--terragrunt-feature with a value that has a comma",
+			features:   []string{"env=a,b"},
+			config:     readsEnv,
+			wantReason: `--terragrunt-feature is not a list of KEY=VALUE pairs: "b" is not a KEY=VALUE pair`,
+		},
+		{
+			name:     "bool flag set by --terragrunt-feature to something else",
+			features: []string{"prod=maybe"},
+			config: `feature "prod" {
+  default = false
+}
+
+terraform {
+  source = "https://some.etc/${feature.prod.value ? "prod" : "dev"}"
+}
+`,
+			wantReason: `--terragrunt-feature sets the feature flag prod, whose default is a bool, to "maybe"`,
+		},
+		{
+			name:          "last pair of TG_FEATURE for a flag",
+			env:           map[string]string{"TG_FEATURE": "env=qa,env=prod"},
+			config:        readsEnv,
+			wantSource:    "https://some.etc/prod",
+			wantDependsOn: paths("/prod.hcl"),
+		},
+		{
+			// Terragrunt skips an empty pair, but not one of spaces.
+			name:          "empty pairs of TG_FEATURE",
+			env:           map[string]string{"TG_FEATURE": ",env=prod,,"},
+			config:        readsEnv,
+			wantSource:    "https://some.etc/prod",
+			wantDependsOn: paths("/prod.hcl"),
+		},
+		{
+			name:       "pair of spaces in TG_FEATURE",
+			env:        map[string]string{"TG_FEATURE": "env=prod, ,other=x"},
+			config:     readsEnv,
+			wantReason: `TG_FEATURE is not a list of KEY=VALUE pairs: " " is not a KEY=VALUE pair`,
+		},
+		{
+			name:       "TG_FEATURE with more than one = in a pair",
+			env:        map[string]string{"TG_FEATURE": "env=a=b"},
+			config:     readsEnv,
+			wantReason: `TG_FEATURE is not a list of KEY=VALUE pairs: "env=a=b" is not a KEY=VALUE pair`,
+		},
+		{
+			name:       "TERRAGRUNT_FEATURE with more than one = in a pair",
+			env:        map[string]string{"TG_FEATURE": "env=prod", "TERRAGRUNT_FEATURE": "env=a=b"},
+			config:     readsEnv,
+			wantReason: `TERRAGRUNT_FEATURE is not a list of KEY=VALUE pairs: "env=a=b" is not a KEY=VALUE pair`,
 		},
 		{
 			name:          "value set by TG_FEATURE",
@@ -3417,7 +3520,7 @@ terraform {
 			name:       "value that is not a list of KEY=VALUE pairs",
 			env:        map[string]string{"TG_FEATURE": "env"},
 			config:     readsEnv,
-			wantReason: "TG_FEATURE is not a list of KEY=VALUE pairs, so Terragrunt does not run",
+			wantReason: `TG_FEATURE is not a list of KEY=VALUE pairs: "env" is not a KEY=VALUE pair`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3431,7 +3534,8 @@ terraform {
 				`f:app/terragrunt.hcl:` + tc.config,
 			})
 
-			modules, err := tg.ScanModules(s.RootDir(), project.NewPath("/"), true)
+			mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"),
+				"terragrunt.hcl", true, testEnv{Features: tc.features}.tg())
 			if tc.wantReason != "" {
 				// Terragrunt fails on such feature flags.
 				assert.Error(t, err)
@@ -3440,11 +3544,11 @@ terraform {
 				return
 			}
 			assert.NoError(t, err)
-			assert.EqualInts(t, 1, len(modules))
-			assert.EqualStrings(t, tc.wantSource, modules[0].Source)
+			assert.IsTrue(t, isModule, "app is not a module")
+			assert.EqualStrings(t, tc.wantSource, mod.Source)
 			assert.EqualStrings(t,
 				strings.Join(tc.wantDependsOn.Strings(), "\n"),
-				strings.Join(modules[0].DependsOn.Strings(), "\n"))
+				strings.Join(mod.DependsOn.Strings(), "\n"))
 		})
 	}
 }
@@ -3490,9 +3594,9 @@ inputs = {
 	assert.EqualStrings(t, "/b", b.Path.String())
 	assert.EqualStrings(t, "https://some.etc/prj", b.Source)
 
-	// Only the feature flags of the command line are taken if it sets any.
-	// If the source is not known with them, the load fails. The source
-	// that the ones of the environment select does not matter.
+	// Only the feature flags of --terragrunt-feature are taken if it is
+	// given. If the source is not known with them, the load fails. The
+	// source that the ones of TG_FEATURE select does not matter.
 	s.BuildTree([]string{`f:c/terragrunt.hcl:feature "aws" {
   default = false
 }
@@ -4703,11 +4807,10 @@ inputs = {
 	}
 }
 
-// Terragrunt takes only the feature flags of the command line if it sets
-// any, and otherwise the ones of the environment. Terragrunt 0.82.0 merged
-// both, which is not taken into account: a file that only it reads is no
-// change trigger.
-func TestExtractorTakesTheFeatureFlagsOfTheCommandLineOverTheEnvironment(t *testing.T) {
+// The feature flags of --terragrunt-feature replace the ones of TG_FEATURE
+// and TERRAGRUNT_FEATURE: if it is given, these are not looked up, and what
+// they would select does not change the module.
+func TestExtractorTakesTheFeatureFlagsOfTheOptionOverTheEnvironment(t *testing.T) {
 	t.Parallel()
 
 	const flags = `feature "a" {
@@ -4755,7 +4858,7 @@ locals {
 			wantDependsOn: paths("/a-true.txt", "/b-false.txt"),
 		},
 		{
-			name:          "file that a flag of TG_FEATURE selects with flags of the command line",
+			name:          "file that a flag of TG_FEATURE selects with the option",
 			config:        readsFiles + prjSource,
 			vars:          map[string]string{"TG_FEATURE": "a=true"},
 			features:      []string{"b=true"},
@@ -4764,7 +4867,7 @@ locals {
 			wantDependsOn: paths("/a-false.txt", "/b-true.txt"),
 		},
 		{
-			name:          "flag that the command line and TG_FEATURE set",
+			name:          "flag that the option and TG_FEATURE set",
 			config:        readsFiles + prjSource,
 			vars:          map[string]string{"TG_FEATURE": "a=true"},
 			features:      []string{"a=false", "b=true"},
@@ -4773,7 +4876,16 @@ locals {
 			wantDependsOn: paths("/a-false.txt", "/b-true.txt"),
 		},
 		{
-			name:          "feature flags of the command line only",
+			name:          "TG_FEATURE that Terragrunt fails on with the option",
+			config:        readsFiles + prjSource,
+			vars:          map[string]string{"TG_FEATURE": "a=x=y"},
+			features:      []string{"b=true"},
+			wantIsModule:  true,
+			wantSource:    "https://some.etc/prj",
+			wantDependsOn: paths("/a-false.txt", "/b-true.txt"),
+		},
+		{
+			name:          "feature flags of the option only",
 			config:        readsFiles + prjSource,
 			features:      []string{"b=true"},
 			wantIsModule:  true,
@@ -4781,7 +4893,7 @@ locals {
 			wantDependsOn: paths("/a-false.txt", "/b-true.txt"),
 		},
 		{
-			name: "source that a flag of TG_FEATURE selects with flags of the command line",
+			name: "source that a flag of TG_FEATURE selects with the option",
 			config: flags + `
 terraform {
   source = "https://some.etc/${feature.a.value}"
@@ -4793,7 +4905,7 @@ terraform {
 			wantSource:   "https://some.etc/false",
 		},
 		{
-			name: "module that a flag of TG_FEATURE makes no module with flags of the command line",
+			name: "module that a flag of TG_FEATURE makes no module with the option",
 			config: flags + `
 terraform {
   source = feature.a.value ? null : "https://some.etc/prj"
@@ -4805,7 +4917,7 @@ terraform {
 			wantSource:   "https://some.etc/prj",
 		},
 		{
-			name: "configuration that a flag of TG_FEATURE makes a module with flags of the command line",
+			name: "configuration that a flag of TG_FEATURE makes a module with the option",
 			config: flags + `
 terraform {
   source = feature.a.value ? "https://some.etc/prj" : null
@@ -4815,7 +4927,7 @@ terraform {
 			features: []string{"b=true"},
 		},
 		{
-			name: "dependency that a flag of TG_FEATURE enables with flags of the command line",
+			name: "dependency that a flag of TG_FEATURE enables with the option",
 			config: flags + prjSource + `
 dependency "x" {
   config_path = "../x"
@@ -4851,6 +4963,11 @@ dependency "x" {
 			assert.EqualStrings(t, strings.Join(tc.wantDependsOn.Strings(), ","), strings.Join(mod.DependsOn.Strings(), ","))
 			assert.EqualInts(t, 0, len(mod.After), "after: %v", mod.After)
 			assert.EqualInts(t, 0, len(mod.UndeterminedReads), "undetermined reads: %v", mod.UndeterminedReads)
+			for _, name := range []string{"TG_FEATURE", "TERRAGRUNT_FEATURE"} {
+				lookedUp := slices.Contains(mod.Env, name)
+				assert.IsTrue(t, lookedUp == (tc.features == nil),
+					"%s looked up: %t, with the option %v", name, lookedUp, tc.features)
+			}
 		})
 	}
 }
@@ -6690,10 +6807,10 @@ include "flags" {
 }
 
 // A file that an include block reads and a file that the unit reads take
-// their own feature flags and the ones of the command line, which override
-// TG_FEATURE. The files that older Terragrunt versions select with other
-// flags are no change triggers.
-func TestExtractorTakesTheFeatureFlagsOfReadFilesWithTheCommandLine(t *testing.T) {
+// their own feature flags and the ones of --terragrunt-feature, which
+// replace TG_FEATURE. The files that older Terragrunt versions select with
+// other flags are no change triggers.
+func TestExtractorTakesTheFeatureFlagsOfReadFilesWithTheOption(t *testing.T) {
 	t.Parallel()
 
 	s := sandbox.New(t)

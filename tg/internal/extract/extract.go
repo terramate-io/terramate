@@ -110,9 +110,10 @@ type Env struct {
 	// can read any variable. If it is nil, there are none.
 	Vars func() (map[string]string, error)
 
-	// Features are the feature flags that are set instead of the ones of
-	// the environment, as KEY=VALUE. If there are any, the feature flags of
-	// the environment are not taken.
+	// Features are the values of FeatureFlagOption, each a list of
+	// KEY=VALUE pairs separated by commas. If there are any, they set the
+	// feature flags, and TG_FEATURE and TERRAGRUNT_FEATURE are not looked
+	// up.
 	Features []string
 
 	// CommandLine is the command line of Terragrunt, if it is known. If it

@@ -4,6 +4,7 @@
 package tg_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/madlambda/spells/assert"
@@ -13,7 +14,7 @@ import (
 
 // testEnv is an environment of Terragrunt that a test sets: the variables
 // that are set in addition to the ones of the process, or instead of them,
-// and the feature flags that are set instead of the ones of the environment.
+// and the values of --terragrunt-feature.
 type testEnv struct {
 	Vars     map[string]string
 	Features []string
@@ -81,4 +82,34 @@ func TestNewEnvFailsWithTheErrorOfTheVariables(t *testing.T) {
 	})
 	_, _, err := env.LookupEnv("ANY")
 	assert.IsTrue(t, err != nil && err.Error() == "run.env fails", "want the error of the variables, got %v", err)
+}
+
+// The values of --terragrunt-feature are lists of KEY=VALUE pairs separated
+// by commas, which Terragrunt takes in TG_FEATURE: an empty pair is skipped,
+// and a pair has exactly one "=".
+func TestCheckFeatureFlags(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		values  []string
+		wantErr string
+	}{
+		{values: nil},
+		{values: []string{""}},
+		{values: []string{"a=1, b=2"}},
+		{values: []string{"a=1,a=3"}},
+		{values: []string{"a=1,", "b="}},
+		{values: []string{"v=a=b"}, wantErr: `--terragrunt-feature is not a list of KEY=VALUE pairs: "v=a=b" is not a KEY=VALUE pair`},
+		{values: []string{"v=a,b"}, wantErr: `--terragrunt-feature is not a list of KEY=VALUE pairs: "b" is not a KEY=VALUE pair`},
+		{values: []string{"a=1", "v"}, wantErr: `"v" is not a KEY=VALUE pair`},
+		{values: []string{"a=1, ,b=2"}, wantErr: `" " is not a KEY=VALUE pair`},
+	} {
+		err := tg.CheckFeatureFlags(tc.values)
+		if tc.wantErr == "" {
+			assert.NoError(t, err, "values %q", tc.values)
+			continue
+		}
+		assert.IsTrue(t, err != nil && strings.Contains(err.Error(), tc.wantErr),
+			"values %q: want an error telling %q, got %v", tc.values, tc.wantErr, err)
+	}
 }

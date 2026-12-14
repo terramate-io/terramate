@@ -27,10 +27,17 @@ type Env struct {
 	// run_cmd, which can read any variable. If it is nil, there are none.
 	Vars func() (map[string]string, error)
 
-	// Features are the feature flags, as KEY=VALUE, that are set instead
-	// of the ones of TG_FEATURE and TERRAGRUNT_FEATURE. If there are none,
-	// the ones of the environment are taken.
+	// Features are the values of --terragrunt-feature, each a list of
+	// KEY=VALUE pairs separated by commas. If there are any, they set the
+	// feature flags of Terragrunt, and TG_FEATURE and TERRAGRUNT_FEATURE
+	// are not looked up.
 	Features []string
+}
+
+// CheckFeatureFlags fails if a value of --terragrunt-feature is not a list of
+// KEY=VALUE pairs separated by commas, as Terragrunt takes TG_FEATURE.
+func CheckFeatureFlags(values []string) error {
+	return extract.CheckFeatureFlags(values)
 }
 
 // NewEnv returns the environment of Terramate in which the variables that

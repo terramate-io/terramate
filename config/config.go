@@ -93,8 +93,8 @@ type TerragruntEnv struct {
 	// Terragrunt looks up a variable that run.env sets, or runs a command.
 	Vars func(st *Stack) (map[string]string, error)
 
-	// Features are the feature flags, as KEY=VALUE, that are set in every
-	// stack instead of the ones of TG_FEATURE.
+	// Features are the values of --terragrunt-feature, which set the
+	// feature flags of Terragrunt in every stack instead of TG_FEATURE.
 	Features []string
 }
 
@@ -278,8 +278,8 @@ func (tree *Tree) loadTerragruntModule() {
 
 // terragruntEnv returns the environment that Terramate runs Terragrunt with
 // in the node: the environment of Terramate, in a stack the variables that
-// its terramate.config.run.env sets, and the feature flags that are set
-// instead of TG_FEATURE. run.env is only evaluated, once, when Terragrunt
+// its terramate.config.run.env sets, and the feature flags of
+// --terragrunt-feature. run.env is only evaluated, once, when Terragrunt
 // looks up a variable that it sets, or runs a command.
 func (tree *Tree) terragruntEnv() tg.Env {
 	root := tree.Root()

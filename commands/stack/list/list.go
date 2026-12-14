@@ -30,6 +30,9 @@ type Spec struct {
 
 	engine.DependencyFilters
 
+	// TerragruntFeatures are the values of --terragrunt-feature.
+	TerragruntFeatures []string
+
 	engine *engine.Engine
 }
 
@@ -45,7 +48,7 @@ func (s *Spec) Name() string { return "list" }
 
 // Requirements returns the requirements of the command.
 func (s *Spec) Requirements(context.Context, commands.CLI) any {
-	return commands.RequireEngine()
+	return commands.RequireEngine(commands.WithTerragruntFeatures(s.TerragruntFeatures))
 }
 
 // Exec executes the list command.
