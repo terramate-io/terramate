@@ -573,12 +573,8 @@ type run struct {
 	cmdResults map[string]cmdResult
 
 	// awsResults are the results of the calls to AWS that the facts made,
-	// by the call.
+	// by the call and the IAM role that it was made with.
 	awsResults map[string]awsResult
-
-	// scopeFiles are the files that are evaluated for a configuration, by
-	// its path: the configuration and the files that it includes.
-	scopeFiles map[string][]*file
 
 	// env is the environment that Terragrunt runs with.
 	env Env
@@ -687,10 +683,6 @@ func sortedKeys(set map[string]struct{}) []string {
 }
 
 func (r *run) newScope(f *file, cfgPath string) *scope {
-	if r.scopeFiles == nil {
-		r.scopeFiles = map[string][]*file{}
-	}
-	r.scopeFiles[cfgPath] = append(r.scopeFiles[cfgPath], f)
 	return &scope{
 		run:     r,
 		file:    f,
@@ -835,6 +827,17 @@ type scope struct {
 	// isAutoinclude is set if the file is an autoinclude file. The files
 	// that it includes get no autoinclude.
 	isAutoinclude bool
+
+	// role is the IAM role that the configuration of the scope sets, once
+	// it is evaluated.
+	role *evaluatedRole
+
+	// withoutRole is set while the role itself is evaluated, for which
+	// Terragrunt assumes none.
+	withoutRole bool
+
+	// awsInIncludes is set if an include block needed a call to AWS.
+	awsInIncludes bool
 
 	locals map[string]*local
 	funcs  map[string]function.Function

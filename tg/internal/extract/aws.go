@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
@@ -42,10 +43,6 @@ var awsFuncs = []string{
 
 // reasonNoAWSCall is why the AWS identity is not known in the sweep.
 const reasonNoAWSCall = "Terramate does not call AWS for values that no fact needs"
-
-// reasonIAMRole is why the AWS identity is not known when Terragrunt assumes
-// an IAM role before it calls AWS.
-const reasonIAMRole = "Terramate does not assume the IAM role that Terragrunt assumes to call AWS"
 
 // awsTimeout bounds a call to AWS, with the lookup of the credentials, so
 // that a missing network does not stop Terramate.
@@ -77,12 +74,14 @@ func (s *scope) awsFunc(name string) function.Function {
 	return function.New(&function.Spec{
 		Type: function.StaticReturnType(cty.String),
 		Impl: func([]cty.Value, cty.Type) (cty.Value, error) {
-			val, reason, err := s.awsValue(name)
+			val, reasons, err := s.awsValue(name)
 			switch {
 			case err != nil:
 				return cty.UnknownVal(cty.String), err
-			case reason != "":
-				s.run.reason("%s", reason)
+			case len(reasons) > 0:
+				for _, reason := range reasons {
+					s.run.reason("%s", reason)
+				}
 				return cty.UnknownVal(cty.String), nil
 			}
 			return cty.StringVal(val), nil
@@ -91,48 +90,37 @@ func (s *scope) awsFunc(name string) function.Function {
 }
 
 // awsValue returns what the function name returns. If the value is not
-// known, the reason tells why.
-func (s *scope) awsValue(name string) (string, string, error) {
+// known, the reasons tell why.
+func (s *scope) awsValue(name string) (string, []string, error) {
 	r := s.run
+	skipCalls := r.sweeping && !r.sweepCommands
+	if skipCalls && len(r.awsResults) == 0 {
+		return "", []string{reasonNoAWSCall}, nil
+	}
+	role, reasons, err := s.iamRole()
+	if err != nil || len(reasons) > 0 {
+		return "", reasons, err
+	}
 	call := awsCallOf(name)
-	if r.sweeping && !r.sweepCommands {
-		res, ok := r.awsResults[call]
-		switch {
-		case !ok:
-			return "", reasonNoAWSCall, nil
-		case s.assumesIAMRole():
-			return "", reasonIAMRole, nil
+	key := call + "\x01" + role.key()
+	if skipCalls {
+		res, ok := r.awsResults[key]
+		if !ok {
+			return "", []string{reasonNoAWSCall}, nil
 		}
 		return res.value(name)
 	}
-	if s.assumesIAMRole() {
-		return "", reasonIAMRole, nil
-	}
 	settings, reason := r.awsSettings()
 	if reason != "" {
-		return "", reason, nil
+		return "", []string{reason}, nil
+	}
+	settings.role = role
+	if s.loadingIncludes {
+		s.awsInIncludes = true
 	}
 	res := r.x.aws.call(call, settings)
-	r.awsResults[call] = res
+	r.awsResults[key] = res
 	return res.value(name)
-}
-
-// assumesIAMRole tells if Terragrunt assumes an IAM role before it calls
-// AWS for the configuration: the configuration, or a file that it includes,
-// sets iam_role, or the environment sets the role of --iam-assume-role.
-// Whatever role it names, the identity is then another one.
-func (s *scope) assumesIAMRole() bool {
-	for _, name := range []string{"TG_IAM_ASSUME_ROLE", "TERRAGRUNT_IAM_ROLE"} {
-		if val, _ := s.run.lookupEnv(name); val != "" {
-			return true
-		}
-	}
-	for _, f := range s.run.scopeFiles[s.cfgPath] {
-		if _, ok := f.body.Attributes["iam_role"]; ok {
-			return true
-		}
-	}
-	return false
 }
 
 // awsResult is the result of a call to AWS.
@@ -145,19 +133,19 @@ type awsResult struct {
 }
 
 // value returns what the function name returns for the result.
-func (res awsResult) value(name string) (string, string, error) {
+func (res awsResult) value(name string) (string, []string, error) {
 	if res.err != nil {
-		return "", "", errors.E(res.err, "calling AWS for %s", name)
+		return "", nil, errors.E(res.err, "calling AWS for %s", name)
 	}
 	switch name {
 	case funcGetAWSAccountID:
-		return res.account, "", nil
+		return res.account, nil, nil
 	case funcGetAWSCallerIdentityArn:
-		return res.arn, "", nil
+		return res.arn, nil, nil
 	case funcGetAWSCallerIdentityUserID:
-		return res.userID, "", nil
+		return res.userID, nil, nil
 	}
-	return res.alias, "", nil
+	return res.alias, nil, nil
 }
 
 // awsSettings are what a call to AWS takes from the environment of
@@ -185,6 +173,9 @@ type awsSettings struct {
 	// The endpoints of the services, if the environment changes them.
 	stsEndpoint string
 	iamEndpoint string
+
+	// role is the IAM role to assume for the call, if there is one.
+	role iamRole
 }
 
 // key returns the key that the result of a call with the settings is kept
@@ -193,7 +184,7 @@ func (set awsSettings) key() string {
 	return strings.Join([]string{
 		set.region, set.accessKeyID, set.secretAccessKey, set.sessionToken, set.profile,
 		set.configFile, set.credentialsFile, strconv.Itoa(int(set.imdsState)), set.imdsEndpoint,
-		set.stsEndpoint, set.iamEndpoint,
+		set.stsEndpoint, set.iamEndpoint, set.role.key(),
 	}, "\x00")
 }
 
@@ -391,7 +382,8 @@ func (c *awsCache) call(call string, set awsSettings) awsResult {
 }
 
 // callAWS makes the call to AWS with the credentials that the AWS SDK finds
-// in the environment, as Terragrunt does.
+// in the environment, or with the ones of the role that it assumes with them,
+// as Terragrunt does.
 func callAWS(ctx context.Context, call string, set awsSettings) awsResult {
 	opts := []func(*awsconfig.LoadOptions) error{awsconfig.WithRegion(set.region)}
 	if set.accessKeyID != "" {
@@ -417,6 +409,31 @@ func callAWS(ctx context.Context, call string, set awsSettings) awsResult {
 		return awsResult{err: errors.E(err, "loading the AWS configuration")}
 	}
 
+	newSTS := func() *sts.Client {
+		return sts.NewFromConfig(cfg, func(o *sts.Options) {
+			if set.stsEndpoint != "" {
+				o.BaseEndpoint = aws.String(set.stsEndpoint)
+			}
+		})
+	}
+	if role := set.role; role.arn != "" {
+		var provider aws.CredentialsProvider
+		if role.token != "" {
+			provider = stscreds.NewWebIdentityRoleProvider(newSTS(), role.arn, roleToken(role),
+				func(o *stscreds.WebIdentityRoleOptions) {
+					o.RoleSessionName = role.session
+					o.Duration = role.duration
+				})
+		} else {
+			provider = stscreds.NewAssumeRoleProvider(newSTS(), role.arn,
+				func(o *stscreds.AssumeRoleOptions) {
+					o.RoleSessionName = role.session
+					o.Duration = role.duration
+				})
+		}
+		cfg.Credentials = aws.NewCredentialsCache(provider)
+	}
+
 	if call == awsCallAlias {
 		client := iam.NewFromConfig(cfg, func(o *iam.Options) {
 			if set.iamEndpoint != "" {
@@ -434,12 +451,7 @@ func callAWS(ctx context.Context, call string, set awsSettings) awsResult {
 		return awsResult{alias: out.AccountAliases[0]}
 	}
 
-	client := sts.NewFromConfig(cfg, func(o *sts.Options) {
-		if set.stsEndpoint != "" {
-			o.BaseEndpoint = aws.String(set.stsEndpoint)
-		}
-	})
-	out, err := client.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
+	out, err := newSTS().GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if err != nil {
 		return awsResult{err: err}
 	}
