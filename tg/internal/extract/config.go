@@ -499,14 +499,11 @@ func (s *scope) namedBodyValues(body *hclsyntax.Body, top bool, only string) (ma
 }
 
 // featureValue returns the value of the variable feature. A feature flag has
-// its default value, unless the environment sets it, as Terragrunt 1.2
-// evaluates it: the configuration of the unit also has the feature flags of
-// the files that it includes and merges, and its own defaults override
-// theirs. Another file has its own feature flags. Terragrunt 0.91.3 and
-// earlier evaluate another file with the feature flags of the unit over its
-// own, which the run does if it is set to. These are the flags of the unit
-// with the ones of the files that it merges, which these versions take from
-// a first parse of the unit.
+// its default value, unless the environment sets it, as the latest
+// Terragrunt evaluates it: the configuration of the unit also has the
+// feature flags of the files that it includes and merges, and its own
+// defaults override theirs. Another file, one that the unit includes or
+// reads, has its own feature flags.
 func (s *scope) featureValue() (cty.Value, []string) {
 	if s.featureVal != nil && !s.run.stale(s.featureReasons) {
 		return *s.featureVal, s.featureReasons
