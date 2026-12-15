@@ -1089,8 +1089,9 @@ locals {
 			},
 		},
 		{
-			// Terragrunt runs the commands, also where no fact needs them, and so
-			// does the extractor: it reads the files of prod.
+			// Terramate never runs a command, so a read whose path needs its
+			// output is not determined, with every function that reads.
+			// Terragrunt runs echo and reads the files of prod.
 			name: "reads whose paths need the output of commands",
 			layout: []string{
 				`f:data/prod.txt:prod`,
@@ -1114,14 +1115,20 @@ locals {
 						Path:       project.NewPath("/app"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/app/terragrunt.hcl"),
-						DependsOn:  paths("/cfg/prod.hcl", "/data/prod.txt", "/prod.hcl", "/vars/prod.tfvars"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: unsupportedRead("run_cmd()")},
+							{Reason: unsupportedRead("run_cmd()")},
+							{Reason: unsupportedRead("run_cmd()")},
+							{Reason: unsupportedRead("run_cmd()")},
+							{Reason: unsupportedRead("run_cmd()")},
+						},
 					},
 				},
 			},
 		},
 		{
-			// The values of the functions are the ones of Terragrunt, also of a
-			// command that run_cmd runs.
+			// Terramate never runs a command, so a source that needs its output is
+			// an error. Terragrunt runs echo.
 			name: "values of functions",
 			layout: []string{
 				`f:env/app/terragrunt.hcl:feature "tier" {
@@ -1151,18 +1158,7 @@ dependencies {
 				`f:shared/terragrunt.hcl:` + prjSource,
 				`f:network/terragrunt.hcl:` + prjSource,
 			},
-			want: want{
-				modules: tg.Modules{
-					{
-						Path:       project.NewPath("/env/app"),
-						Source:     "https://some.etc/prj-basic/from-command/from-default/env/app/2",
-						ConfigFile: project.NewPath("/env/app/terragrunt.hcl"),
-						After:      paths("/network", "/shared"),
-					},
-					module("/network"),
-					module("/shared"),
-				},
-			},
+			want: want{err: errors.E(tg.ErrParsing)},
 		},
 		{
 			// The values of the other functions are the ones of Terragrunt.
