@@ -1946,7 +1946,7 @@ func TestExtractorOnTheConformanceFixturesWithFeatureFlags(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		layout        []string
-		env           tg.Env
+		env           testEnv
 		wantDependsOn []string
 	}{
 		{
@@ -2000,7 +2000,7 @@ terraform {
 }
 `,
 			},
-			env:           tg.Env{Vars: map[string]string{"TG_FEATURE": "x=c"}, Features: []string{"z=1"}},
+			env:           testEnv{Vars: map[string]string{"TG_FEATURE": "x=c"}, Features: []string{"z=1"}},
 			wantDependsOn: []string{"/other.hcl", "/path.hcl", "/root-b.hcl", "/x-o.tfvars"},
 		},
 		{
@@ -2037,7 +2037,7 @@ feature "x" {
 }
 `,
 			},
-			env:           tg.Env{Vars: map[string]string{"TG_FEATURE": "x=c"}, Features: []string{"y=d"}},
+			env:           testEnv{Vars: map[string]string{"TG_FEATURE": "x=c"}, Features: []string{"y=d"}},
 			wantDependsOn: []string{"/root.hcl", "/x-a-d.tfvars"},
 		},
 	} {
@@ -2046,7 +2046,7 @@ feature "x" {
 			s := sandbox.New(t)
 			s.BuildTree(tc.layout)
 			mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/units/app"),
-				"terragrunt.hcl", false, tc.env)
+				"terragrunt.hcl", false, tc.env.tg())
 			assert.NoError(t, err)
 			assert.IsTrue(t, isModule, "the configuration is a module")
 			assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
