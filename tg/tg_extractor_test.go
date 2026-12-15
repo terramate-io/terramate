@@ -937,7 +937,7 @@ locals {
 			},
 		},
 		{
-			name: "attributes and blocks of other versions of Terragrunt",
+			name: "attributes and blocks that no fact depends on",
 			layout: []string{
 				`f:terragrunt.hcl:` + prjSource + `
 skip                          = true
@@ -4000,9 +4000,9 @@ locals {
 }
 
 // A dependency on which Terragrunt fails is an error, also where the
-// dependencies are not needed. All verified versions fail on such a
-// config_path, also in a disabled block, on such an enabled, and on such a
-// path of dependencies.paths.
+// dependencies are not needed. Terragrunt fails on such a config_path, also
+// in a disabled block, on such an enabled, and on such a path of
+// dependencies.paths.
 func TestExtractorFailsOnADependencyThatFails(t *testing.T) {
 	t.Parallel()
 
@@ -4077,10 +4077,9 @@ dependency "vpc" {
 	}
 }
 
-// All verified Terragrunt versions evaluate the locals, the defaults of the
-// feature flags, and the terraform, dependency, exclude and errors blocks of
-// a unit and of the files that it merges, whatever uses them, and fail on a
-// value that fails.
+// Terragrunt evaluates the locals, the defaults of the feature flags, and
+// the terraform, dependency, exclude and errors blocks of a unit and of the
+// files that it merges, whatever uses them, and fails on a value that fails.
 func TestExtractorFailsOnAValueThatNoFactNeeds(t *testing.T) {
 	t.Parallel()
 
@@ -4449,11 +4448,10 @@ locals {
 }
 
 // An include that is not exposed has no values. Terragrunt fails on a
-// reference to its values in every verified version: the variable include
-// of an include without label is null, and a labeled include is missing
-// from it. A source or a dependency built from it is an error, not a value
-// that Terramate does not know. try catches the failure, and the include as
-// a whole is null.
+// reference to its values: the variable include of an include without label
+// is null, and a labeled include is missing from it. A source or a
+// dependency built from it is an error, not a value that Terramate does not
+// know. try catches the failure, and the include as a whole is null.
 func TestExtractorLoadsAnIncludeWhoseExposeIsNotKnown(t *testing.T) {
 	t.Parallel()
 
