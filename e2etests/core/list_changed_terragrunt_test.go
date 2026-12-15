@@ -574,6 +574,43 @@ func TestListChangedTerragruntStacksWithDependencyCycle(t *testing.T) {
 	})
 }
 
+// The dependency filters fail on a dependency whose path is not known. The
+// error names the place in the configuration by its project path.
+func TestListTerragruntDependencyWhosePathIsNotKnown(t *testing.T) {
+	t.Parallel()
+
+	s := sandbox.New(t)
+	s.BuildTree([]string{
+		`s:a`,
+		`s:b`,
+		`f:a/terragrunt.hcl:` + Doc(
+			Block("terraform",
+				Str("source", "github.com/some/repo"),
+			),
+			Block("dependency",
+				Labels("b"),
+				Expr("config_path", `"../b${get_terraform_command()}"`),
+			),
+		).String(),
+		`f:b/terragrunt.hcl:` + Doc(
+			Block("terraform",
+				Str("source", "github.com/some/repo"),
+			),
+		).String(),
+	})
+
+	cli := NewCLI(t, s.RootDir())
+	res := cli.Run("list", "--include-all-dependencies")
+	AssertRunResult(t, res, RunExpected{
+		Status: 1,
+		StderrRegex: regexp.QuoteMeta("dependencies of stack /a: /a/terragrunt.hcl:") +
+			".*" + regexp.QuoteMeta("get_terraform_command() is not yet supported"),
+	})
+	if strings.Contains(res.Stderr, s.RootDir()) {
+		t.Errorf("the error has a path of the host: %s", res.Stderr)
+	}
+}
+
 // A Terragrunt module can read a directory through a symbolic link. Change
 // detection does not follow the link, as before Terramate read Terragrunt
 // configurations itself: a change below its target does not change the
