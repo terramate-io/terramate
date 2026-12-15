@@ -505,17 +505,23 @@ const readFact = "the path of a file that the configuration reads"
 // addUndetermined records that the reads at rng cannot be determined for
 // the given reasons.
 func (r *run) addUndetermined(rng hcl.Range, reasons []string) {
-	for _, u := range r.undetermined {
-		if u.Range == rng {
-			return
-		}
-	}
 	reason, ok := explainUnsupported(readFact, reasons)
 	if !ok {
 		reason = strings.Join(unique(reasons), "; ")
 	}
 	if reason == "" {
 		reason = "the path is not known"
+	}
+	r.addUndeterminedReason(rng, reason)
+}
+
+// addUndeterminedReason records that the reads at rng cannot be determined
+// for the reason, unless the reads there are already recorded.
+func (r *run) addUndeterminedReason(rng hcl.Range, reason string) {
+	for _, u := range r.undetermined {
+		if u.Range == rng {
+			return
+		}
 	}
 	r.undetermined = append(r.undetermined, Undetermined{Range: rng, Reason: reason})
 }
@@ -615,6 +621,14 @@ const issuesURL = "https://github.com/terramate-io/terramate/issues"
 // change detection does not support what, e.g. a function, yet.
 func unsupportedReason(what string) string {
 	return what + notSupported
+}
+
+// unsupportedCall returns the message of a call of the function name, which
+// change detection does not support yet wherever the call is: it asks the
+// user to tell what they need it for.
+func unsupportedCall(name string) string {
+	return fmt.Sprintf("%s. If you need it, please open an issue at %s explaining your use case.",
+		unsupportedReason(name+"()"), issuesURL)
 }
 
 // explainUnsupported returns the message of a fact that is not known for
@@ -880,7 +894,7 @@ func (s *scope) sweep(match func(readCall) bool) {
 	// The files that mark_glob_as_read marks as read are not determined,
 	// whether or not Terragrunt evaluates the call.
 	for _, call := range s.file.globReads {
-		s.run.addUndetermined(call.Range(), []string{unsupportedReason(funcMarkGlobAsRead + "()")})
+		s.run.addUndeterminedReason(call.Range(), unsupportedCall(funcMarkGlobAsRead))
 	}
 	sweptRoots := map[hclsyntax.Expression]struct{}{}
 	for _, rc := range s.file.reads {

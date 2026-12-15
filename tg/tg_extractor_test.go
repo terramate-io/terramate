@@ -279,7 +279,7 @@ locals {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: unsupportedRead("mark_glob_as_read()")},
+							{Reason: unsupportedGlob},
 						},
 					},
 				},
@@ -6010,3 +6010,9 @@ func unsupported(what, fact string) string {
 func unsupportedRead(what string) string {
 	return unsupported(what, "the path of a file that the configuration reads")
 }
+
+// unsupportedGlob is the reason why the files that mark_glob_as_read marks
+// as read are not known, wherever it is called.
+const unsupportedGlob = "mark_glob_as_read() is not yet supported in change detection. " +
+	"If you need it, please open an issue at https://github.com/terramate-io/terramate/issues " +
+	"explaining your use case."

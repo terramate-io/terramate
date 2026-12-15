@@ -65,9 +65,9 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
     `timestamp()`, `uuid()`, `bcrypt()` and `abspath()`. Their values are only known when Terragrunt runs, differ on each run, or depend on the directory Terragrunt runs in.
     They are fine elsewhere, e.g. in hooks, `extra_arguments.commands`, `skip` or plain values of `inputs`.
     v0.17.4 and v0.18.0-rc1 took `get_terraform_command()` as `""` and `get_terraform_cli_args()` as `[]`, e.g. `source = "../modules//${get_terraform_command()}"` as `../modules//`.
-  - `mark_glob_as_read()` fails change detection wherever a Terragrunt module calls it, also in a local that nothing uses or in `inputs`,
+  - `mark_glob_as_read()` fails change detection wherever a Terragrunt module calls it, also in a local that nothing uses, except in `inputs`, where it is ignored as before,
     with an error that names the call and asks to open an issue. The errors of all stacks are reported together.
-    v0.17.4 failed with `There is no function named "mark_glob_as_read"` on the first module that called it, also in `terramate create --all-terragrunt`, which now creates the stacks.
+    v0.17.4 failed with `There is no function named "mark_glob_as_read"` on the first module that called it outside of `inputs`, also in `terramate create --all-terragrunt`, which now creates the stacks.
   - (**BREAKING CHANGE**) Terramate never runs the command of `run_cmd()`. A fact that uses its output is an error, as for the values above.
     v0.17.4 ran the commands of all locals, also of the ones that nothing used; v0.18.0-rc1 ran the ones that a fact or the path of a read needed.
   - `get_terragrunt_source_cli_flag()` returns the source that `TG_SOURCE` or `TERRAGRUNT_SOURCE` set, as in Terragrunt. v0.17.4 and v0.18.0-rc1 returned `""`.

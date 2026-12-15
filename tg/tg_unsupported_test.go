@@ -158,7 +158,9 @@ inputs = {
 
 // mark_glob_as_read is an error wherever a configuration that a module loads
 // calls it, also where Terragrunt does not evaluate the call: the files that
-// it marks as read are not tracked yet. In a fact, the fact fails.
+// it marks as read are not tracked yet. In a fact, the fact fails. In the
+// inputs of a configuration, it is ignored, as v0.17.4 ignored the inputs:
+// it is no error and marks no file as read.
 func TestExtractorFailsOnMarkGlobAsReadAnywhere(t *testing.T) {
 	t.Parallel()
 
@@ -190,7 +192,7 @@ locals {
 			wantLines: []int{6},
 		},
 		{
-			name: "inputs, hooks, extra_arguments and skip",
+			name: "hooks, extra_arguments and skip, but not inputs",
 			layout: []string{`f:mod/terragrunt.hcl:terraform {
   source = "https://some.etc/prj"
 
@@ -211,7 +213,43 @@ inputs = {
   files = ` + call + `
 }
 `},
-			wantLines: []int{6, 11, 15, 18},
+			wantLines: []int{6, 11, 15},
+		},
+		{
+			name: "inputs",
+			layout: []string{`f:mod/terragrunt.hcl:` + prjSource + `
+inputs = {
+  files = ` + call + `
+  first = try(` + call + `[0], "")
+}
+`},
+		},
+		{
+			name: "inputs of an included file",
+			layout: []string{
+				`f:root.hcl:inputs = {
+  files = ` + call + `
+}
+`,
+				`f:mod/terragrunt.hcl:` + prjSource + `
+include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+`,
+			},
+		},
+		{
+			name: "local that inputs uses",
+			layout: []string{`f:mod/terragrunt.hcl:` + prjSource + `
+locals {
+  files = ` + call + `
+}
+
+inputs = {
+  files = local.files
+}
+`},
+			wantLines: []int{6},
 		},
 		{
 			name: "argument of try that is not evaluated",
@@ -274,9 +312,13 @@ locals {
 			assert.EqualInts(t, len(tc.wantLines), len(mod.UndeterminedReads),
 				"undetermined reads: %+v", mod.UndeterminedReads)
 			for i, u := range mod.UndeterminedReads {
-				assert.EqualStrings(t, unsupportedRead("mark_glob_as_read()"), u.Reason)
+				assert.EqualStrings(t, unsupportedGlob, u.Reason)
 				assert.EqualStrings(t, wantFile, u.Range.Filename)
 				assert.EqualInts(t, tc.wantLines[i], u.Range.Start.Line)
+			}
+			// The folder of the glob is not marked as read.
+			for _, path := range mod.DependsOn {
+				assert.IsTrue(t, !path.HasDirPrefix("/mod"), "%s is a change trigger", path)
 			}
 		})
 	}

@@ -81,6 +81,12 @@ locals {
   files = mark_glob_as_read("../shared/*.txt")
 }
 `
+		// Terramate ignores the call in inputs, as v0.17.4 did.
+		globInInputs = `
+inputs = {
+  files = mark_glob_as_read("../shared/*.txt")
+}
+`
 		missingFile = `
 inputs = {
   data = file("../shared/missing.txt")
@@ -202,6 +208,11 @@ locals {
 			},
 		},
 		{
+			name:    "mark_glob_as_read in inputs",
+			base:    tgUndeterminedLayout(globInInputs, ""),
+			changes: map[string]string{"shared/data.txt": "changed"},
+		},
+		{
 			name:    "known path of a file that does not exist",
 			base:    tgUndeterminedLayout(missingFile, ""),
 			changes: map[string]string{"docs/README.md": "# changed"},
@@ -261,7 +272,9 @@ locals {
 var (
 	reasonDependency = unsupportedRead("dependency.d.outputs")
 	reasonWorkingDir = unsupportedRead("get_working_dir()")
-	reasonGlob       = unsupportedRead("mark_glob_as_read()")
+	reasonGlob       = "mark_glob_as_read() is not yet supported in change detection. " +
+		"If you need it, please open an issue at https://github.com/terramate-io/terramate/issues " +
+		"explaining your use case."
 )
 
 // unsupportedRead returns the reason why the path of a read is not known
