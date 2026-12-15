@@ -22,12 +22,13 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
 
 ## Unreleased
 
-This release has breaking changes, see **Changed**. It starts the `0.18.0` release candidates with `0.18.0-rc1`.
+This release has breaking changes, see **Changed**.
 
 ### Added
 
-- Add support for newer Terragrunt versions. Terragrunt configurations are evaluated as the latest Terragrunt version (v1.2.4) evaluates them.
+- Add support for newer Terragrunt versions. Terragrunt configurations are evaluated as the latest Terragrunt version (v1.2.4) evaluates them. v0.17.4 evaluated them as Terragrunt v0.82.0.
   - Constructs of newer versions are read, e.g. `dependency.<name>.inputs` or an `include` block without a label.
+  - A file that a module includes or reads evaluates `feature` with its own flags, as in Terragrunt v1.0.0 and later. Terragrunt v0.91.3 and earlier take the flags of the unit instead.
 - Add change detection for more files that Terragrunt modules read:
   - Var files of `extra_arguments`, files read with any file function or `sops_decrypt_file()`, and files marked with `mark_as_read()`.
     The var files are the ones of `required_var_files` and `optional_var_files`, whatever `commands` the block is for.
@@ -56,7 +57,7 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
     or if change detection needs it for the path of a file that a module reads.
     A value on which Terragrunt fails, e.g. a local that reads a missing file, is an error, as before.
   - Change detection fails if a Terragrunt module reads a file whose path cannot be determined, e.g. `file("${dependency.vpc.outputs.name}.txt")`, instead of ignoring the read.
-    All such reads of all stacks are reported together. Such a read in `inputs` passed `--changed` in v0.17.4 and v0.18.0-rc1; in `locals`, it passed in v0.18.0-rc1.
+    All such reads of all stacks are reported together. Such a read in `inputs` passed `--changed` in v0.17.4.
     A known path whose file does not exist is not an error.
   - (**BREAKING CHANGE**) A value of a Terragrunt module that change detection does not support yet is an error, naming the value and asking to open an issue,
     if the source, an `include` path, a needed `dependency`, a var file or the path of a file that the module reads uses it.
@@ -64,31 +65,26 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
     `get_terraform_commands_that_need_vars()` and the other `get_terraform_commands_that_need_*()` functions, `sops_decrypt_file()`,
     `timestamp()`, `uuid()`, `bcrypt()` and `abspath()`. Their values are only known when Terragrunt runs, differ on each run, or depend on the directory Terragrunt runs in.
     They are fine elsewhere, e.g. in hooks, `extra_arguments.commands`, `skip` or plain values of `inputs`.
-    v0.17.4 and v0.18.0-rc1 took `get_terraform_command()` as `""` and `get_terraform_cli_args()` as `[]`, e.g. `source = "../modules//${get_terraform_command()}"` as `../modules//`.
+    v0.17.4 took `get_terraform_command()` as `""` and `get_terraform_cli_args()` as `[]`, e.g. `source = "../modules//${get_terraform_command()}"` as `../modules//`.
     `terramate create --all-terragrunt` does not need the source: it creates the stack of a module whose source uses such a value, also `dependency.<name>.outputs`, on which v0.17.4 failed.
     It fails if an `include` path or a dependency uses one, e.g. `get_terraform_command()` or `run_cmd()`, where v0.17.4 created the stacks.
   - `mark_glob_as_read()` fails change detection wherever a Terragrunt module calls it, also in a local that nothing uses, except in `inputs`, where it is ignored as before,
     with an error that names the call and asks to open an issue. The errors of all stacks are reported together.
     v0.17.4 failed with `There is no function named "mark_glob_as_read"` on the first module that called it outside of `inputs`, also in `terramate create --all-terragrunt`, which now creates the stacks.
   - (**BREAKING CHANGE**) Terramate never runs the command of `run_cmd()`. A fact that uses its output is an error, as for the values above.
-    v0.17.4 ran the commands of all locals, also of the ones that nothing used; v0.18.0-rc1 ran the ones that a fact or the path of a read needed.
-  - `get_terragrunt_source_cli_flag()` returns the source that `TG_SOURCE` or `TERRAGRUNT_SOURCE` set, as in Terragrunt. v0.17.4 and v0.18.0-rc1 returned `""`.
+    v0.17.4 ran the commands of all locals, also of the ones that nothing used.
+  - `get_terragrunt_source_cli_flag()` returns the source that `TG_SOURCE` or `TERRAGRUNT_SOURCE` set, as in Terragrunt. v0.17.4 returned `""`.
   - Terramate does not assume IAM roles, e.g. of `iam_role` or `TG_IAM_ASSUME_ROLE`. The result of a `get_aws_*()` function is then not known,
     so a module whose source uses it fails to load. See [#2415](https://github.com/terramate-io/terramate/issues/2415).
   - A relative path in `file()` resolves against the directory of the file that contains the call, as in Terragrunt.
   - A `dependency` block that overrides an included block by name only counts with its own path.
   - A Terragrunt configuration that cannot be read is an error, unless a module includes it or reads it to load, directly or through a configuration that it reads to load.
   - `find_in_parent_folders()` also searches above the project root, as in Terragrunt. Files found there are not tracked and a warning is shown.
+  - A `dependency` block that sets `config_path` to `null` without `enabled = false` in a module, a configuration with a `terraform` source, is an error that names the file and line, as in Terragrunt v1.2.4.
+    v0.17.4 ignored such a block.
 - Change detection and the dependency flags of `list` and `run` no longer fail on a cycle of Terragrunt dependencies.
   `terramate create --all-terragrunt` still reports it.
 - Hide the deprecation warnings and log messages of Terragrunt.
-- Terragrunt change detection does not read the autoinclude file `terragrunt.autoinclude.hcl`, as in v0.17.4.
-  Terragrunt Stacks, which generate it, are not part of change detection. A change to the file still changes the stack of its directory.
-  If you need Terragrunt Stacks in change detection, please open an issue at https://github.com/terramate-io/terramate/issues.
-- Terragrunt change detection evaluates each configuration once, as the latest Terragrunt version does. Files that only older Terragrunt versions read are not change triggers.
-  - A file that a module includes or reads evaluates `feature` with its own flags, as in Terragrunt v1.0.0 and later. Terragrunt v0.91.3 and earlier take the flags of the unit instead; for stacks on these versions that use feature flags in included or read files, change detection follows the newer behaviour.
-  - `get_default_retryable_errors()` returns the errors of Terragrunt v1.0.1 and later.
-  - A `dependency` block that sets `config_path` to `null` without `enabled = false` is an error that names the file and line, as in Terragrunt v1.2.4. v0.17.4 and Terragrunt before v1.2.4 ignore such a block.
 - Reduce the size of the `terramate` and `terramate-ls` binaries by about 24 MB each.
 
 ### Fixed
