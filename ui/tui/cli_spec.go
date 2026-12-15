@@ -271,7 +271,7 @@ type outputsSharingFlags struct {
 }
 
 type terragruntFlags struct {
-	TerragruntFeature []string `sep:"none" placeholder:"NAME=VALUE" help:"Set feature flags of Terragrunt for change detection and the dependency filters, instead of TG_FEATURE. Takes a comma-separated list of NAME=VALUE pairs, as TG_FEATURE does, and can be repeated."`
+	TerragruntFeature []string `sep:"none" placeholder:"NAME=VALUE" help:"Set a feature flag of Terragrunt for change detection and the dependency filters, over its value in TG_FEATURE. Takes one NAME=VALUE, as the --feature flag of Terragrunt does. Repeat it to set several feature flags."`
 }
 
 type cloudTargetFlags struct {

@@ -27,15 +27,14 @@ type Env struct {
 	// run_cmd, which can read any variable. If it is nil, there are none.
 	Vars func() (map[string]string, error)
 
-	// Features are the values of --terragrunt-feature, each a list of
-	// KEY=VALUE pairs separated by commas. If there are any, they set the
-	// feature flags of Terragrunt, and TG_FEATURE and TERRAGRUNT_FEATURE
-	// are not looked up.
+	// Features are the values of --terragrunt-feature, each a single
+	// NAME=VALUE. A feature flag that they set wins over the value of
+	// TG_FEATURE and TERRAGRUNT_FEATURE, which are looked up all the same.
 	Features []string
 }
 
-// CheckFeatureFlags fails if a value of --terragrunt-feature is not a list of
-// KEY=VALUE pairs separated by commas, as Terragrunt takes TG_FEATURE.
+// CheckFeatureFlags fails if a value of --terragrunt-feature is not a single
+// NAME=VALUE, as Terragrunt takes its option --feature.
 func CheckFeatureFlags(values []string) error {
 	return extract.CheckFeatureFlags(values)
 }

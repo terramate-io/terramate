@@ -93,8 +93,8 @@ type TerragruntEnv struct {
 	// Terragrunt looks up a variable that run.env sets, or runs a command.
 	Vars func(st *Stack) (map[string]string, error)
 
-	// Features are the values of --terragrunt-feature, which set the
-	// feature flags of Terragrunt in every stack instead of TG_FEATURE.
+	// Features are the values of --terragrunt-feature, which set feature
+	// flags of Terragrunt in every stack over the ones of TG_FEATURE.
 	Features []string
 }
 

@@ -110,10 +110,9 @@ type Env struct {
 	// can read any variable. If it is nil, there are none.
 	Vars func() (map[string]string, error)
 
-	// Features are the values of FeatureFlagOption, each a list of
-	// KEY=VALUE pairs separated by commas. If there are any, they set the
-	// feature flags, and TG_FEATURE and TERRAGRUNT_FEATURE are not looked
-	// up.
+	// Features are the values of FeatureFlagOption, each a single
+	// NAME=VALUE. A flag that they set wins over the value of TG_FEATURE
+	// and TERRAGRUNT_FEATURE, which are looked up all the same.
 	Features []string
 
 	// CommandLine is the command line of Terragrunt, if it is known. If it
@@ -177,10 +176,10 @@ func (x *Extractor) Load(cfgfile string) (*Facts, error) {
 // and later merge into a configuration, is not read: Terragrunt Stacks,
 // which generate it, are not supported.
 //
-// The feature flags are taken as the latest Terragrunt version takes them:
-// the ones of the command line if it sets any, otherwise the ones of the
-// environment. A file that the configuration includes or reads evaluates the
-// variable feature with its own flags.
+// A feature flag takes the value of FeatureFlagOption, otherwise the one of
+// the environment, otherwise its default: see featureFlags. A file that the
+// configuration includes or reads evaluates the variable feature with its
+// own flags, as the latest Terragrunt version does.
 func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	facts, r, err := x.load(filepath.Clean(cfgfile), env)
 	if r != nil && r.envErr != nil {

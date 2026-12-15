@@ -9,7 +9,7 @@ type EngineRequirement struct {
 	Experiments []string
 
 	// TerragruntFeatures are the values of --terragrunt-feature, which
-	// set the feature flags of Terragrunt instead of TG_FEATURE.
+	// set feature flags of Terragrunt over the ones of TG_FEATURE.
 	TerragruntFeatures []string
 }
 

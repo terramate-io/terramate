@@ -28,10 +28,9 @@ terraform {
 }
 `
 
-// The feature flags of a stack are the ones of --terragrunt-feature if it is
-// given, otherwise the ones of TG_FEATURE in the environment of the stack,
-// otherwise the defaults. They select the source and the var files of the
-// module.
+// A feature flag of a stack takes the value of --terragrunt-feature,
+// otherwise the one of TG_FEATURE in the environment of the stack, otherwise
+// its default. It selects the source and the var files of the module.
 //
 // The test sets the environment of the process, so it does not run in
 // parallel.
@@ -74,9 +73,9 @@ func TestTerragruntModuleTakesTheFeatureFlagsOfItsStack(t *testing.T) {
 			processEnv: "env=prod",
 			features:   []string{"other=x"},
 			want: map[string]string{
-				"/process": "dev",
-				"/runenv":  "dev",
-				"/unset":   "dev",
+				"/process": "prod",
+				"/runenv":  "qa",
+				"/unset":   "prod",
 			},
 		},
 	} {

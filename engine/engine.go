@@ -200,10 +200,10 @@ func (e *Engine) ReloadConfig(ctx context.Context) error {
 	return nil
 }
 
-// SetTerragruntFeatures sets the values of --terragrunt-feature, each a list
-// of KEY=VALUE pairs separated by commas. If there are any, the Terragrunt
-// modules are loaded with these feature flags instead of the ones of
-// TG_FEATURE. It must be called before the modules are used.
+// SetTerragruntFeatures sets the values of --terragrunt-feature, each a
+// single NAME=VALUE. The Terragrunt modules are loaded with these feature
+// flags over the ones of TG_FEATURE. It must be called before the modules
+// are used.
 func (e *Engine) SetTerragruntFeatures(features []string) {
 	e.tgFeatures = features
 	setTerragruntEnv(e.project.root, features)

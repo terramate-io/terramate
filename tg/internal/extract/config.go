@@ -542,8 +542,7 @@ func (s *scope) featureValue() (cty.Value, []string) {
 	for _, name := range names {
 		values[name] = defaults[name]
 	}
-	// Terragrunt fails on feature flags of the environment that it cannot
-	// take.
+	// Terragrunt fails on feature flags that it cannot take.
 	set, err := s.run.featureFlags()
 	if err != nil {
 		val := cty.DynamicVal
@@ -683,25 +682,48 @@ const (
 )
 
 // envFeature is a feature flag that the environment or FeatureFlagOption
-// sets. env is the one that sets it.
+// sets. env is the variable or the option that sets it.
 type envFeature struct {
 	env   string
 	name  string
 	value string
 }
 
-// FeatureFlagOption is the option of Terramate that sets the feature flags
-// of Terragrunt instead of the environment.
+// FeatureFlagOption is the option of Terramate that sets a feature flag of
+// Terragrunt, over the value of the environment.
 const FeatureFlagOption = "--terragrunt-feature"
 
-// featureFlags returns the feature flags that FeatureFlagOption or the
-// environment sets, in the order that Terragrunt applies them. If the option
-// is given, the environment is not looked up.
+// featureFlags returns the value of each feature flag that the environment
+// or FeatureFlagOption sets, in the order that the flags are first set. The
+// environment is always looked up and parsed, and FeatureFlagOption wins
+// over it, flag by flag: TG_FEATURE, then TERRAGRUNT_FEATURE, then
+// FeatureFlagOption, and the last value for a flag wins.
 func (r *run) featureFlags() ([]envFeature, error) {
-	if len(r.env.Features) == 0 {
-		return r.envFeatureFlags()
+	flags, err := r.envFeatureFlags()
+	if err != nil {
+		return nil, err
 	}
-	return parseFeatureFlags(r.env.Features)
+	optFlags, err := parseFeatureFlags(r.env.Features)
+	if err != nil {
+		return nil, err
+	}
+	return lastFeatureFlags(append(flags, optFlags...)), nil
+}
+
+// lastFeatureFlags returns the last of the flags for each name, in the
+// order that the names first appear.
+func lastFeatureFlags(flags []envFeature) []envFeature {
+	index := map[string]int{}
+	var last []envFeature
+	for _, flag := range flags {
+		if i, ok := index[flag.name]; ok {
+			last[i] = flag
+			continue
+		}
+		index[flag.name] = len(last)
+		last = append(last, flag)
+	}
+	return last
 }
 
 // envFeatureFlags returns the feature flags that the environment sets, in
@@ -722,48 +744,61 @@ func (r *run) envFeatureFlags() ([]envFeature, error) {
 	return flags, nil
 }
 
-// CheckFeatureFlags fails if a value of FeatureFlagOption is not a list of
-// KEY=VALUE pairs.
+// CheckFeatureFlags fails if a value of FeatureFlagOption is not NAME=VALUE.
 func CheckFeatureFlags(values []string) error {
 	_, err := parseFeatureFlags(values)
 	return err
 }
 
 // parseFeatureFlags parses the values of FeatureFlagOption, in the order
-// that they are given.
+// that they are given. Each one is a single NAME=VALUE, as Terragrunt parses
+// its option --feature: it is not split at commas, it has exactly one "=",
+// and the spaces around the name and the value are trimmed.
 func parseFeatureFlags(values []string) ([]envFeature, error) {
 	var flags []envFeature
 	for _, val := range values {
-		valFlags, err := parseFeatures(FeatureFlagOption, val)
-		if err != nil {
-			return nil, err
+		flag, ok := parseFeature(val)
+		if !ok {
+			return nil, errors.E("%s %q is not NAME=VALUE", FeatureFlagOption, val)
 		}
-		flags = append(flags, valFlags...)
+		flag.env = FeatureFlagOption
+		flags = append(flags, flag)
 	}
 	return flags, nil
 }
 
-// parseFeatures parses the feature flags that from sets as KEY=VALUE pairs
-// separated by commas, as Terragrunt parses TG_FEATURE: an empty pair is
-// skipped, a pair has exactly one "=", and the spaces around a key and a
-// value are trimmed. There is no escaping.
-func parseFeatures(from, val string) ([]envFeature, error) {
+// parseFeatures parses the feature flags that the environment variable env
+// sets as KEY=VALUE pairs separated by commas, as Terragrunt parses
+// TG_FEATURE: an empty pair is skipped, and each other pair is parsed by
+// parseFeature.
+func parseFeatures(env, val string) ([]envFeature, error) {
 	var flags []envFeature
 	for _, entry := range strings.Split(val, ",") {
 		if entry == "" {
 			continue
 		}
-		parts := strings.Split(entry, "=")
-		if len(parts) != 2 {
-			return nil, errors.E("%s is not a list of KEY=VALUE pairs: %q is not a KEY=VALUE pair", from, entry)
+		flag, ok := parseFeature(entry)
+		if !ok {
+			return nil, errors.E("%s is not a list of KEY=VALUE pairs: %q is not a KEY=VALUE pair", env, entry)
 		}
-		flags = append(flags, envFeature{
-			env:   from,
-			name:  strings.TrimSpace(parts[0]),
-			value: strings.TrimSpace(parts[1]),
-		})
+		flag.env = env
+		flags = append(flags, flag)
 	}
 	return flags, nil
+}
+
+// parseFeature parses a feature flag set as KEY=VALUE, and tells if entry is
+// one: it has exactly one "=", and the spaces around the key and the value
+// are trimmed. There is no escaping.
+func parseFeature(entry string) (envFeature, bool) {
+	parts := strings.Split(entry, "=")
+	if len(parts) != 2 {
+		return envFeature{}, false
+	}
+	return envFeature{
+		name:  strings.TrimSpace(parts[0]),
+		value: strings.TrimSpace(parts[1]),
+	}, true
 }
 
 // constraintCheckFunc returns the function constraint_check, which tells if

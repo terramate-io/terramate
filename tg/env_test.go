@@ -84,9 +84,9 @@ func TestNewEnvFailsWithTheErrorOfTheVariables(t *testing.T) {
 	assert.IsTrue(t, err != nil && err.Error() == "run.env fails", "want the error of the variables, got %v", err)
 }
 
-// The values of --terragrunt-feature are lists of KEY=VALUE pairs separated
-// by commas, which Terragrunt takes in TG_FEATURE: an empty pair is skipped,
-// and a pair has exactly one "=".
+// Each value of --terragrunt-feature is a single NAME=VALUE, as Terragrunt
+// takes its option --feature: it is not split at commas, and it has exactly
+// one "=".
 func TestCheckFeatureFlags(t *testing.T) {
 	t.Parallel()
 
@@ -95,14 +95,16 @@ func TestCheckFeatureFlags(t *testing.T) {
 		wantErr string
 	}{
 		{values: nil},
-		{values: []string{""}},
-		{values: []string{"a=1, b=2"}},
-		{values: []string{"a=1,a=3"}},
-		{values: []string{"a=1,", "b="}},
-		{values: []string{"v=a=b"}, wantErr: `--terragrunt-feature is not a list of KEY=VALUE pairs: "v=a=b" is not a KEY=VALUE pair`},
-		{values: []string{"v=a,b"}, wantErr: `--terragrunt-feature is not a list of KEY=VALUE pairs: "b" is not a KEY=VALUE pair`},
-		{values: []string{"a=1", "v"}, wantErr: `"v" is not a KEY=VALUE pair`},
-		{values: []string{"a=1, ,b=2"}, wantErr: `" " is not a KEY=VALUE pair`},
+		{values: []string{"a=1"}},
+		{values: []string{" a = 1 "}},
+		{values: []string{"a="}},
+		{values: []string{"a=1", "a=3"}},
+		{values: []string{"a=1,b"}},
+		{values: []string{""}, wantErr: `--terragrunt-feature "" is not NAME=VALUE`},
+		{values: []string{"v"}, wantErr: `--terragrunt-feature "v" is not NAME=VALUE`},
+		{values: []string{"v=a=b"}, wantErr: `--terragrunt-feature "v=a=b" is not NAME=VALUE`},
+		{values: []string{"a=1,a=3"}, wantErr: `--terragrunt-feature "a=1,a=3" is not NAME=VALUE`},
+		{values: []string{"a=1", "v"}, wantErr: `--terragrunt-feature "v" is not NAME=VALUE`},
 	} {
 		err := tg.CheckFeatureFlags(tc.values)
 		if tc.wantErr == "" {
