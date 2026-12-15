@@ -1623,6 +1623,325 @@ terraform {
 				},
 			},
 		},
+		{
+			// The autoinclude files are not read, as Terragrunt Stacks, which
+			// generate them, are not supported: the facts are the ones of the
+			// configurations without them. Terragrunt 1.2.4 merges them.
+			name: "autoinclude files",
+			layout: []string{
+				`f:app/terragrunt.hcl:` + prjSource + `
+dependency "db" {
+  config_path  = "../db"
+  skip_outputs = true
+}
+
+dependency "store" {
+  config_path  = "../cache"
+  skip_outputs = true
+}
+`,
+				`f:app/terragrunt.autoinclude.hcl:dependency "vpc" {
+  config_path  = "../vpc"
+  skip_outputs = true
+}
+
+dependency "store" {
+  config_path  = "../vpc"
+  skip_outputs = true
+}
+
+dependencies {
+  paths = ["../cache"]
+}
+
+locals {
+  cfg = file("cfg.txt")
+}
+`,
+				`f:app/cfg.txt:cfg`,
+				`f:over/terragrunt.hcl:` + prjSource,
+				`f:over/terragrunt.autoinclude.hcl:terraform {
+  source = "https://some.etc/auto"
+}
+`,
+				`f:no-source/terragrunt.hcl:locals {
+  name = "no-source"
+}
+`,
+				`f:no-source/terragrunt.autoinclude.hcl:terraform {
+  source = "https://some.etc/auto"
+}
+`,
+				`f:inc/root.hcl:` + prjSource,
+				`f:inc/terragrunt.autoinclude.hcl:dependency "net" {
+  config_path  = "${get_terragrunt_dir()}/../net"
+  skip_outputs = true
+}
+
+locals {
+  data = file("data.txt")
+}
+
+inputs = {
+  tier = "auto"
+}
+`,
+				`f:inc/data.txt:data`,
+				`f:web/terragrunt.hcl:include "root" {
+  path = "../inc/root.hcl"
+}
+`,
+				`f:shared/common.hcl:inputs = {
+  region = "eu"
+}
+`,
+				`f:shared/terragrunt.autoinclude.hcl:locals {
+  x = file("x.txt")
+}
+
+inputs = {
+  region = "auto"
+}
+`,
+				`f:shared/x.txt:x`,
+				`f:api/terragrunt.hcl:locals {
+  common = read_terragrunt_config("../shared/common.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.common.inputs.region}"
+}
+`,
+				`f:cache/terragrunt.hcl:` + prjSource,
+				`f:db/terragrunt.hcl:` + prjSource,
+				`f:net/terragrunt.hcl:` + prjSource,
+				`f:vpc/terragrunt.hcl:` + prjSource,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/api"),
+						Source:     "https://some.etc/eu",
+						ConfigFile: project.NewPath("/api/terragrunt.hcl"),
+						DependsOn:  paths("/shared/common.hcl"),
+					},
+					{
+						Path:             project.NewPath("/app"),
+						Source:           "https://some.etc/prj",
+						ConfigFile:       project.NewPath("/app/terragrunt.hcl"),
+						After:            paths("/cache", "/db"),
+						DependencyBlocks: paths("/cache", "/db"),
+						DependsOn:        paths("/cache", "/db"),
+					},
+					module("/cache"),
+					module("/db"),
+					module("/net"),
+					module("/over"),
+					module("/vpc"),
+					{
+						Path:       project.NewPath("/web"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/web/terragrunt.hcl"),
+						DependsOn:  paths("/inc/root.hcl"),
+					},
+				},
+			},
+		},
+		{
+			// The inputs that only the autoinclude file of an exposed include
+			// sets are not there, so a source that refers to them fails.
+			// Terragrunt 1.2.4 merges the file.
+			name: "autoinclude file of an exposed include",
+			layout: []string{
+				`f:inc/root.hcl:` + prjSource,
+				`f:inc/terragrunt.autoinclude.hcl:dependency "net" {
+  config_path  = "${get_terragrunt_dir()}/../net"
+  skip_outputs = true
+}
+
+locals {
+  data = file("data.txt")
+}
+
+inputs = {
+  tier = "auto"
+}
+`,
+				`f:inc/data.txt:data`,
+				`f:exposed/terragrunt.hcl:include {
+  path   = "../inc/root.hcl"
+  expose = true
+}
+
+terraform {
+  source = "https://some.etc/${include.inputs.tier}"
+}
+`,
+				`f:net/terragrunt.hcl:` + prjSource,
+			},
+			want: want{err: errors.E(tg.ErrParsing)},
+		},
+		{
+			// The feature flags and the includes of an autoinclude file are not
+			// read. Terragrunt 1.2.4 reads them.
+			name: "autoinclude files with feature flags and includes",
+			layout: []string{
+				`f:feat/terragrunt.hcl:terraform {
+  source = "https://some.etc/${try(feature.tier.value, "none")}"
+}
+`,
+				`f:feat/terragrunt.autoinclude.hcl:feature "tier" {
+  default = "auto"
+}
+`,
+				`f:inc/root.hcl:` + prjSource,
+				`f:inc/terragrunt.autoinclude.hcl:include "common" {
+  path = "common.hcl"
+}
+`,
+				`f:inc/common.hcl:terraform {
+  source = "https://some.etc/inc"
+}
+`,
+				`f:web/common.hcl:terraform {
+  source = "https://some.etc/web"
+}
+`,
+				`f:web/terragrunt.hcl:include "root" {
+  path = "../inc/root.hcl"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/feat"),
+						Source:     "https://some.etc/none",
+						ConfigFile: project.NewPath("/feat/terragrunt.hcl"),
+					},
+					{
+						Path:       project.NewPath("/web"),
+						Source:     "https://some.etc/prj",
+						ConfigFile: project.NewPath("/web/terragrunt.hcl"),
+						DependsOn:  paths("/inc/root.hcl"),
+					},
+				},
+			},
+		},
+		{
+			// The autoinclude file is not read, so the dependency that sets
+			// config_path to null without disabling itself is an error.
+			// Terragrunt 1.2.4 takes the block of the autoinclude file.
+			name: "dependency set to null in a deep merge that an autoinclude file replaces",
+			layout: []string{
+				`f:root.hcl:dependency "db" {
+  config_path = "../db"
+}
+`,
+				`f:app/terragrunt.hcl:` + prjSource + `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "db" {
+  config_path = null
+}
+`,
+				`f:app/terragrunt.autoinclude.hcl:dependency "db" {
+  config_path  = "../db"
+  skip_outputs = true
+}
+`,
+			},
+			want: want{err: errors.E(tg.ErrParsing)},
+		},
+		{
+			// The autoinclude file of a configuration that is read is not read,
+			// so the configuration is read. Terragrunt 1.2.4 fails to read it and
+			// takes the fallback.
+			name: "configuration read in try that fails to load its autoinclude file",
+			layout: []string{
+				`f:shared/base.hcl:locals {
+  base = "b"
+}
+`,
+				`f:shared/missing/cfg.hcl:locals {
+  name = "new"
+}
+`,
+				`f:shared/missing/terragrunt.autoinclude.hcl:include "base" {
+  path = "../base.hcl"
+}
+
+include "missing" {
+  path = "../missing.hcl"
+}
+`,
+				`f:missing/terragrunt.hcl:locals {
+  name = try(read_terragrunt_config("../shared/missing/cfg.hcl").locals.name, "fallback")
+}
+
+terraform {
+  source = "https://some.etc/${local.name}"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/missing"),
+						Source:     "https://some.etc/new",
+						ConfigFile: project.NewPath("/missing/terragrunt.hcl"),
+						DependsOn:  paths("/shared/missing/cfg.hcl"),
+					},
+				},
+			},
+		},
+		{
+			// A value that fails in an autoinclude file does not fail, as the file
+			// is not read. Terragrunt 1.2.4 fails.
+			name: "source that fails in an autoinclude file",
+			layout: []string{
+				`f:inc/root.hcl:inputs = { name = "ok" }`,
+				`f:inc/terragrunt.autoinclude.hcl:inputs = { name = file("missing.txt") }`,
+				`f:cfg/cfg.hcl:inputs = { name = "ok" }`,
+				`f:cfg/terragrunt.autoinclude.hcl:inputs = { name = file("missing.txt") }`,
+				`f:include/terragrunt.hcl:include "root" {
+  path   = "../inc/root.hcl"
+  expose = true
+}
+
+terraform {
+  source = "https://some.etc/${include.root.inputs.name}"
+}
+`,
+				`f:read/terragrunt.hcl:locals {
+  cfg = read_terragrunt_config("../cfg/cfg.hcl")
+}
+
+terraform {
+  source = "https://some.etc/${local.cfg.inputs.name}"
+}
+`,
+			},
+			want: want{
+				modules: tg.Modules{
+					{
+						Path:       project.NewPath("/include"),
+						Source:     "https://some.etc/ok",
+						ConfigFile: project.NewPath("/include/terragrunt.hcl"),
+						DependsOn:  paths("/inc/root.hcl"),
+					},
+					{
+						Path:       project.NewPath("/read"),
+						Source:     "https://some.etc/ok",
+						ConfigFile: project.NewPath("/read/terragrunt.hcl"),
+						DependsOn:  paths("/cfg/cfg.hcl"),
+					},
+				},
+			},
+		},
 	}
 }
 
