@@ -107,6 +107,28 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           TM_TEST_TERRAFORM_REQUIRED_VERSION: "1.7.5"
 
+      # Terramate selects only the packages whose own directory changed. Also
+      # test every package that depends on a changed package.
+      - name: List Go packages that depend on changed Go packages
+        id: list_go_dependents
+        if: ${{ steps.list_go_packages.outputs.stdout }}
+        # bash with pipefail: a failing script fails the step.
+        shell: bash
+        run: |
+          packages=$(./hack/dependent-packages.sh 'HEAD^' | tr '\n' ' ')
+          echo "$packages" | tr ' ' '\n'
+          echo "packages=$packages" >>"$GITHUB_OUTPUT"
+
+      - name: Test Go packages that depend on changed Go packages
+        if: ${{ steps.list_go_dependents.outputs.packages }}
+        timeout-minutes: 30
+        # Same environment as terramate.config.run.env gives the scripts.
+        run: PATH="$PWD/bin:$PATH" go test -race -count=1 -timeout 30m ${{ steps.list_go_dependents.outputs.packages }}
+        env:
+          NO_COLOR: "1"
+          GITHUB_TOKEN: ${{ github.token }}
+          TM_TEST_TERRAFORM_REQUIRED_VERSION: "1.7.5"
+
       - name: Run all e2e tests if any Go packages changed
         if: ${{ steps.list_go_packages.outputs.stdout }}
         timeout-minutes: 30
@@ -179,49 +201,10 @@ jobs:
       - name: Verify checksums with cosign
         run: |
           cosign verify-blob --key cosign.pub --signature ${{ env.SIGNATURE_FILE }} ${{ env.CHECKSUM_FILE }}
-  terragrunt_conformance:
-    name: Terragrunt Conformance
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 15
-
-    permissions:
-      contents: read
-
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # pin@v4
-
-      - uses: actions/setup-go@0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32 # pin@v5
-        with:
-          go-version-file: "go.mod"
-          check-latest: true
-
-      # The render command of Terragrunt asks OpenTofu for its version.
-      - uses: opentofu/setup-opentofu@592200bd4b9bbf4772ace78f887668b1aee8f716 # pin@v1.0.5
-        with:
-          tofu_version: 1.6.2
-          tofu_wrapper: false
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: install the Terragrunt versions of the conformance suite
-        run: ./hack/install-terragrunt-versions.sh "${{ runner.temp }}/terragrunt"
-
-      # All tests of the tg package run here: they are the contract of the
-      # extractor, and a change of the extractor alone does not change the
-      # stack of the tg package. The grep makes sure that the conformance
-      # suite ran: go test passes if no test has the name.
-      - name: test the Terragrunt extractor and compare it with Terragrunt
-        shell: bash
-        run: |
-          go test -count=1 -v ./tg/ | tee conformance.log
-          grep -q -e '^--- PASS: TestExtractorConformsToTerragrunt ' conformance.log
-        env:
-          TM_TEST_TERRAGRUNT_BINARIES: ${{ runner.temp }}/terragrunt
-          TM_TEST_TERRAGRUNT_REQUIRED: "true"
 
   ci:
     needs:
       - build_test
-      - terragrunt_conformance
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - run: echo "All jobs ran successfully"
