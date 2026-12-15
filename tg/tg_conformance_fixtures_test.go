@@ -572,10 +572,9 @@ terraform {
 			},
 		},
 		{
-			// Terragrunt 0.91.3 and earlier evaluate the variable feature of every
-			// file with the feature flags of the unit over the file's own. Later
-			// versions evaluate it with the flags of the file. The extractor tracks
-			// the var files of both.
+			// An included file and a file that the unit reads evaluate the
+			// variable feature with their own feature flags, not with the ones of
+			// the unit.
 			name: "feature flags of the unit in included and read files",
 			layout: []string{
 				`f:x-a.tfvars:`,
@@ -681,7 +680,7 @@ terraform {
 						Path:       project.NewPath("/units/exposed"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/units/exposed/terragrunt.hcl"),
-						DependsOn:  paths("/root.hcl", "/x-a.tfvars", "/x-b.tfvars"),
+						DependsOn:  paths("/root.hcl", "/x-a.tfvars"),
 					},
 					{
 						Path:       project.NewPath("/units/include-only"),
@@ -693,30 +692,27 @@ terraform {
 						Path:       project.NewPath("/units/read"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/units/read/terragrunt.hcl"),
-						DependsOn:  paths("/units/read/other.hcl", "/x-b.tfvars", "/x-u.tfvars"),
+						DependsOn:  paths("/units/read/other.hcl", "/x-b.tfvars"),
 					},
 					{
 						Path:       project.NewPath("/units/shallow"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/units/shallow/terragrunt.hcl"),
-						DependsOn:  paths("/root.hcl", "/x-a.tfvars", "/x-b.tfvars"),
+						DependsOn:  paths("/root.hcl", "/x-a.tfvars"),
 					},
 					{
 						Path:       project.NewPath("/units/unit-only"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/units/unit-only/terragrunt.hcl"),
-						DependsOn:  paths("/no-flag.hcl", "/x-b.tfvars", "/x-none.tfvars"),
+						DependsOn:  paths("/no-flag.hcl", "/x-none.tfvars"),
 					},
 				},
 			},
 		},
 		{
-			// The feature flags of the unit that Terragrunt 0.91.3 and earlier take
-			// for the other files are the ones of the unit with the ones of the
-			// files that it merges: its own win, and the ones of a later include win
-			// over the ones of an earlier one. The ones of an include that is not
-			// merged do not count. The extractor tracks the var files of all
-			// versions.
+			// The feature flags that the unit merges from its includes do not
+			// change what an included file or a file that the unit reads
+			// evaluates: each file takes its own.
 			name: "feature flags that the unit merges in included and read files",
 			layout: []string{
 				`f:x-a.tfvars:`,
@@ -854,19 +850,19 @@ terraform {
 						Path:       project.NewPath("/units/deep-read"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/units/deep-read/terragrunt.hcl"),
-						DependsOn:  paths("/flags.hcl", "/other.hcl", "/x-b.tfvars", "/x-u.tfvars"),
+						DependsOn:  paths("/flags.hcl", "/other.hcl", "/x-b.tfvars"),
 					},
 					{
 						Path:       project.NewPath("/units/first-include"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/units/first-include/terragrunt.hcl"),
-						DependsOn:  paths("/flags.hcl", "/no-flag.hcl", "/x-none.tfvars", "/x-u.tfvars"),
+						DependsOn:  paths("/flags.hcl", "/no-flag.hcl", "/x-none.tfvars"),
 					},
 					{
 						Path:       project.NewPath("/units/later-include-wins"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/units/later-include-wins/terragrunt.hcl"),
-						DependsOn:  paths("/flags.hcl", "/root.hcl", "/x-a.tfvars", "/x-u.tfvars"),
+						DependsOn:  paths("/flags.hcl", "/root.hcl", "/x-a.tfvars"),
 					},
 					{
 						Path:       project.NewPath("/units/not-merged"),
@@ -878,28 +874,26 @@ terraform {
 						Path:       project.NewPath("/units/own-wins"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/units/own-wins/terragrunt.hcl"),
-						DependsOn:  paths("/flags.hcl", "/root.hcl", "/x-a.tfvars", "/x-v.tfvars"),
+						DependsOn:  paths("/flags.hcl", "/root.hcl", "/x-a.tfvars"),
 					},
 					{
 						Path:       project.NewPath("/units/read"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/units/read/terragrunt.hcl"),
-						DependsOn:  paths("/flags.hcl", "/other.hcl", "/x-b.tfvars", "/x-u.tfvars"),
+						DependsOn:  paths("/flags.hcl", "/other.hcl", "/x-b.tfvars"),
 					},
 					{
 						Path:       project.NewPath("/units/second-include"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/units/second-include/terragrunt.hcl"),
-						DependsOn:  paths("/flags.hcl", "/no-flag.hcl", "/x-none.tfvars", "/x-u.tfvars"),
+						DependsOn:  paths("/flags.hcl", "/no-flag.hcl", "/x-none.tfvars"),
 					},
 				},
 			},
 		},
 		{
-			// Terragrunt 0.91.3 and earlier take the feature flags of the unit from
-			// a first parse of it, so a file that an include block reads has the
-			// flags of the includes that follow too. The extractor tracks the files
-			// of all versions.
+			// A file that an include block reads takes its own feature flags,
+			// whichever include comes first.
 			name: "feature flags that the unit merges in a file that an include block reads",
 			layout: []string{
 				`f:x-b.tfvars:`,
@@ -957,21 +951,20 @@ include "flags" {
 						Path:       project.NewPath("/units/flags-first"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/units/flags-first/terragrunt.hcl"),
-						DependsOn:  paths("/flags.hcl", "/path.hcl", "/root-b.hcl", "/root-u.hcl", "/x-b.tfvars", "/x-u.tfvars"),
+						DependsOn:  paths("/flags.hcl", "/path.hcl", "/root-b.hcl", "/x-b.tfvars"),
 					},
 					{
 						Path:       project.NewPath("/units/flags-last"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/units/flags-last/terragrunt.hcl"),
-						DependsOn:  paths("/flags.hcl", "/path.hcl", "/root-b.hcl", "/root-u.hcl", "/x-b.tfvars", "/x-u.tfvars"),
+						DependsOn:  paths("/flags.hcl", "/path.hcl", "/root-b.hcl", "/x-b.tfvars"),
 					},
 				},
 			},
 		},
 		{
-			// Terragrunt 1.2.4 evaluates a deep merged included file with its own
-			// feature flags. Terragrunt 0.91.3 and earlier take the ones of the
-			// unit. The extractor tracks the var files of both.
+			// A deep merged included file evaluates the variable feature with its
+			// own feature flags.
 			name: "feature flags of the unit in a deep merged included file",
 			layout: []string{
 				`f:x-a.tfvars:`,
@@ -1005,7 +998,7 @@ feature "x" {
 						Path:       project.NewPath("/units/deep"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/units/deep/terragrunt.hcl"),
-						DependsOn:  paths("/root.hcl", "/x-a.tfvars", "/x-b.tfvars"),
+						DependsOn:  paths("/root.hcl", "/x-a.tfvars"),
 					},
 				},
 			},
@@ -1958,11 +1951,9 @@ func TestExtractorOnTheConformanceFixturesWithFeatureFlags(t *testing.T) {
 		wantDependsOn []string
 	}{
 		{
-			// Terragrunt 0.82.0 first parses the unit with the feature flags of
-			// TG_FEATURE and of the command line, later versions with the ones of the
-			// command line only, so a file that an include block reads can select
-			// another include, whose feature flags the unit then has for the files
-			// that it reads. The extractor tracks the files of all versions.
+			// The feature flags of the command line override the ones of
+			// TG_FEATURE, so the file that an include block reads selects root-b.hcl,
+			// and the file that the unit reads takes its own feature flags.
 			name: "feature flags that the unit merges with TG_FEATURE and the command line",
 			layout: []string{
 				`f:x-b.tfvars:`,
@@ -2011,13 +2002,11 @@ terraform {
 `,
 			},
 			env:           tg.Env{Vars: map[string]string{"TG_FEATURE": "x=c"}, Features: []string{"z=1"}},
-			wantDependsOn: []string{"/other.hcl", "/path.hcl", "/root-b.hcl", "/root-c.hcl", "/x-b.tfvars", "/x-c.tfvars", "/x-o.tfvars"},
+			wantDependsOn: []string{"/other.hcl", "/path.hcl", "/root-b.hcl", "/x-o.tfvars"},
 		},
 		{
-			// Terragrunt 0.82.0 merges the feature flags of --feature into the ones
-			// of TG_FEATURE, later versions take only the ones of --feature, and
-			// versions up to 0.91.3 evaluate an included file with the feature flags
-			// of the unit. The extractor tracks the var files of all versions.
+			// The feature flags of the command line override the ones of
+			// TG_FEATURE, and the included file takes its own default for x.
 			name: "feature flags of the unit, TG_FEATURE and the command line in an included file",
 			layout: []string{
 				`f:x-a-d.tfvars:`,
@@ -2050,7 +2039,7 @@ feature "x" {
 `,
 			},
 			env:           tg.Env{Vars: map[string]string{"TG_FEATURE": "x=c"}, Features: []string{"y=d"}},
-			wantDependsOn: []string{"/root.hcl", "/x-a-d.tfvars", "/x-b-d.tfvars", "/x-c-d.tfvars"},
+			wantDependsOn: []string{"/root.hcl", "/x-a-d.tfvars"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
