@@ -362,6 +362,11 @@ rangeStacks:
 		if _, ok := stackSet[stack.Dir]; ok {
 			continue
 		}
+		if _, ok := ignoreSet[stack.Dir]; ok {
+			// The changes of the stack are ignored, so they are not
+			// detected, and its modules cannot fail change detection.
+			continue
+		}
 
 		if changed, ok := hasChangedWatchedFiles(stack, changedFiles); ok {
 			logger.Debug().

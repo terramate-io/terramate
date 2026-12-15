@@ -93,6 +93,8 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
 - Fix `terramate.config.change_detection.terragrunt.enabled = "off"` not turning off Terragrunt completely.
   The dependency flags of `list`, `run` and `script run`, e.g. `--include-all-dependencies`, still followed Terragrunt `dependency` blocks,
   and `--changed` and the dependency flags still read the Terragrunt configurations and reported their errors and warnings.
+- Fix change detection failing on the Terragrunt module of a stack whose changes are ignored with `terramate trigger --ignore-change`.
+  Such a stack is now skipped before its module is read.
 
 ## 0.17.4
 

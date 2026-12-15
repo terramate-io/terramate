@@ -79,6 +79,20 @@ inputs = {
   data = file("../shared/missing.txt")
 }
 `
+		// Terragrunt fails on an include whose file it does not find.
+		missingInclude = `
+include "root" {
+  path = find_in_parent_folders("missing.hcl")
+}
+`
+		// ignoreA is a trigger that ignores the changes of the stack a.
+		ignoreA = `trigger {
+  ctime   = 1797349290
+  reason  = "ignored"
+  type    = ignore-change
+  context = stack
+}
+`
 		// Terragrunt fails on a local that reads a file that does not
 		// exist, unless the local catches the error.
 		missingFileInLocals = `
@@ -132,6 +146,44 @@ locals {
 			wantErrs: []string{
 				undeterminedErr("/a/terragrunt.hcl:10,10-60", "/a", reasonDependency),
 				undeterminedErr("/b/terragrunt.hcl:6,10-52", "/b", reasonWorkingDir),
+			},
+		},
+		{
+			// A stack whose changes are ignored is skipped before its
+			// module is read.
+			name: "undetermined read path in a stack whose changes are ignored",
+			base: tgUndeterminedLayout(dependencyInInputs, ""),
+			changes: map[string]string{
+				"docs/README.md":              "# changed",
+				".tmtriggers/a/ignore.tm.hcl": ignoreA,
+			},
+		},
+		{
+			name: "module that fails to load in a stack whose changes are ignored",
+			base: tgUndeterminedLayout(missingInclude, ""),
+			changes: map[string]string{
+				"docs/README.md":              "# changed",
+				".tmtriggers/a/ignore.tm.hcl": ignoreA,
+			},
+		},
+		{
+			// The other stacks of the changed module are detected.
+			name: "changed module of a stack whose changes are ignored",
+			base: tgUndeterminedLayout(dependencyInInputs, workingDirInLocals),
+			changes: map[string]string{
+				"modules/m/main.tf":           "# changed",
+				".tmtriggers/a/ignore.tm.hcl": ignoreA,
+				".tmtriggers/b/ignore.tm.hcl": ignoreA,
+			},
+			want: []changedStackWant{
+				{
+					dir:    "/dep",
+					reason: `stack changed because module "/dep" changed because module "/dep" changed because module "../modules/m" has unmerged changes`,
+				},
+				{
+					dir:    "/other",
+					reason: `stack changed because module "/other" changed because module "/other" changed because module "../modules/m" has unmerged changes`,
+				},
 			},
 		},
 		{
