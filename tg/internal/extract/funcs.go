@@ -57,7 +57,7 @@ var unsupportedFuncs = map[string]cty.Type{
 	"get_terraform_command":                        cty.String,
 	"get_terraform_cli_args":                       cty.List(cty.String),
 	"get_working_dir":                              cty.String,
-	funcGetDefaultRetryableErrors:                  cty.List(cty.String),
+	"get_default_retryable_errors":                 cty.List(cty.String),
 	"get_terraform_commands_that_need_vars":        cty.List(cty.String),
 	"get_terraform_commands_that_need_locking":     cty.List(cty.String),
 	"get_terraform_commands_that_need_input":       cty.List(cty.String),
