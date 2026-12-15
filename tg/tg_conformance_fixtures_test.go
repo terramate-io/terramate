@@ -1052,8 +1052,9 @@ feature "x" {
 			},
 		},
 		{
-			// The default retryable errors of Terragrunt select the var file and the
-			// file that the unit reads.
+			// The default retryable errors are not supported in change detection,
+			// so the var file and the read are not determined. Terragrunt reads
+			// /vars/30.tfvars.
 			name: "var files whose paths depend on the default retryable errors",
 			layout: []string{
 				`f:vars/14.tfvars:x = 14`,
@@ -1079,7 +1080,10 @@ locals {
 						Path:       project.NewPath("/app"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/app/terragrunt.hcl"),
-						DependsOn:  paths("/vars/30.tfvars"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: unsupportedRead("get_default_retryable_errors()")},
+							{Reason: unsupportedRead("get_default_retryable_errors()")},
+						},
 					},
 				},
 			},
