@@ -1938,7 +1938,7 @@ terraform {
 }
 
 // TestExtractorOnTheConformanceFixturesWithFeatureFlags checks the files that
-// the feature flags of TG_FEATURE and of the command line select in the
+// the feature flags of TG_FEATURE and of --terragrunt-feature select in the
 // projects of the Terragrunt conformance suite.
 func TestExtractorOnTheConformanceFixturesWithFeatureFlags(t *testing.T) {
 	t.Parallel()
@@ -1950,7 +1950,7 @@ func TestExtractorOnTheConformanceFixturesWithFeatureFlags(t *testing.T) {
 		wantDependsOn []string
 	}{
 		{
-			// The feature flags of the command line override the ones of
+			// The feature flags of --terragrunt-feature replace the ones of
 			// TG_FEATURE, so the file that an include block reads selects root-b.hcl,
 			// and the file that the unit reads takes its own feature flags.
 			name: "feature flags that the unit merges with TG_FEATURE and the command line",
@@ -2004,7 +2004,7 @@ terraform {
 			wantDependsOn: []string{"/other.hcl", "/path.hcl", "/root-b.hcl", "/x-o.tfvars"},
 		},
 		{
-			// The feature flags of the command line override the ones of
+			// The feature flags of --terragrunt-feature replace the ones of
 			// TG_FEATURE, and the included file takes its own default for x.
 			name: "feature flags of the unit, TG_FEATURE and the command line in an included file",
 			layout: []string{
