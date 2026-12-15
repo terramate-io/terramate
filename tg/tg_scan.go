@@ -6,10 +6,12 @@ package tg
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
 
+	"github.com/terramate-io/hcl/v2"
 	"github.com/terramate-io/terramate"
 	"github.com/terramate-io/terramate/errors"
 	"github.com/terramate-io/terramate/fs"
@@ -78,7 +80,7 @@ func loadModule(
 		CreateStacks: createStacks,
 	})
 	if err != nil {
-		return nil, false, errors.E(ErrParsing, err, "parsing module at %s", absDir)
+		return nil, false, loadError(rootdir, dir, err)
 	}
 	if !facts.IsModule {
 		return nil, false, nil
@@ -86,14 +88,14 @@ func loadModule(
 	if u := facts.UndeterminedSource; u != nil && !createStacks {
 		// A source that cannot be determined is an error, as it was for the
 		// embedded Terragrunt library.
-		return nil, false, errors.E(ErrParsing, errors.E(u.Range, u.Reason), "parsing module at %s", absDir)
+		return nil, false, loadError(rootdir, dir, errors.E(u.Range, u.Reason))
 	}
 	unresolved := append(slices.Clip(facts.UnresolvedDependencies), facts.UnresolvedDependenciesPaths...)
 	if trackDependencies && len(unresolved) > 0 {
 		// The dependencies are triggers of the module, so they must be
 		// known.
 		dep := unresolved[0]
-		return nil, false, errors.E(ErrParsing, errors.E(dep.Range, dep.Reason), "parsing module at %s", absDir)
+		return nil, false, loadError(rootdir, dir, errors.E(dep.Range, dep.Reason))
 	}
 
 	mod := &Module{
@@ -201,6 +203,62 @@ func loadModule(
 	}
 	mod.Env = facts.Env
 	return mod, true, nil
+}
+
+// loadError returns the error of the load of the module in the directory
+// dir of the project at rootdir. The files of the project in it are shown
+// as paths of the project, like the module.
+func loadError(rootdir string, dir project.Path, err error) error {
+	return errors.E(ErrParsing, withProjectPaths(rootdir, err), "module %s", dir)
+}
+
+// withProjectPaths returns err with the files of the project at rootdir as
+// paths of the project, in its ranges and in its messages. err is not
+// changed.
+func withProjectPaths(rootdir string, err error) error {
+	projectFile := func(rng hcl.Range) hcl.Range {
+		if rng.Filename != "" && filepath.IsAbs(rng.Filename) && inProject(rootdir, rng.Filename) {
+			rng.Filename = project.PrjAbsPath(rootdir, rng.Filename).String()
+		}
+		return rng
+	}
+	// A path in a message ends at a space or a quote.
+	inMessage := regexp.MustCompile(regexp.QuoteMeta(rootdir+string(filepath.Separator)) + `[^\s"']*`)
+	projectMessage := func(msg string) string {
+		return inMessage.ReplaceAllStringFunc(msg, func(path string) string {
+			return "/" + filepath.ToSlash(strings.TrimPrefix(path, rootdir+string(filepath.Separator)))
+		})
+	}
+	switch e := err.(type) {
+	case *errors.Error:
+		c := *e
+		c.FileRange = projectFile(c.FileRange)
+		c.Description = projectMessage(c.Description)
+		if c.Err != nil {
+			c.Err = withProjectPaths(rootdir, c.Err)
+		}
+		return &c
+	case *errors.List:
+		l := errors.L()
+		for _, el := range e.Errors() {
+			l.Append(withProjectPaths(rootdir, el))
+		}
+		return l
+	case *hcl.Diagnostic:
+		c := *e
+		c.Summary = projectMessage(c.Summary)
+		c.Detail = projectMessage(c.Detail)
+		if c.Subject != nil {
+			subject := projectFile(*c.Subject)
+			c.Subject = &subject
+		}
+		if c.Context != nil {
+			context := projectFile(*c.Context)
+			c.Context = &context
+		}
+		return &c
+	}
+	return err
 }
 
 // ScanModules scans dir looking for Terragrunt modules. It returns a list of

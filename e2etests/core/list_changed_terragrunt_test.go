@@ -357,7 +357,7 @@ locals {
 	AssertRunResult(t, cli.Run("list", "--changed"), RunExpected{
 		Status: 1,
 		StderrRegex: regexp.QuoteMeta("module /a: run_cmd() is not yet supported in change detection " +
-			"(used in the path of a file that the configuration reads)"),
+			"(used in a read path)"),
 	})
 }
 

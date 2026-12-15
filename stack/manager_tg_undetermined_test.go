@@ -281,7 +281,7 @@ var (
 // that uses what change detection does not support yet.
 func unsupportedRead(what string) string {
 	return what + " is not yet supported in change detection " +
-		"(used in the path of a file that the configuration reads). " +
+		"(used in a read path). " +
 		"If you need it, please open an issue at https://github.com/terramate-io/terramate/issues " +
 		"explaining your use case."
 }

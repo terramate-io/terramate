@@ -159,6 +159,11 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	if r != nil && r.envErr != nil {
 		return nil, r.envErr
 	}
+	if errors.IsKind(err, ErrUndetermined) {
+		// The error tells what cannot be determined and why, so the kind
+		// would only repeat it.
+		err = failure(err)
+	}
 	return facts, err
 }
 
@@ -505,7 +510,7 @@ func (r *run) sweepRead(rng hcl.Range, determine func() (bool, []string)) {
 }
 
 // readFact is the fact that an undetermined read cannot determine.
-const readFact = "the path of a file that the configuration reads"
+const readFact = "a read path"
 
 // addUndetermined records that the reads at rng cannot be determined for
 // the given reasons.

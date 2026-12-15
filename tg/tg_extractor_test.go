@@ -3249,12 +3249,18 @@ dependency "b" {
 
 			_, err := tg.ScanModules(s.RootDir(), project.NewPath("/"), true)
 			assert.Error(t, err)
+			// The files of the project are shown as paths of the project.
 			for _, want := range []string{
-				filepath.Join(s.RootDir(), "mod", "terragrunt.hcl") + tc.wantPos,
+				"/mod/terragrunt.hcl" + tc.wantPos,
+				"module /mod: ",
 				tc.wantReason,
 			} {
 				assert.IsTrue(t, strings.Contains(err.Error(), want), "want %q in the error: %v", want, err)
 			}
+			assert.IsTrue(t, !strings.Contains(err.Error(), s.RootDir()),
+				"the error has a path of the host: %v", err)
+			assert.IsTrue(t, !strings.Contains(err.Error(), "the value cannot be determined"),
+				"the error names the kind of the error of the fact: %v", err)
 			assert.IsTrue(t, !strings.HasSuffix(strings.TrimSpace(err.Error()), ":"),
 				"the error has no reason: %v", err)
 		})
@@ -6008,7 +6014,7 @@ func unsupported(what, fact string) string {
 // unsupportedRead returns the reason why the path of a read is not known
 // that uses what change detection does not support yet.
 func unsupportedRead(what string) string {
-	return unsupported(what, "the path of a file that the configuration reads")
+	return unsupported(what, "a read path")
 }
 
 // unsupportedGlob is the reason why the files that mark_glob_as_read marks
