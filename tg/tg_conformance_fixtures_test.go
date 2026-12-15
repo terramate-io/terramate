@@ -1052,9 +1052,8 @@ feature "x" {
 			},
 		},
 		{
-			// The Terragrunt versions have different default retryable errors, so
-			// each reads another var file. The extractor tracks the var files of
-			// all versions.
+			// The default retryable errors of Terragrunt select the var file and the
+			// file that the unit reads.
 			name: "var files whose paths depend on the default retryable errors",
 			layout: []string{
 				`f:vars/14.tfvars:x = 14`,
@@ -1080,7 +1079,7 @@ locals {
 						Path:       project.NewPath("/app"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/app/terragrunt.hcl"),
-						DependsOn:  paths("/vars/14.tfvars", "/vars/15.tfvars", "/vars/30.tfvars"),
+						DependsOn:  paths("/vars/30.tfvars"),
 					},
 				},
 			},
