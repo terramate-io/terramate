@@ -27,8 +27,6 @@ This release has breaking changes, see **Changed**.
 ### Added
 
 - Add support for newer Terragrunt versions. Terragrunt configurations are evaluated as the latest Terragrunt version (v1.2.4) evaluates them. v0.17.4 evaluated them as Terragrunt v0.82.0.
-  - Constructs of newer versions are read, e.g. `dependency.<name>.inputs` or an `include` block without a label.
-  - A file that a module includes or reads evaluates `feature` with its own flags, as in Terragrunt v1.0.0 and later. Terragrunt v0.91.3 and earlier take the flags of the unit instead.
 - Add change detection for more files that Terragrunt modules read:
   - Var files of `extra_arguments`, files read with any file function or `sops_decrypt_file()`, and files marked with `mark_as_read()`.
     The var files are the ones of `required_var_files` and `optional_var_files`, whatever `commands` the block is for.
@@ -81,7 +79,7 @@ This release has breaking changes, see **Changed**.
   - A Terragrunt configuration that cannot be read is an error, unless a module includes it or reads it to load, directly or through a configuration that it reads to load.
   - `find_in_parent_folders()` also searches above the project root, as in Terragrunt. Files found there are not tracked and a warning is shown.
   - A `dependency` block that sets `config_path` to `null` without `enabled = false` in a module, a configuration with a `terraform` source, is an error that names the file and line, as in Terragrunt v1.2.4.
-    v0.17.4 ignored such a block.
+    This also fails `terramate create --all-terragrunt`. v0.17.4 ignored such a block and created the stacks.
 - Change detection and the dependency flags of `list` and `run` no longer fail on a cycle of Terragrunt dependencies.
   `terramate create --all-terragrunt` still reports it.
 - Hide the deprecation warnings and log messages of Terragrunt.
