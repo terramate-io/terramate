@@ -34,6 +34,9 @@ type Spec struct {
 	GitFilter engine.GitFilter
 	Labels    []string
 
+	// TerragruntFeatures are the values of --terragrunt-feature.
+	TerragruntFeatures []string
+
 	workingDir string
 	engine     *engine.Engine
 	printers   printer.Printers
@@ -44,7 +47,10 @@ func (s *Spec) Name() string { return "script info" }
 
 // Requirements returns the requirements of the command.
 func (s *Spec) Requirements(context.Context, commands.CLI) any {
-	return commands.RequireEngine(commands.WithExperiments(script.ExperimentName))
+	return commands.RequireEngine(
+		commands.WithExperiments(script.ExperimentName),
+		commands.WithTerragruntFeatures(s.TerragruntFeatures),
+	)
 }
 
 // Exec executes the "script info" command.

@@ -31,6 +31,9 @@ type FilterSpec struct {
 	IgnoreChange  bool
 	Reason        string
 
+	// TerragruntFeatures are the values of --terragrunt-feature.
+	TerragruntFeatures []string
+
 	workingDir string
 	engine     *engine.Engine
 	printers   printer.Printers
@@ -40,7 +43,9 @@ type FilterSpec struct {
 func (s *FilterSpec) Name() string { return "trigger" }
 
 // Requirements returns the requirements of the command.
-func (s *FilterSpec) Requirements(context.Context, commands.CLI) any { return commands.RequireEngine() }
+func (s *FilterSpec) Requirements(context.Context, commands.CLI) any {
+	return commands.RequireEngine(commands.WithTerragruntFeatures(s.TerragruntFeatures))
+}
 
 // Exec executes the trigger command.
 func (s *FilterSpec) Exec(ctx context.Context, cli commands.CLI) error {
