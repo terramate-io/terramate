@@ -13,7 +13,10 @@
 # out, so that the output adds to `terramate script run --changed`.
 #
 # The package code changed when a non-test .go file in its directory, or a file
-# it embeds, changed. A change in go.mod or go.sum affects every package.
+# it embeds, changed. A file counts as embedded when it is under the fixed part
+# of an embed pattern (the part before the first *, ? or [), so that a deleted
+# file of an embedded directory counts too. A change in go.mod or go.sum
+# affects every package.
 #
 # Usage: hack/dependent-packages.sh <git-base-ref>
 #
@@ -38,14 +41,23 @@ git diff --name-only --no-renames "$base" HEAD >"$tmp/changed-files"
 "$terramate" list --tags golang >"$tmp/stacks"
 "$terramate" list --tags golang --changed --git-change-base "$base" >"$tmp/changed-stacks"
 
-# Files embedded by each package: "<import path> <file relative to the root>".
-go list -e -f '{{$p := .}}{{range .EmbedFiles}}{{$p.ImportPath}} {{$p.Dir}}/{{.}}{{"\n"}}{{end}}' ./... |
-    awk -v root="$rootdir/" 'NF { print $1, substr($2, length(root) + 1) }' >"$tmp/embeds"
+# Embed patterns of each package, as the fixed path before the first glob
+# character: "<import path> <path prefix relative to the root>".
+# go list fails on a package that does not load, instead of leaving it out.
+go list -f '{{$p := .}}{{range .EmbedPatterns}}{{$p.ImportPath}} {{$p.Dir}}/{{.}}{{"\n"}}{{end}}' ./... |
+    awk -v root="$rootdir/" '
+        NF {
+            path = substr($2, length(root) + 1)
+            sub(/\/all:/, "/", path)
+            if (match(path, /[*?[]/)) path = substr(path, 1, RSTART - 1)
+            print $1, path
+        }
+    ' >"$tmp/embeds"
 
 # Every package, with its tests, and what it depends on:
 # "<package dir relative to the root>|<import path>|<dep>,<dep>,...".
 # -test adds the test variants, whose deps include what the tests import.
-go list -e -test -f '{{.Dir}}|{{.ImportPath}}|{{join .Deps ","}}' ./... |
+go list -test -f '{{.Dir}}|{{.ImportPath}}|{{join .Deps ","}}' ./... |
     awk -v root="$rootdir" -F'|' '
         $1 == "" { next }
         { dir = ($1 == root) ? "." : substr($1, length(root) + 2); print dir "|" $2 "|" $3 }
@@ -64,8 +76,8 @@ awk -v module="$module" '
         next
     }
     FILENAME == ARGV[2] {
-        # embeds: import path, file
-        if ($2 in changedfile) changed[$1] = 1
+        # embeds: import path, path prefix
+        for (file in changedfile) if (index(file, $2) == 1) changed[$1] = 1
         next
     }
     FILENAME == ARGV[3] { stack[$0] = 1; next }
