@@ -31,8 +31,9 @@ module=$(go list -m)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# Same diff that `terramate --changed --git-change-base` uses.
-git diff --name-only "$base" HEAD >"$tmp/changed-files"
+# Same files that `terramate --changed --git-change-base` sees: git diff-tree
+# lists a moved file at its old and its new path.
+git diff --name-only --no-renames "$base" HEAD >"$tmp/changed-files"
 
 "$terramate" list --tags golang >"$tmp/stacks"
 "$terramate" list --tags golang --changed --git-change-base "$base" >"$tmp/changed-stacks"
