@@ -476,8 +476,9 @@ func TestListChangedTerragruntStacksWithMissingSource(t *testing.T) {
 }
 
 // A Terragrunt module whose source Terramate cannot determine, as one built
-// from the outputs of a dependency, is an error, as it was for the embedded
-// Terragrunt library: creating the stacks and change detection fail.
+// from the outputs of a dependency, is an error in change detection, as it
+// was for the embedded Terragrunt library. Creating the stacks does not need
+// the source.
 func TestListChangedTerragruntStacksWithUnknownSource(t *testing.T) {
 	t.Parallel()
 
@@ -502,11 +503,12 @@ terraform {
 	cli := NewCLI(t, s.RootDir(), envWithoutAWSCredentials(t)...)
 	reason := regexp.QuoteMeta(`dependency.b.outputs is not yet supported in change detection (used in terraform.source)`)
 	AssertRunResult(t, cli.Run("create", "--all-terragrunt"), RunExpected{
-		Status:      1,
-		StderrRegex: reason,
+		Stdout: nljoin(
+			"Created stack /a",
+			"Created stack /b",
+		),
 	})
 
-	s.BuildTree([]string{`s:a`, `s:b`})
 	s.Git().CommitAll("create the stacks")
 	s.Git().Push("main")
 	s.Git().CheckoutNew("change")

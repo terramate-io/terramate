@@ -65,6 +65,8 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
     `timestamp()`, `uuid()`, `bcrypt()` and `abspath()`. Their values are only known when Terragrunt runs, differ on each run, or depend on the directory Terragrunt runs in.
     They are fine elsewhere, e.g. in hooks, `extra_arguments.commands`, `skip` or plain values of `inputs`.
     v0.17.4 and v0.18.0-rc1 took `get_terraform_command()` as `""` and `get_terraform_cli_args()` as `[]`, e.g. `source = "../modules//${get_terraform_command()}"` as `../modules//`.
+    `terramate create --all-terragrunt` does not need the source: it creates the stack of a module whose source uses such a value, also `dependency.<name>.outputs`, on which v0.17.4 failed.
+    It fails if an `include` path or a dependency uses one, e.g. `get_terraform_command()` or `run_cmd()`, where v0.17.4 created the stacks.
   - `mark_glob_as_read()` fails change detection wherever a Terragrunt module calls it, also in a local that nothing uses, except in `inputs`, where it is ignored as before,
     with an error that names the call and asks to open an issue. The errors of all stacks are reported together.
     v0.17.4 failed with `There is no function named "mark_glob_as_read"` on the first module that called it outside of `inputs`, also in `terramate create --all-terragrunt`, which now creates the stacks.

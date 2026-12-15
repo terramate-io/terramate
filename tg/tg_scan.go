@@ -60,12 +60,22 @@ func LoadModule(rootdir string, dir project.Path, fname string, trackDependencie
 func LoadModuleWithEnv(
 	rootdir string, dir project.Path, fname string, trackDependencies bool, env Env,
 ) (*Module, bool, error) {
+	return loadModule(rootdir, dir, fname, trackDependencies, env, false)
+}
+
+// loadModule does what LoadModuleWithEnv does. If createStacks is set, the
+// module is loaded to create its stack: a source that cannot be determined
+// is no error then, as the stack does not need it.
+func loadModule(
+	rootdir string, dir project.Path, fname string, trackDependencies bool, env Env, createStacks bool,
+) (*Module, bool, error) {
 	absDir := project.AbsPath(rootdir, dir.String())
 	cfgfile := filepath.Join(absDir, fname)
 
 	facts, err := extractor.LoadWithEnv(cfgfile, extract.Env{
-		LookupEnv: env.LookupEnv,
-		Features:  env.Features,
+		LookupEnv:    env.LookupEnv,
+		Features:     env.Features,
+		CreateStacks: createStacks,
 	})
 	if err != nil {
 		return nil, false, errors.E(ErrParsing, err, "parsing module at %s", absDir)
@@ -73,7 +83,7 @@ func LoadModuleWithEnv(
 	if !facts.IsModule {
 		return nil, false, nil
 	}
-	if u := facts.UndeterminedSource; u != nil {
+	if u := facts.UndeterminedSource; u != nil && !createStacks {
 		// A source that cannot be determined is an error, as it was for the
 		// embedded Terragrunt library.
 		return nil, false, errors.E(ErrParsing, errors.E(u.Range, u.Reason), "parsing module at %s", absDir)
@@ -197,6 +207,18 @@ func LoadModuleWithEnv(
 // modules with its "DependsOn paths" computed. It fails if the dependencies
 // between the modules form a cycle.
 func ScanModules(rootdir string, dir project.Path, trackDependencies bool) (Modules, error) {
+	return scanModules(rootdir, dir, trackDependencies, false)
+}
+
+// ScanModulesToCreateStacks does what ScanModules does, with the dependencies
+// tracked, to create the stacks of the modules. The source of a module that
+// cannot be determined is no error, as the stack does not need it. A
+// dependency that cannot be determined is.
+func ScanModulesToCreateStacks(rootdir string, dir project.Path) (Modules, error) {
+	return scanModules(rootdir, dir, true, true)
+}
+
+func scanModules(rootdir string, dir project.Path, trackDependencies, createStacks bool) (Modules, error) {
 	WarnConfigEnv()
 	absDir := project.AbsPath(rootdir, dir.String())
 	cfgfiles, err := findConfigFiles(absDir)
@@ -210,7 +232,7 @@ func ScanModules(rootdir string, dir project.Path, trackDependencies bool) (Modu
 	filesProcessed := map[string]struct{}{}
 	for _, cfgfile := range cfgfiles {
 		cfgdir := project.PrjAbsPath(rootdir, filepath.Dir(cfgfile))
-		mod, isRootModule, err := LoadModule(rootdir, cfgdir, filepath.Base(cfgfile), trackDependencies)
+		mod, isRootModule, err := loadModule(rootdir, cfgdir, filepath.Base(cfgfile), trackDependencies, Env{}, createStacks)
 		if err != nil {
 			fileErrs[cfgfile] = err
 			continue

@@ -104,6 +104,11 @@ type Env struct {
 	// NAME=VALUE. A flag that they set wins over the value of TG_FEATURE
 	// and TERRAGRUNT_FEATURE, which are looked up all the same.
 	Features []string
+
+	// CreateStacks tells that the configuration is read to create the
+	// stacks of the modules, not for change detection. The errors of what
+	// is not supported yet then do not name change detection.
+	CreateStacks bool
 }
 
 // Undetermined is a read whose path could not be determined.
@@ -505,7 +510,7 @@ const readFact = "the path of a file that the configuration reads"
 // addUndetermined records that the reads at rng cannot be determined for
 // the given reasons.
 func (r *run) addUndetermined(rng hcl.Range, reasons []string) {
-	reason, ok := explainUnsupported(readFact, reasons)
+	reason, ok := r.explainUnsupported(readFact, reasons)
 	if !ok {
 		reason = strings.Join(unique(reasons), "; ")
 	}
@@ -612,7 +617,11 @@ const reasonDependency = "the outputs and inputs of a dependency are not known t
 
 // notSupported ends the reason of a value that is not known because change
 // detection does not support what it is computed with yet.
-const notSupported = " is not yet supported in change detection"
+const notSupported = " is not yet supported" + inChangeDetection
+
+// inChangeDetection ends notSupported. The errors of a configuration that is
+// read to create stacks leave it out.
+const inChangeDetection = " in change detection"
 
 // issuesURL is where users ask for what change detection does not support.
 const issuesURL = "https://github.com/terramate-io/terramate/issues"
@@ -636,10 +645,13 @@ func unsupportedCall(name string) string {
 // support what the fact is computed with yet: it asks the user to tell what
 // they need it for. The other reasons are left out, as the fact cannot be
 // determined without the unsupported value anyway.
-func explainUnsupported(fact string, reasons []string) (string, bool) {
+func (r *run) explainUnsupported(fact string, reasons []string) (string, bool) {
 	var msgs []string
 	for _, reason := range unique(reasons) {
 		if strings.HasSuffix(reason, notSupported) {
+			if r.env.CreateStacks {
+				reason = strings.TrimSuffix(reason, inChangeDetection)
+			}
 			msgs = append(msgs, fmt.Sprintf("%s (used in %s). If you need it, please open an issue at %s "+
 				"explaining your use case.", reason, fact, issuesURL))
 		}
@@ -812,7 +824,7 @@ func (s *scope) local(name string) *local {
 func (s *scope) needValueFailing(attr *hclsyntax.Attribute, what string) (cty.Value, bool, error) {
 	val, reasons, _, failed := s.evalFailing(attr.Expr)
 	if !val.IsWhollyKnown() {
-		if msg, ok := explainUnsupported(what, reasons); ok {
+		if msg, ok := s.run.explainUnsupported(what, reasons); ok {
 			return cty.NilVal, failed, errors.E(ErrUndetermined, attr.Expr.Range(), "%s", msg)
 		}
 		reason := strings.Join(reasons, "; ")

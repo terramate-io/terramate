@@ -429,3 +429,102 @@ inputs = {
 		}
 	}
 }
+
+// Creating the stacks of the modules does not need their sources, so a value
+// that change detection does not support yet only fails it where the
+// dependencies need it. The error does not name change detection.
+func TestScanModulesToCreateStacksWithUnsupportedValues(t *testing.T) {
+	t.Parallel()
+
+	const (
+		depOnA = `
+dependency "a" {
+  config_path = "../a"
+}
+`
+		openIssue = ". If you need it, please open an issue at https://github.com/terramate-io/terramate/issues " +
+			"explaining your use case."
+	)
+	for _, tc := range []struct {
+		name    string
+		configB string
+		wantErr string
+	}{
+		{
+			name: "source",
+			configB: `terraform {
+  source = "https://some.etc/${get_terraform_command()}"
+}
+` + depOnA,
+		},
+		{
+			name: "source from a local",
+			configB: `locals {
+  cmd = run_cmd("echo", "x")
+}
+
+terraform {
+  source = "https://some.etc/${local.cmd}"
+}
+` + depOnA,
+		},
+		{
+			name: "dependency config_path",
+			configB: prjSource + `
+dependency "a" {
+  config_path = "../${get_terraform_command()}"
+}
+`,
+			wantErr: "get_terraform_command() is not yet supported (used in dependency.a.config_path)" + openIssue,
+		},
+		{
+			name: "dependencies paths from a local",
+			configB: prjSource + `
+locals {
+  dir = "${get_working_dir()}/../a"
+}
+
+dependencies {
+  paths = [local.dir]
+}
+`,
+			wantErr: "get_working_dir() is not yet supported (used in dependencies.paths)" + openIssue,
+		},
+		{
+			name: "include path",
+			configB: prjSource + `
+include "root" {
+  path = "../${uuid()}.hcl"
+}
+`,
+			wantErr: "uuid() is not yet supported (used in include.path)" + openIssue,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree([]string{
+				`f:a/terragrunt.hcl:` + prjSource,
+				`f:b/terragrunt.hcl:` + tc.configB,
+			})
+			modules, err := tg.ScanModulesToCreateStacks(s.RootDir(), project.NewPath("/"))
+			if tc.wantErr != "" {
+				assert.IsTrue(t, err != nil && strings.Contains(err.Error(), tc.wantErr),
+					"want an error that tells %q, got %v", tc.wantErr, err)
+				assert.IsTrue(t, !strings.Contains(err.Error(), "change detection"),
+					"the error names change detection: %v", err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.EqualInts(t, 2, len(modules), "modules: %v", modules)
+			assert.EqualStrings(t, "/b", modules[1].Path.String())
+			assert.EqualStrings(t, "/a", strings.Join(modules[1].After.Strings(), ","))
+
+			// Change detection fails on the source.
+			_, err = tg.ScanModules(s.RootDir(), project.NewPath("/"), true)
+			want := "is not yet supported in change detection (used in terraform.source)"
+			assert.IsTrue(t, err != nil && strings.Contains(err.Error(), want),
+				"want an error that tells %q, got %v", want, err)
+		})
+	}
+}

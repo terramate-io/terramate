@@ -640,6 +640,7 @@ locals {
 		},
 		{
 			// The command of Terragrunt is only known when Terragrunt runs.
+			// The stack does not need the source.
 			name: "Terragrunt module whose source is not known",
 			layout: []string{
 				`f:a/terragrunt.hcl:terraform {
@@ -655,10 +656,12 @@ dependency "b" {
 				)),
 			},
 			want: RunExpected{
-				Status: 1,
-				StderrRegex: regexp.QuoteMeta(
-					"get_terraform_command() is not yet supported in change detection (used in terraform.source)"),
+				Stdout: nljoin(
+					"Created stack /a",
+					"Created stack /b",
+				),
 			},
+			wantOrder: []string{"b", "a"},
 		},
 	} {
 		tc := tc
