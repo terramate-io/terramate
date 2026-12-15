@@ -877,6 +877,11 @@ func (s *scope) needStrings(attr *hclsyntax.Attribute, what string) ([]string, e
 // sweep records the paths of the calls to reading functions in the file that
 // match, wherever they are.
 func (s *scope) sweep(match func(readCall) bool) {
+	// The files that mark_glob_as_read marks as read are not determined,
+	// whether or not Terragrunt evaluates the call.
+	for _, call := range s.file.globReads {
+		s.run.addUndetermined(call.Range(), []string{unsupportedReason(funcMarkGlobAsRead + "()")})
+	}
 	sweptRoots := map[hclsyntax.Expression]struct{}{}
 	for _, rc := range s.file.reads {
 		if !match(rc) {

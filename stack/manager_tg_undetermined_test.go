@@ -74,6 +74,13 @@ locals {
   data = file("../shared/${get_working_dir()}.txt")
 }
 `
+		// Terragrunt does not use the local, and the change is in the
+		// folder of the glob.
+		globInUnusedLocal = `
+locals {
+  files = mark_glob_as_read("../shared/*.txt")
+}
+`
 		missingFile = `
 inputs = {
   data = file("../shared/missing.txt")
@@ -187,6 +194,14 @@ locals {
 			},
 		},
 		{
+			name:    "mark_glob_as_read in an unused local",
+			base:    tgUndeterminedLayout(globInUnusedLocal, ""),
+			changes: map[string]string{"shared/data.txt": "changed"},
+			wantErrs: []string{
+				undeterminedErr("/a/terragrunt.hcl:6,11-47", "/a", reasonGlob),
+			},
+		},
+		{
 			name:    "known path of a file that does not exist",
 			base:    tgUndeterminedLayout(missingFile, ""),
 			changes: map[string]string{"docs/README.md": "# changed"},
@@ -246,6 +261,7 @@ locals {
 var (
 	reasonDependency = unsupportedRead("dependency.d.outputs")
 	reasonWorkingDir = unsupportedRead("get_working_dir()")
+	reasonGlob       = unsupportedRead("mark_glob_as_read()")
 )
 
 // unsupportedRead returns the reason why the path of a read is not known

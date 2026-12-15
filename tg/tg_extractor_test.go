@@ -262,7 +262,8 @@ locals {
 			},
 		},
 		{
-			name: "module marking a glob as read depends on the directory of the glob",
+			// The files that a glob selects are not tracked yet.
+			name: "module marking a glob as read has an undetermined read",
 			layout: []string{
 				`f:config/app/a.yaml:a: 1`,
 				`f:abc/terragrunt.hcl:` + prjSource + `
@@ -277,7 +278,9 @@ locals {
 						Path:       project.NewPath("/abc"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
-						DependsOn:  paths("/config"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: unsupportedRead("mark_glob_as_read()")},
+						},
 					},
 				},
 			},

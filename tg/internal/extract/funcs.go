@@ -135,8 +135,7 @@ func (s *scope) functions(tofu map[string]function.Function) map[string]function
 		}
 		return params[0], nil
 	}))
-	funcs[funcMarkGlobAsRead] = s.tracked(funcMarkGlobAsRead,
-		s.unsupportedFunc(funcMarkGlobAsRead, cty.List(cty.String)))
+	funcs[funcMarkGlobAsRead] = s.unsupportedFunc(funcMarkGlobAsRead, cty.List(cty.String))
 	funcs[funcSopsDecryptFile] = s.tracked(funcSopsDecryptFile,
 		s.unsupportedFunc(funcSopsDecryptFile, cty.String))
 

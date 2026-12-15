@@ -42,7 +42,6 @@ var unsupportedValues = []unsupportedValue{
 		name: "get_terraform_commands_that_need_parallelism()",
 	},
 	{expr: `sops_decrypt_file("secrets.yaml")`, name: "sops_decrypt_file()"},
-	{expr: `join("", mark_glob_as_read("*.txt"))`, name: "mark_glob_as_read()"},
 	{expr: `timestamp()`, name: "timestamp()"},
 	{expr: `uuid()`, name: "uuid()"},
 	{expr: `bcrypt("secret")`, name: "bcrypt()"},
@@ -153,6 +152,132 @@ inputs = {
 			assert.IsTrue(t, ok, "the configuration is a module")
 			assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
 			assert.EqualInts(t, 0, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
+		})
+	}
+}
+
+// mark_glob_as_read is an error wherever a configuration that a module loads
+// calls it, also where Terragrunt does not evaluate the call: the files that
+// it marks as read are not tracked yet. In a fact, the fact fails.
+func TestExtractorFailsOnMarkGlobAsReadAnywhere(t *testing.T) {
+	t.Parallel()
+
+	const call = `mark_glob_as_read("${get_terragrunt_dir()}/*.yaml")`
+	for _, tc := range []struct {
+		name   string
+		layout []string
+		// wantLines are the lines of mod/terragrunt.hcl, or of the file
+		// in wantFile, with an undetermined read.
+		wantLines []int
+		wantFile  string
+		wantErr   string
+	}{
+		{
+			name: "source",
+			layout: []string{`f:mod/terragrunt.hcl:terraform {
+  source = "https://some.etc/${join("", ` + call + `)}"
+}
+`},
+			wantErr: unsupported("mark_glob_as_read()", "terraform.source"),
+		},
+		{
+			name: "unused local",
+			layout: []string{`f:mod/terragrunt.hcl:` + prjSource + `
+locals {
+  files = ` + call + `
+}
+`},
+			wantLines: []int{6},
+		},
+		{
+			name: "inputs, hooks, extra_arguments and skip",
+			layout: []string{`f:mod/terragrunt.hcl:terraform {
+  source = "https://some.etc/prj"
+
+  before_hook "before" {
+    commands = ["plan"]
+    execute  = ` + call + `
+  }
+
+  extra_arguments "args" {
+    commands  = ["plan"]
+    arguments = ` + call + `
+  }
+}
+
+skip = length(` + call + `) == 0
+
+inputs = {
+  files = ` + call + `
+}
+`},
+			wantLines: []int{6, 11, 15, 18},
+		},
+		{
+			name: "argument of try that is not evaluated",
+			layout: []string{`f:mod/terragrunt.hcl:` + prjSource + `
+locals {
+  files = try([], ` + call + `)
+}
+`},
+			wantLines: []int{6},
+		},
+		{
+			name: "included file",
+			layout: []string{
+				`f:root.hcl:locals {
+  files = ` + call + `
+}
+`,
+				`f:mod/terragrunt.hcl:` + prjSource + `
+include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+`,
+			},
+			wantFile:  "root.hcl",
+			wantLines: []int{2},
+		},
+		{
+			name: "configuration read with read_terragrunt_config",
+			layout: []string{
+				`f:other.hcl:locals {
+  files = ` + call + `
+}
+`,
+				`f:mod/terragrunt.hcl:` + prjSource + `
+locals {
+  other = read_terragrunt_config("../other.hcl")
+}
+`,
+			},
+			wantFile:  "other.hcl",
+			wantLines: []int{2},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree(tc.layout)
+			mod, ok, err := tg.LoadModule(s.RootDir(), project.NewPath("/mod"), "terragrunt.hcl", false)
+			if tc.wantErr != "" {
+				assert.IsTrue(t, err != nil && strings.Contains(err.Error(), tc.wantErr),
+					"want an error that tells %q, got %v", tc.wantErr, err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.IsTrue(t, ok, "the configuration is a module")
+			wantFile := filepath.Join(s.RootDir(), "mod", "terragrunt.hcl")
+			if tc.wantFile != "" {
+				wantFile = filepath.Join(s.RootDir(), tc.wantFile)
+			}
+			assert.EqualInts(t, len(tc.wantLines), len(mod.UndeterminedReads),
+				"undetermined reads: %+v", mod.UndeterminedReads)
+			for i, u := range mod.UndeterminedReads {
+				assert.EqualStrings(t, unsupportedRead("mark_glob_as_read()"), u.Reason)
+				assert.EqualStrings(t, wantFile, u.Range.Filename)
+				assert.EqualInts(t, tc.wantLines[i], u.Range.Start.Line)
+			}
 		})
 	}
 }

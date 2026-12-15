@@ -31,6 +31,9 @@ type file struct {
 	// reads are the calls to the functions that read or locate files.
 	reads []readCall
 
+	// globReads are the calls to mark_glob_as_read, wherever they are.
+	globReads []*hclsyntax.FunctionCallExpr
+
 	// calls are the names of all functions that the file calls.
 	calls map[string]struct{}
 
@@ -214,6 +217,9 @@ func (c *readCollector) Enter(node hclsyntax.Node) hcl.Diagnostics {
 		c.fors = append(c.fors, node)
 	case *hclsyntax.FunctionCallExpr:
 		c.file.calls[node.Name] = struct{}{}
+		if node.Name == funcMarkGlobAsRead {
+			c.file.globReads = append(c.file.globReads, node)
+		}
 		if isTry(node) {
 			c.tries = append(c.tries, node)
 			if c.tryFors == nil {

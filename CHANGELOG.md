@@ -32,7 +32,7 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
   - Var files of `extra_arguments`, files read with any file function or `sops_decrypt_file()`, and files marked with `mark_as_read()`.
     The var files are the ones of `required_var_files` and `optional_var_files`, whatever `commands` the block is for.
     A `-var-file` flag in `arguments` is not tracked: pass the file with `required_var_files` or `optional_var_files` instead, which Terragrunt passes to OpenTofu and Terraform the same way.
-  - The directories that `fileset()` and `mark_glob_as_read()` select files in.
+  - The directories that `fileset()` selects files in.
   - Files that a module looks for and that do not exist yet.
 - Add reading Terragrunt configurations in the environment that `terramate run` runs Terragrunt with.
   - This covers `terramate.config.run.env`, `TG_FEATURE`, `TG_SOURCE` and `TG_SOURCE_MAP`.
@@ -61,10 +61,13 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
   - (**BREAKING CHANGE**) A value of a Terragrunt module that change detection does not support yet is an error, naming the value and asking to open an issue,
     if the source, an `include` path, a needed `dependency`, a var file or the path of a file that the module reads uses it.
     These are `get_terraform_command()`, `get_terraform_cli_args()`, `get_working_dir()`, `dependency.<name>.outputs`, `get_default_retryable_errors()`,
-    `get_terraform_commands_that_need_vars()` and the other `get_terraform_commands_that_need_*()` functions, `sops_decrypt_file()`, `mark_glob_as_read()`,
+    `get_terraform_commands_that_need_vars()` and the other `get_terraform_commands_that_need_*()` functions, `sops_decrypt_file()`,
     `timestamp()`, `uuid()`, `bcrypt()` and `abspath()`. Their values are only known when Terragrunt runs, differ on each run, or depend on the directory Terragrunt runs in.
     They are fine elsewhere, e.g. in hooks, `extra_arguments.commands`, `skip` or plain values of `inputs`.
     v0.17.4 and v0.18.0-rc1 took `get_terraform_command()` as `""` and `get_terraform_cli_args()` as `[]`, e.g. `source = "../modules//${get_terraform_command()}"` as `../modules//`.
+  - `mark_glob_as_read()` fails change detection wherever a Terragrunt module calls it, also in a local that nothing uses or in `inputs`,
+    with an error that names the call and asks to open an issue. The errors of all stacks are reported together.
+    v0.17.4 failed with `There is no function named "mark_glob_as_read"` on the first module that called it, also in `terramate create --all-terragrunt`, which now creates the stacks.
   - (**BREAKING CHANGE**) Terramate never runs the command of `run_cmd()`. A fact that uses its output is an error, as for the values above.
     v0.17.4 ran the commands of all locals, also of the ones that nothing used; v0.18.0-rc1 ran the ones that a fact or the path of a read needed.
   - `get_terragrunt_source_cli_flag()` returns the source that `TG_SOURCE` or `TERRAGRUNT_SOURCE` set, as in Terragrunt. v0.17.4 and v0.18.0-rc1 returned `""`.
