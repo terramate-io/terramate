@@ -159,41 +159,58 @@ inputs = {
 
 // Terramate never runs the command of run_cmd, wherever the configuration
 // calls it: in a fact, in a read path, in a value that no fact needs, or in
-// a configuration that it reads.
+// a configuration that it reads, with or without the options of run_cmd,
+// which Terragrunt does not pass to the command. Each call runs the spy with
+// its own marker file, so that each call that runs leaves its own trace.
 func TestExtractorNeverRunsCommands(t *testing.T) {
 	t.Parallel()
 
 	exe, err := os.Executable()
 	assert.NoError(t, err)
 	s := sandbox.NoGit(t, true)
-	marker := filepath.Join(s.RootDir(), "spy.ran")
-	cmd := fmt.Sprintf(`run_cmd(%q, %q, %q, "prj")`, filepath.ToSlash(exe), spyCommand, filepath.ToSlash(marker))
-	cached := fmt.Sprintf(`run_cmd("--terragrunt-global-cache", %q, %q, %q, "prj")`,
-		filepath.ToSlash(exe), spyCommand, filepath.ToSlash(marker))
+	var markers []string
+	// cmd returns a call of run_cmd with the given options that runs the
+	// spy with the marker file name.
+	cmd := func(name string, opts ...string) string {
+		marker := filepath.Join(s.RootDir(), name+".ran")
+		markers = append(markers, marker)
+		var args []string
+		for _, opt := range opts {
+			args = append(args, fmt.Sprintf("%q", opt))
+		}
+		args = append(args, fmt.Sprintf("%q", filepath.ToSlash(exe)), fmt.Sprintf("%q", spyCommand),
+			fmt.Sprintf("%q", filepath.ToSlash(marker)), `"prj"`)
+		return "run_cmd(" + strings.Join(args, ", ") + ")"
+	}
+	const (
+		quiet       = "--terragrunt-quiet"
+		globalCache = "--terragrunt-global-cache"
+		noCache     = "--terragrunt-no-cache"
+	)
 	s.BuildTree([]string{
 		`f:dep/terragrunt.hcl:` + prjSource,
 		`f:other.hcl:locals {
-  name = ` + cmd + `
-  doc  = file("${` + cmd + `}.txt")
+  name = ` + cmd("other-local") + `
+  doc  = file("${` + cmd("other-read", quiet) + `}.txt")
 }
 `,
 		`f:fact/terragrunt.hcl:terraform {
-  source = "https://some.etc/${` + cmd + `}"
+  source = "https://some.etc/${` + cmd("fact") + `}"
 }
 `,
 		`f:dependency/terragrunt.hcl:` + prjSource + `
 dependency "d" {
-  config_path = "../${` + cached + `}"
+  config_path = "../${` + cmd("dependency", globalCache) + `}"
 }
 `,
 		`f:read/terragrunt.hcl:` + prjSource + `
 locals {
-  doc   = file("${` + cmd + `}.txt")
+  doc   = file("${` + cmd("read-local", noCache) + `}.txt")
   other = read_terragrunt_config("../other.hcl")
 }
 
 inputs = {
-  doc = file("${` + cached + `}.txt")
+  doc = file("${` + cmd("read-inputs", quiet, globalCache) + `}.txt")
 }
 `,
 		`f:value/terragrunt.hcl:terraform {
@@ -201,23 +218,23 @@ inputs = {
 
   before_hook "before" {
     commands = ["plan"]
-    execute  = ["echo", ` + cmd + `]
+    execute  = ["echo", ` + cmd("value-hook") + `]
   }
 }
 
 locals {
-  name = ` + cmd + `
+  name = ` + cmd("value-local", globalCache) + `
 }
 
-skip = ` + cmd + ` == ""
+skip = ` + cmd("value-skip") + ` == ""
 
 inputs = {
-  name = ` + cached + `
+  name = ` + cmd("value-inputs", globalCache) + `
 }
 `,
 	})
 
-	for _, tc := range []struct {
+	cases := []struct {
 		dir     string
 		wantErr string
 	}{
@@ -225,15 +242,23 @@ inputs = {
 		{dir: "/dependency", wantErr: unsupported("run_cmd()", "dependency.d.config_path")},
 		{dir: "/read"},
 		{dir: "/value"},
-	} {
-		_, _, err := tg.LoadModule(s.RootDir(), project.NewPath(tc.dir), "terragrunt.hcl", true)
-		if tc.wantErr != "" {
-			assert.IsTrue(t, err != nil && strings.Contains(err.Error(), tc.wantErr),
-				"%s: want an error that tells %q, got %v", tc.dir, tc.wantErr, err)
-		} else {
-			assert.NoError(t, err, "loading %s", tc.dir)
+	}
+	errs := make([]error, len(cases))
+	for i, tc := range cases {
+		_, _, errs[i] = tg.LoadModule(s.RootDir(), project.NewPath(tc.dir), "terragrunt.hcl", true)
+	}
+	// Every call that ran is reported.
+	for _, marker := range markers {
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the command of %s ran: %v", strings.TrimSuffix(filepath.Base(marker), ".ran"), err)
 		}
 	}
-	_, err = os.Stat(marker)
-	assert.IsTrue(t, errors.Is(err, os.ErrNotExist), "the command ran: %v", err)
+	for i, tc := range cases {
+		if tc.wantErr != "" {
+			assert.IsTrue(t, errs[i] != nil && strings.Contains(errs[i].Error(), tc.wantErr),
+				"%s: want an error that tells %q, got %v", tc.dir, tc.wantErr, errs[i])
+		} else {
+			assert.NoError(t, errs[i], "loading %s", tc.dir)
+		}
+	}
 }
