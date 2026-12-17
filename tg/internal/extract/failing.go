@@ -42,8 +42,8 @@ func evaluatedToLoad(name string) bool {
 //
 // Terragrunt before 1.2.4 also fails on an include that is not merged, and
 // 1.2.4 does not evaluate it, so it is not checked. A value that Terramate
-// does not know does not fail. The check runs in the sweep, so a command or
-// a call to AWS that no fact needs is not made, and its value is not known.
+// does not know does not fail. The check runs in the sweep, so a call to AWS
+// that no fact needs is not made, and its value is not known.
 func (s *scope) checkValues() error {
 	if err := s.checkOwnValues(); err != nil {
 		return err

@@ -62,6 +62,9 @@ var unsupportedFuncs = map[string]cty.Type{
 	"get_terraform_commands_that_need_locking":     cty.List(cty.String),
 	"get_terraform_commands_that_need_input":       cty.List(cty.String),
 	"get_terraform_commands_that_need_parallelism": cty.List(cty.String),
+	// Terramate does not run commands: what they output, and what they
+	// read, is not known.
+	"run_cmd": cty.String,
 }
 
 // unsupportedTofuFuncs are the OpenTofu functions that change detection does
@@ -187,7 +190,6 @@ func (s *scope) functions(tofu map[string]function.Function) map[string]function
 
 	// Environment.
 	funcs["get_env"] = s.getEnvFunc()
-	funcs["run_cmd"] = s.runCmdFunc()
 
 	// The --source flag, which the environment sets as it redirects the
 	// source of the module.
@@ -449,91 +451,6 @@ func (s *scope) getEnvFunc() function.Function {
 				errors.E("required environment variable %s is not set", params[0])
 		},
 	})
-}
-
-// reasonNoCommand is why the output of a command is not known in the sweep.
-const reasonNoCommand = "Terramate does not run commands that no fact needs"
-
-// runCmdFunc returns the function run_cmd. The output of the command is not
-// printed. In the sweep, a command is only run for a read whose path needs
-// its output: otherwise the output is the one of the same command that the
-// facts ran with cache, or else it is not known. A command without cache
-// runs once for each evaluation of the expression of the read.
-func (s *scope) runCmdFunc() function.Function {
-	return function.New(&function.Spec{
-		VarParam: knownParam,
-		Type:     function.StaticReturnType(cty.String),
-		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
-			params, err := stringParams(args)
-			if err != nil {
-				return cty.UnknownVal(cty.String), err
-			}
-			out, known, err := s.runCmd(params)
-			switch {
-			case err != nil:
-				return cty.UnknownVal(cty.String), err
-			case !known:
-				s.run.reason("%s", reasonNoCommand)
-				return cty.UnknownVal(cty.String), nil
-			}
-			return cty.StringVal(out), nil
-		},
-	})
-}
-
-// runCmd runs the command of run_cmd and returns its output. It tells if the
-// output is known, which it is not for a command that the sweep does not
-// run.
-func (s *scope) runCmd(params []string) (string, bool, error) {
-	var noCache, globalCache bool
-	for len(params) > 0 {
-		switch params[0] {
-		case "--terragrunt-quiet":
-		case "--terragrunt-global-cache":
-			globalCache = true
-		case "--terragrunt-no-cache":
-			noCache = true
-		default:
-			if noCache && globalCache {
-				// Before Terragrunt 0.91, --terragrunt-no-cache is not an
-				// option, and is run as the command, which fails as well.
-				return "", true, errors.E("the --terragrunt-global-cache and --terragrunt-no-cache " +
-					"options of run_cmd cannot be used together")
-			}
-			dir := filepath.Dir(s.cfgPath)
-			key := cmdKey(dir, params, globalCache)
-			if s.run.sweeping && !s.run.sweepCommands {
-				// A command without cache may give another output each
-				// time, so the output of the facts is not reused.
-				res, ok := s.run.cmdResults[key]
-				if !ok || noCache {
-					return "", false, nil
-				}
-				return res.out, true, res.err
-			}
-			if noCache && s.run.replayCommands {
-				res, ok := s.run.rootCmdResults[key]
-				return res.out, ok, res.err
-			}
-			s.run.runsCommands = true
-			vars, err := s.run.vars()
-			if err != nil {
-				return "", false, err
-			}
-			out, err := s.run.x.cmds.run(dir, params, vars, noCache, globalCache)
-			switch {
-			case !noCache:
-				// Terragrunt keeps no output of a command without cache:
-				// the same command with cache runs again.
-				s.run.cmdResults[key] = cmdResult{out: out, err: err}
-			case s.run.rootCmdResults != nil:
-				s.run.rootCmdResults[key] = cmdResult{out: out, err: err}
-			}
-			return out, true, err
-		}
-		params = params[1:]
-	}
-	return "", true, errors.E("run_cmd expects a command")
 }
 
 // readTerragruntConfigFunc returns the function read_terragrunt_config.

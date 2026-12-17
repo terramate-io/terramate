@@ -51,7 +51,7 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
 ### Changed
 
 - (**BREAKING CHANGE**) Replace the embedded Terragrunt library with Terramate's own reader of Terragrunt configurations.
-  - Terramate decrypts no SOPS files. It runs `run_cmd()`, and calls AWS for `get_aws_account_id()` and the other `get_aws_*()` functions, only when it needs the result.
+  - Terramate decrypts no SOPS files and never runs the commands of `run_cmd()`. It calls AWS for `get_aws_account_id()` and the other `get_aws_*()` functions only when it needs the result.
     A value it cannot know is an error only if an `include`, a needed `dependency` or the source of a module uses it,
     or if change detection needs it for the path of a file that a module reads.
     A value on which Terragrunt fails, e.g. a local that reads a missing file, is an error, as before.
@@ -65,6 +65,8 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
     `timestamp()`, `uuid()`, `bcrypt()` and `abspath()`. Their values are only known when Terragrunt runs, differ on each run, or depend on the directory Terragrunt runs in.
     They are fine elsewhere, e.g. in hooks, `extra_arguments.commands`, `skip` or plain values of `inputs`.
     v0.17.4 and v0.18.0-rc1 took `get_terraform_command()` as `""` and `get_terraform_cli_args()` as `[]`, e.g. `source = "../modules//${get_terraform_command()}"` as `../modules//`.
+  - (**BREAKING CHANGE**) Terramate never runs the command of `run_cmd()`. A fact that uses its output is an error, as for the values above.
+    v0.17.4 ran the commands of all locals, also of the ones that nothing used; v0.18.0-rc1 ran the ones that a fact or the path of a read needed.
   - `get_terragrunt_source_cli_flag()` returns the source that `TG_SOURCE` or `TERRAGRUNT_SOURCE` set, as in Terragrunt. v0.17.4 and v0.18.0-rc1 returned `""`.
   - Terramate does not assume IAM roles, e.g. of `iam_role` or `TG_IAM_ASSUME_ROLE`. The result of a `get_aws_*()` function is then not known,
     so a module whose source uses it fails to load. See [#2415](https://github.com/terramate-io/terramate/issues/2415).

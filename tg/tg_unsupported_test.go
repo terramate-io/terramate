@@ -4,6 +4,9 @@
 package tg_test
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -47,6 +50,8 @@ var unsupportedValues = []unsupportedValue{
 	{expr: `abspath("/mod")`, name: "abspath()"},
 	{expr: `core::uuid()`, name: "uuid()"},
 	{expr: `core::abspath("../mod")`, name: "abspath()"},
+	{expr: `run_cmd("echo", "x")`, name: "run_cmd()"},
+	{expr: `run_cmd("--terragrunt-quiet", "echo", "x")`, name: "run_cmd()"},
 }
 
 // unsupportedDependency is the dependency block d of the configurations that
@@ -150,4 +155,85 @@ inputs = {
 			assert.EqualInts(t, 0, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
 		})
 	}
+}
+
+// Terramate never runs the command of run_cmd, wherever the configuration
+// calls it: in a fact, in a read path, in a value that no fact needs, or in
+// a configuration that it reads.
+func TestExtractorNeverRunsCommands(t *testing.T) {
+	t.Parallel()
+
+	exe, err := os.Executable()
+	assert.NoError(t, err)
+	s := sandbox.NoGit(t, true)
+	marker := filepath.Join(s.RootDir(), "spy.ran")
+	cmd := fmt.Sprintf(`run_cmd(%q, %q, %q, "prj")`, filepath.ToSlash(exe), spyCommand, filepath.ToSlash(marker))
+	cached := fmt.Sprintf(`run_cmd("--terragrunt-global-cache", %q, %q, %q, "prj")`,
+		filepath.ToSlash(exe), spyCommand, filepath.ToSlash(marker))
+	s.BuildTree([]string{
+		`f:dep/terragrunt.hcl:` + prjSource,
+		`f:other.hcl:locals {
+  name = ` + cmd + `
+  doc  = file("${` + cmd + `}.txt")
+}
+`,
+		`f:fact/terragrunt.hcl:terraform {
+  source = "https://some.etc/${` + cmd + `}"
+}
+`,
+		`f:dependency/terragrunt.hcl:` + prjSource + `
+dependency "d" {
+  config_path = "../${` + cached + `}"
+}
+`,
+		`f:read/terragrunt.hcl:` + prjSource + `
+locals {
+  doc   = file("${` + cmd + `}.txt")
+  other = read_terragrunt_config("../other.hcl")
+}
+
+inputs = {
+  doc = file("${` + cached + `}.txt")
+}
+`,
+		`f:value/terragrunt.hcl:terraform {
+  source = "https://some.etc/prj"
+
+  before_hook "before" {
+    commands = ["plan"]
+    execute  = ["echo", ` + cmd + `]
+  }
+}
+
+locals {
+  name = ` + cmd + `
+}
+
+skip = ` + cmd + ` == ""
+
+inputs = {
+  name = ` + cached + `
+}
+`,
+	})
+
+	for _, tc := range []struct {
+		dir     string
+		wantErr string
+	}{
+		{dir: "/fact", wantErr: unsupported("run_cmd()", "terraform.source")},
+		{dir: "/dependency", wantErr: unsupported("run_cmd()", "dependency.d.config_path")},
+		{dir: "/read"},
+		{dir: "/value"},
+	} {
+		_, _, err := tg.LoadModule(s.RootDir(), project.NewPath(tc.dir), "terragrunt.hcl", true)
+		if tc.wantErr != "" {
+			assert.IsTrue(t, err != nil && strings.Contains(err.Error(), tc.wantErr),
+				"%s: want an error that tells %q, got %v", tc.dir, tc.wantErr, err)
+		} else {
+			assert.NoError(t, err, "loading %s", tc.dir)
+		}
+	}
+	_, err = os.Stat(marker)
+	assert.IsTrue(t, errors.Is(err, os.ErrNotExist), "the command ran: %v", err)
 }

@@ -58,7 +58,7 @@ func runScanTestcase(t *testing.T, tc testcase) {
 			cmpopts.IgnoreFields(tg.Module{}, "Absent"),
 			// TestExtractorTakesFeatureFlagsFromTheEnvironment checks the
 			// environment variables that a module looks up.
-			cmpopts.IgnoreFields(tg.Module{}, "Env", "RunsCommands"),
+			cmpopts.IgnoreFields(tg.Module{}, "Env"),
 			cmpopts.IgnoreFields(tg.UndeterminedRead{}, "Range"),
 			cmpopts.EquateComparable(project.Path{}), cmpopts.IgnoreUnexported(tg.Module{})); diff != "" {
 			assert.IsTrue(t, false, "Diff (want [+], got [-]): %s", diff)

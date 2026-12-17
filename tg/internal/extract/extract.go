@@ -84,11 +84,6 @@ type Facts struct {
 	// Env are the environment variables that the configuration looks up.
 	// In another environment, the facts can differ.
 	Env []string
-
-	// RunsCommands tells if the configuration runs commands with run_cmd.
-	// The environment variables that a command reads are not known, so
-	// the facts can differ in any other environment.
-	RunsCommands bool
 }
 
 // ErrUndetermined is the kind of error of a value that a fact needs and
@@ -104,11 +99,6 @@ type Env struct {
 	// tells if it is set. If it is nil, the variables are the ones of the
 	// process.
 	LookupEnv func(name string) (string, bool, error)
-
-	// Vars returns the variables that are set in addition to the ones of
-	// the process, or instead of them, for the commands of run_cmd, which
-	// can read any variable. If it is nil, there are none.
-	Vars func() (map[string]string, error)
 
 	// Features are the values of FeatureFlagOption, each a single
 	// NAME=VALUE. A flag that they set wins over the value of TG_FEATURE
@@ -131,7 +121,6 @@ type Extractor struct {
 	files     sync.Map // path -> *fileEntry
 	tofuFuncs sync.Map // directory -> *hcl.EvalContext
 	repoRoots sync.Map // directory -> string
-	cmds      cmdCache
 	aws       awsCache
 }
 
@@ -184,7 +173,6 @@ func (x *Extractor) load(cfgfile string, env Env) (*Facts, *run, error) {
 		readConfigs: map[string]*readConfig{},
 		env:         env,
 		envLookups:  map[string]struct{}{},
-		cmdResults:  map[string]cmdResult{},
 		awsResults:  map[string]awsResult{},
 	}
 	child := r.newScope(f, cfgfile)
@@ -271,7 +259,7 @@ func (x *Extractor) load(cfgfile string, env Env) (*Facts, *run, error) {
 	}
 
 	// The facts are complete. What the sweep evaluates is only used to find
-	// the files that are read, so it runs no commands.
+	// the files that are read, so it makes no calls to AWS.
 	r.sweeping = true
 	if err := child.checkValues(); err != nil {
 		return nil, r, err
@@ -295,7 +283,6 @@ func (x *Extractor) load(cfgfile string, env Env) (*Facts, *run, error) {
 	facts.Reads = sweep(false)
 	facts.Absent = r.sortedAbsent()
 	facts.Env = sortedKeys(r.envLookups)
-	facts.RunsCommands = r.runsCommands
 	facts.Undetermined = r.undetermined
 	sortUndetermined(facts.Undetermined)
 	return facts, r, nil
@@ -344,29 +331,13 @@ type run struct {
 	// configuration are swept.
 	sweeping bool
 
-	// sweepCommands is set while the sweep determines a read whose path
-	// needs the output of a command, which the sweep then runs, or the AWS
-	// identity, which the sweep then asks AWS for.
-	sweepCommands bool
+	// sweepAWSCalls is set while the sweep determines a read whose path
+	// needs the AWS identity, which the sweep then asks AWS for.
+	sweepAWSCalls bool
 
-	// skippedCommands counts the evaluations whose value depends on a
-	// command that the sweep did not run, or on a call to AWS that it did
-	// not make.
-	skippedCommands int
-
-	// rootCmdResults are the results of the commands without cache that
-	// the sweep ran to evaluate an expression, by their cache key.
-	rootCmdResults map[string]cmdResult
-
-	// replayCommands is set while the sweep evaluates the loops of an
-	// expression again, to tell if they skipped reads. A command without
-	// cache then gives the result of rootCmdResults, and does not run
-	// again: Terragrunt ran it once for the expression.
-	replayCommands bool
-
-	// cmdResults are the results of the commands that run_cmd ran for the
-	// facts with cache, by their cache key.
-	cmdResults map[string]cmdResult
+	// skippedAWSCalls counts the evaluations whose value depends on a call
+	// to AWS that the sweep did not make.
+	skippedAWSCalls int
 
 	// awsResults are the results of the calls to AWS that the facts made,
 	// by the call.
@@ -386,17 +357,8 @@ type run struct {
 	// with.
 	envErr error
 
-	// runsCommands tells if a command ran for the facts.
-	runsCommands bool
-
 	// unit evaluates the configuration being loaded.
 	unit *scope
-}
-
-// cmdResult is the result of a command that run_cmd ran.
-type cmdResult struct {
-	out string
-	err error
 }
 
 // lookupEnv returns the environment variable that Terragrunt sees, and
@@ -413,19 +375,6 @@ func (r *run) lookupEnv(name string) (string, bool) {
 		return "", false
 	}
 	return val, ok
-}
-
-// vars returns the variables that the environment that Terragrunt runs
-// with sets in addition to the ones of the process, or instead of them.
-func (r *run) vars() (map[string]string, error) {
-	if r.env.Vars == nil {
-		return nil, nil
-	}
-	vars, err := r.env.Vars()
-	if err != nil {
-		r.failEnv(err)
-	}
-	return vars, err
 }
 
 // failEnv records that the environment cannot be evaluated. The load fails
@@ -520,30 +469,30 @@ func (r *run) addUndeterminedErr(err error) {
 }
 
 // stale tells if a value that is kept, whose value is not known for the
-// given reasons, must be evaluated again: it depends on a command or a call
-// to AWS that the sweep skipped, and the sweep now runs commands.
+// given reasons, must be evaluated again: it depends on a call to AWS that
+// the sweep skipped, and the sweep now calls AWS.
 func (r *run) stale(reasons []string) bool {
-	return r.sweepCommands && skippedCall(reasons)
+	return r.sweepAWSCalls && skippedCall(reasons)
 }
 
 // skippedCall tells if a value is not known for the given reasons because
-// the sweep did not run a command or call AWS for it.
+// the sweep did not call AWS for it.
 func skippedCall(reasons []string) bool {
-	return slices.Contains(reasons, reasonNoCommand) || slices.Contains(reasons, reasonNoAWSCall)
+	return slices.Contains(reasons, reasonNoAWSCall)
 }
 
 // sweepRead records the paths of a read at rng with determine, which tells
-// if it determined them, and why not. The sweep runs no commands, but if a
-// path needs the output of one, determine runs again with the commands run,
-// as Terragrunt runs them. If the paths are still not known, the read is
+// if it determined them, and why not. The sweep does not call AWS, but if a
+// path needs the AWS identity, determine runs again with the calls made, as
+// Terragrunt makes them. If the paths are still not known, the read is
 // undetermined.
 func (r *run) sweepRead(rng hcl.Range, determine func() (bool, []string)) {
-	skipped := r.skippedCommands
+	skipped := r.skippedAWSCalls
 	ok, reasons := determine()
-	if !ok && !r.sweepCommands && r.skippedCommands > skipped {
-		r.sweepCommands = true
+	if !ok && !r.sweepAWSCalls && r.skippedAWSCalls > skipped {
+		r.sweepAWSCalls = true
 		ok, reasons = determine()
-		r.sweepCommands = false
+		r.sweepAWSCalls = false
 	}
 	if !ok {
 		r.addUndetermined(rng, reasons)
@@ -737,7 +686,7 @@ func (s *scope) evalFailing(expr hclsyntax.Expression) (cty.Value, []string, hcl
 
 	reasons = append(reasons, recorded...)
 	if skippedCall(reasons) {
-		s.run.skippedCommands++
+		s.run.skippedAWSCalls++
 	}
 	if diags.HasErrors() {
 		reasons = append(reasons, diagReason(diags))
@@ -1043,13 +992,13 @@ func (s *scope) sweepRoot(root hclsyntax.Expression) {
 
 // sweepScoped evaluates the expression root, which holds calls to reading
 // functions that cannot be evaluated on their own, as sweepRoot does. If
-// the paths need the output of commands, only the slice of root that the
-// calls depend on is evaluated again with the commands run, so that the
-// commands in the other parts of root do not run.
+// the paths need the AWS identity, only the slice of root that the calls
+// depend on is evaluated again with the calls to AWS made, so that the other
+// parts of root make none.
 func (s *scope) sweepScoped(root hclsyntax.Expression) {
 	var slice hclsyntax.Expression
 	s.run.sweepRead(root.Range(), func() (bool, []string) {
-		if !s.run.sweepCommands {
+		if !s.run.sweepAWSCalls {
 			return s.evalRoot(root)
 		}
 		if slice == nil {
@@ -1069,9 +1018,6 @@ func (s *scope) sweepScoped(root hclsyntax.Expression) {
 // calls to reading functions are determined, and why not.
 func (s *scope) evalRoot(root hclsyntax.Expression) (bool, []string) {
 	before := s.run.unknownReads
-	outer := s.run.rootCmdResults
-	s.run.rootCmdResults = map[string]cmdResult{}
-	defer func() { s.run.rootCmdResults = outer }()
 	val, reasons, diags := s.eval(root)
 	switch {
 	case s.run.unknownReads > before:
@@ -1093,9 +1039,9 @@ func (s *scope) skippedCalls(root hclsyntax.Expression, val cty.Value) bool {
 		return false
 	}
 	vars, _, _ := s.exprVars(root)
-	outer, replay := s.run.reasons, s.run.replayCommands
-	s.run.reasons, s.run.replayCommands = nil, true
-	defer func() { s.run.reasons, s.run.replayCommands = outer, replay }()
+	outer := s.run.reasons
+	s.run.reasons = nil
+	defer func() { s.run.reasons = outer }()
 	return skipsLoopReads(root, s.evalContext(vars))
 }
 

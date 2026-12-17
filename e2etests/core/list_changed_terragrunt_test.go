@@ -327,26 +327,16 @@ locals {
 	}
 }
 
-// A file whose path needs the output of a command is tracked, as before
-// Terramate read Terragrunt configurations itself: the command runs, also
-// when no other fact needs it.
+// Terramate does not run commands, so a file whose path needs the output of
+// a command cannot be determined, which fails change detection. v0.17.4 and
+// v0.18.0-rc1 ran the command.
 func TestListChangedTerragruntStacksReadingAFileThatACommandNames(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		change string
-		want   RunExpected
-	}{
-		{change: "data/prod.txt", want: RunExpected{Stdout: nljoin("a")}},
-		{change: "data/dev.txt", want: RunExpected{}},
-	} {
-		t.Run(tc.change, func(t *testing.T) {
-			t.Parallel()
-
-			s := sandbox.New(t)
-			s.BuildTree([]string{
-				"s:a",
-				`f:a/terragrunt.hcl:terraform {
+	s := sandbox.New(t)
+	s.BuildTree([]string{
+		"s:a",
+		`f:a/terragrunt.hcl:terraform {
   source = "github.com/some/repo"
 }
 
@@ -355,19 +345,20 @@ locals {
   data = file("../data/${local.name}.txt")
 }
 `,
-				"f:data/prod.txt:prod",
-				"f:data/dev.txt:dev",
-			})
-			s.Git().CommitAll("create the stack")
-			s.Git().Push("main")
-			s.Git().CheckoutNew("change")
-			test.WriteFile(t, s.RootDir(), tc.change, "changed")
-			s.Git().CommitAll("change a file")
+		"f:data/prod.txt:prod",
+	})
+	s.Git().CommitAll("create the stack")
+	s.Git().Push("main")
+	s.Git().CheckoutNew("change")
+	test.WriteFile(t, s.RootDir(), "data/prod.txt", "changed")
+	s.Git().CommitAll("change a file")
 
-			cli := NewCLI(t, s.RootDir(), envWithoutAWSCredentials(t)...)
-			AssertRunResult(t, cli.Run("list", "--changed"), tc.want)
-		})
-	}
+	cli := NewCLI(t, s.RootDir(), envWithoutAWSCredentials(t)...)
+	AssertRunResult(t, cli.Run("list", "--changed"), RunExpected{
+		Status: 1,
+		StderrRegex: regexp.QuoteMeta("module /a: run_cmd() is not yet supported in change detection " +
+			"(used in the path of a file that the configuration reads)"),
+	})
 }
 
 // A Terragrunt module whose relative local source is not a directory fails
@@ -818,20 +809,6 @@ terraform {
 `
 	const incompleteWarning = `Terragrunt file .* is an incomplete root module`
 
-	// The command prints "<stack>: <value>" of a variable, and nothing if it
-	// is not set. Its output is a part of the source, so it runs.
-	const command = `run_cmd("--terragrunt-quiet", "HELPER", "env", "ROOTDIR", "TM_TEST_TG_DATA")`
-	const commandConfig = `
-locals {
-  data = coalesce(replace(` + command + `, "/^.*: /", ""), "dev")
-  file = file("../data/${local.data}.txt")
-}
-
-terraform {
-  source = "github.com/some/repo//${local.data}"
-}
-`
-
 	// includedConfig is a configuration that finds no file in the
 	// environment of Terramate, and that another module includes.
 	const includedConfig = `
@@ -881,10 +858,6 @@ terraform {
 
 		// warning is a warning that the command prints.
 		warning string
-
-		// pathHelper tells if HELPER is the name of a copy of the helper
-		// that only BINDIR, the PATH of run.env, has.
-		pathHelper bool
 	}{
 		{
 			name:   "file that run.env selects",
@@ -1036,36 +1009,6 @@ terraform {
 			wantErr: `include/missing.hcl`,
 		},
 		{
-			name:   "file that a command selects with a variable of run.env",
-			config: commandConfig,
-			change: "data/prod.txt",
-			want:   []string{"app"},
-		},
-		{
-			name:   "file that a command does not select with a variable of run.env",
-			config: commandConfig,
-			change: "data/dev.txt",
-		},
-		{
-			name:   "file that a command in the PATH of run.env selects",
-			config: commandConfig,
-			runEnv: `PATH = "BINDIR"
-        TM_TEST_TG_DATA = "prod"`,
-			change:     "data/prod.txt",
-			want:       []string{"app"},
-			pathHelper: true,
-		},
-		{
-			// Terramate does not find the command in its own PATH, and
-			// does not mark the stack as changed: Terragrunt finds it.
-			name:   "file that a command in the PATH of run.env does not select",
-			config: commandConfig,
-			runEnv: `PATH = "BINDIR"
-        TM_TEST_TG_DATA = "prod"`,
-			change:     "data/dev.txt",
-			pathHelper: true,
-		},
-		{
 			name:    "file that feature flags of the command would select in an include that run.env selects",
 			config:  includeConfig("none", source),
 			runEnv:  `TM_TEST_TG_INCLUDE = "features"`,
@@ -1089,26 +1032,10 @@ terraform {
 			if config == "" {
 				config = tgConfig
 			}
-			helper := filepath.ToSlash(HelperPath)
-			bindir := t.TempDir()
-			if tc.pathHelper {
-				const name = "tm-test-tg-path-helper"
-				helper = name
-				exe, err := os.ReadFile(HelperPath)
-				assert.NoError(t, err)
-				assert.NoError(t, os.WriteFile(filepath.Join(bindir, name+filepath.Ext(HelperPath)), exe, 0o700))
-			}
-			replacer := strings.NewReplacer(
-				"HELPER", helper,
-				"ROOTDIR", filepath.ToSlash(s.RootDir()),
-				"BINDIR", filepath.ToSlash(bindir),
-			)
-			config = replacer.Replace(config)
 			env := tc.runEnv
 			if env == "" {
 				env = runEnv
 			}
-			env = replacer.Replace(env)
 			layout := append([]string{
 				"s:app",
 				"f:app/terragrunt.hcl:" + config,

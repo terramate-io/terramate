@@ -65,7 +65,6 @@ func LoadModuleWithEnv(
 
 	facts, err := extractor.LoadWithEnv(cfgfile, extract.Env{
 		LookupEnv: env.LookupEnv,
-		Vars:      env.Vars,
 		Features:  env.Features,
 	})
 	if err != nil {
@@ -191,7 +190,6 @@ func LoadModuleWithEnv(
 		})
 	}
 	mod.Env = facts.Env
-	mod.RunsCommands = facts.RunsCommands
 	return mod, true, nil
 }
 

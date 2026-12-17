@@ -22,11 +22,6 @@ type Env struct {
 	// Terramate.
 	LookupEnv func(name string) (string, bool, error)
 
-	// Vars returns the variables that are set in addition to the ones of
-	// Terramate, or instead of them. It is only called for the commands of
-	// run_cmd, which can read any variable. If it is nil, there are none.
-	Vars func() (map[string]string, error)
-
 	// Features are the values of --terragrunt-feature, each a single
 	// NAME=VALUE. A feature flag that they set wins over the value of
 	// TG_FEATURE and TERRAGRUNT_FEATURE, which are looked up all the same.
@@ -43,9 +38,8 @@ func CheckFeatureFlags(values []string) error {
 // vars returns are set in addition to its own, or instead of them. sets
 // tells, without calling vars, if vars can set the variable name; if sets is
 // nil, vars can set any. vars is called at most once: when a variable that
-// sets reports is looked up, or when a command runs. A variable that vars
-// does not return has the value of Terramate. Names are compared as the
-// operating system does.
+// sets reports is looked up. A variable that vars does not return has the
+// value of Terramate. Names are compared as the operating system does.
 func NewEnv(sets func(name string) bool, vars func() (map[string]string, error)) Env {
 	vars = sync.OnceValues(vars)
 	return Env{
@@ -62,6 +56,5 @@ func NewEnv(sets func(name string) bool, vars func() (map[string]string, error))
 			val, ok := os.LookupEnv(name)
 			return val, ok, nil
 		},
-		Vars: vars,
 	}
 }

@@ -56,11 +56,6 @@ type (
 		// module looks up. In another environment, the module can differ.
 		Env []string `json:"-"`
 
-		// RunsCommands tells if the configuration of the module runs
-		// commands. What they read from the environment is not known, so
-		// the module can differ in any other environment.
-		RunsCommands bool `json:"-"`
-
 		// FilesProcessed are the files that are a part of the configuration
 		// of the module: the files that it includes, the ones that it reads
 		// to load, and the ones that the configurations among those include.

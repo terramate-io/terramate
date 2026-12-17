@@ -53,9 +53,6 @@ func TestNewEnvOnlyEvaluatesTheVariablesThatItSets(t *testing.T) {
 		assert.IsTrue(t, ok, "the variable is set")
 		assert.EqualStrings(t, "set", val)
 	}
-	vars, err := env.Vars()
-	assert.NoError(t, err)
-	assert.EqualStrings(t, "set", vars["TM_TEST_TG_ENV_SET"])
 	assert.EqualInts(t, 1, calls, "the variables are evaluated once")
 }
 
