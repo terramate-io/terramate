@@ -96,7 +96,7 @@ lint/all: lint/install
 .PHONY: lint/os
 lint/os: export GOOS = $(LINT_GOOS)
 lint/os:
-	$(GOLANGCI_LINT) run $(GOLANGCI_LINT_FLAGS) ./...
+	"$(GOLANGCI_LINT)" run $(GOLANGCI_LINT_FLAGS) ./...
 
 ## tidy up go modules
 .PHONY: mod
