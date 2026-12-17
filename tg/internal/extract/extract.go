@@ -48,8 +48,7 @@ type Facts struct {
 	// DependenciesPaths are the directories listed in dependencies.paths.
 	DependenciesPaths []string
 
-	// Includes are the included configuration files, and the autoinclude
-	// files that are merged into the configuration.
+	// Includes are the included configuration files.
 	Includes []string
 
 	// Reads are the files and directories that the configuration reads,
@@ -67,10 +66,9 @@ type Facts struct {
 	Undetermined []Undetermined
 
 	// Absent are the files that find_in_parent_folders looked for and did
-	// not find, in the folders below the one where it found the file, and
-	// the autoinclude files that would be merged into the configuration if
-	// they existed. If one of them is added, it is found instead. If one
-	// of them was deleted, it was found before.
+	// not find, in the folders below the one where it found the file. If
+	// one of them is added, it is found instead. If one of them was
+	// deleted, it was found before.
 	Absent []string
 
 	// UnresolvedDependencies are the dependency blocks whose paths, or
@@ -78,19 +76,6 @@ type Facts struct {
 	// dependencies are missing from Dependencies; the other facts are
 	// complete.
 	UnresolvedDependencies []Undetermined
-
-	// OtherDependencies are the directories of the enabled dependency
-	// blocks that only other Terragrunt versions have, because they take
-	// the feature flags differently. They do not order the module, so that
-	// the dependencies of different versions form no cycle, but a change
-	// in them changes the module.
-	OtherDependencies []string
-
-	// OtherUnresolvedDependencies are the dependency blocks that only
-	// other Terragrunt versions have and whose paths, or whether they are
-	// enabled, could not be determined. Their dependencies are missing from
-	// OtherDependencies.
-	OtherUnresolvedDependencies []Undetermined
 
 	// UnresolvedDependenciesPaths are the dependencies blocks whose paths
 	// could not be determined. Their paths are missing from
@@ -105,20 +90,6 @@ type Facts struct {
 	// The environment variables that a command reads are not known, so
 	// the facts can differ in any other environment.
 	RunsCommands bool
-
-	// Warnings are about constructs that Terramate accepts and some
-	// Terragrunt versions reject.
-	Warnings []Warning
-}
-
-// Warning is about a construct of a configuration that Terramate accepts
-// and some Terragrunt versions reject.
-type Warning struct {
-	// Range is where the construct is in the configuration.
-	Range hcl.Range
-
-	// Message tells what is wrong and how to fix it.
-	Message string
 }
 
 // ErrUndetermined is the kind of error of a value that a fact needs and
@@ -133,9 +104,8 @@ type Env struct {
 	Vars map[string]string
 
 	// Features are the feature flags that the command line sets, as
-	// KEY=VALUE. If there are any, Terragrunt 0.88.0 and later take no
-	// feature flags from the environment. Terragrunt 0.82.0 takes both,
-	// and the command line wins.
+	// KEY=VALUE. If there are any, the feature flags of the environment
+	// are not taken.
 	Features []string
 
 	// CommandLine is the command line of Terragrunt, if it is known. If it
@@ -192,205 +162,44 @@ func (x *Extractor) Load(cfgfile string) (*Facts, error) {
 // LoadWithEnv reads the configuration file at the absolute path cfgfile, in
 // the environment that env changes.
 //
-// Terragrunt 1.1.0 and later merge autoinclude files, which older versions
-// ignore. If the configuration has one, it is evaluated both ways.
+// The configuration is evaluated once, as the latest Terragrunt version
+// evaluates it. Behaviour of older versions is not taken into account.
 //
-// If the command line sets feature flags, Terragrunt 0.88.0 and later ignore
-// the ones of the environment, and Terragrunt 0.82.0 merges them. If the
-// configuration evaluates feature flags and the environment sets some, the
-// configuration is evaluated as Terragrunt 0.82.0 does too.
+// The autoinclude file terragrunt.autoinclude.hcl, which Terragrunt 1.1.0
+// and later merge into a configuration, is not read: Terragrunt Stacks,
+// which generate it, are not supported.
 //
-// Terragrunt 0.91.3 and earlier evaluate the variable feature of the files
-// that the configuration includes or reads with the feature flags of the
-// configuration over their own, later versions with their own. The flags of
-// the configuration include the ones of the files that it merges. If such a
-// file evaluates it and the configuration has feature flags, the
-// configuration is evaluated both ways.
-//
-// get_default_retryable_errors returns other errors in Terragrunt before
-// 0.99.0, in 0.99.0 to 1.0.0, and in later versions. If the configuration
-// calls it, it is evaluated with the errors of each.
-//
-// The facts are then what either version needs: see combineFacts.
+// The feature flags are taken as the latest Terragrunt version takes them:
+// the ones of the command line if it sets any, otherwise the ones of the
+// environment. A file that the configuration includes or reads evaluates the
+// variable feature with its own flags.
 func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
-	cfgfile = filepath.Clean(cfgfile)
-	facts, r, err := x.load(cfgfile, env, loadOptions{})
-	if r == nil {
-		return facts, err
-	}
-	runs := []*run{r}
-	envFeaturesIgnored := r.envFeaturesIgnored
-	if r.autoincluded {
-		older, olderRun, olderErr := x.load(cfgfile, env, loadOptions{ignoreAutoinclude: true})
-		runs = append(runs, olderRun)
-		envFeaturesIgnored = envFeaturesIgnored || (olderRun != nil && olderRun.envFeaturesIgnored)
-		facts, err = combineFacts(cfgfile, autoincludeSplit, facts, err, older, olderErr)
-	}
-	unitFeatures := false
-	for _, r := range runs {
-		unitFeatures = unitFeatures || (r != nil && r.usesUnitFeatures())
-	}
-	if unitFeatures {
-		// These versions ignore the autoinclude files too, and return the
-		// retryable errors of Terragrunt before 0.99.0.
-		older, olderRuns, olderErr := x.loadWithUnitFeatures(cfgfile, env, loadOptions{
-			unitFeatures:      true,
-			ignoreAutoinclude: true,
-			retryableErrors:   retryableErrors082,
-		})
-		runs = append(runs, olderRuns...)
-		olderRun := olderRuns[len(olderRuns)-1]
-		envFeaturesIgnored = envFeaturesIgnored || (olderRun != nil && olderRun.envFeaturesIgnored)
-		facts, err = combineFacts(cfgfile, unitFeaturesSplit, facts, err, older, olderErr)
-	}
-	if envFeaturesIgnored {
-		// Terragrunt 0.82.0 ignores the autoinclude files too.
-		merged, mergedRuns, mergedErr := x.loadWithUnitFeatures(cfgfile, env, loadOptions{
-			mergeEnvFeatures:  true,
-			unitFeatures:      unitFeatures,
-			ignoreAutoinclude: true,
-			retryableErrors:   retryableErrors082,
-		})
-		runs = append(runs, mergedRuns...)
-		facts, err = combineFacts(cfgfile, featureSplit, facts, err, merged, mergedErr)
-	}
-	if usesRetryableErrors(runs) {
-		// The versions that return other errors ignore the autoinclude
-		// files too.
-		for _, older := range retryableErrorsSplits {
-			olderFacts, olderRun, olderErr := x.load(cfgfile, env, loadOptions{
-				ignoreAutoinclude: true,
-				retryableErrors:   older.errors,
-			})
-			runs = append(runs, olderRun)
-			facts, err = combineFacts(cfgfile, older.split, facts, err, olderFacts, olderErr)
-		}
-	}
-	return withLookups(facts, runs), err
+	facts, _, err := x.load(filepath.Clean(cfgfile), env)
+	return facts, err
 }
 
-// loadWithUnitFeatures loads the configuration as Terragrunt 0.91.3 and
-// earlier do if opts evaluate the other files with the feature flags of the
-// unit. These versions take the flags of the unit from a first parse of it,
-// in which the files evaluate the variable feature with their own flags and
-// the flags of the same environment and command line. A file that an include
-// block of the unit evaluates has the flags of the includes of that parse,
-// also of the ones that follow, so the configuration is first parsed if such
-// a file evaluates the variable feature. It returns the runs of the loads,
-// the one of the facts last.
-func (x *Extractor) loadWithUnitFeatures(cfgfile string, env Env, opts loadOptions) (*Facts, []*run, error) {
-	facts, r, err := x.load(cfgfile, env, opts)
-	if !opts.unitFeatures || r == nil || !r.featureBeforeUnitIncludes {
-		return facts, []*run{r}, err
-	}
-	_, firstRun, _ := x.load(cfgfile, env, loadOptions{
-		mergeEnvFeatures:  opts.mergeEnvFeatures,
-		ignoreAutoinclude: opts.ignoreAutoinclude,
-		retryableErrors:   opts.retryableErrors,
-	})
-	if firstRun == nil {
-		return facts, []*run{r}, err
-	}
-	opts.firstParseIncludes = firstRun.unit.mergedIncludes()
-	facts, r, err = x.load(cfgfile, env, opts)
-	return facts, []*run{firstRun, r}, err
-}
-
-// usesUnitFeatures tells if Terragrunt 0.91.3 and earlier evaluate a file
-// of the run with the feature flags of the unit: the file evaluates the
-// variable feature, and the unit has feature flags, its own or the ones of a
-// file that it merges.
-func (r *run) usesUnitFeatures() bool {
-	return r.othersUseUnitFeatures || (r.featureBeforeUnitIncludes && r.unit.hasFeatures())
-}
-
-// usesRetryableErrors tells if one of the runs called
-// get_default_retryable_errors.
-func usesRetryableErrors(runs []*run) bool {
-	for _, r := range runs {
-		if r != nil && r.usesRetryableErrors {
-			return true
-		}
-	}
-	return false
-}
-
-// withLookups returns the facts of a module with the environment variables
-// that any of the runs looked up, and with the commands that any of them
-// ran. A version that fails on the configuration, or for which it is no
-// module, can load it in another environment, with other facts.
-func withLookups(facts *Facts, runs []*run) *Facts {
-	if facts == nil || !facts.IsModule || len(runs) < 2 {
-		return facts
-	}
-	combined := *facts
-	for _, r := range runs {
-		if r == nil {
-			continue
-		}
-		combined.Env = unionPaths(combined.Env, sortedKeys(r.envLookups))
-		combined.RunsCommands = combined.RunsCommands || r.runsCommands
-	}
-	return &combined
-}
-
-// loadOptions tell how a configuration is loaded, as which Terragrunt
-// versions load it.
-type loadOptions struct {
-	// mergeEnvFeatures merges the feature flags of the command line into
-	// the ones of the environment, as Terragrunt 0.82.0 does.
-	mergeEnvFeatures bool
-
-	// ignoreAutoinclude ignores the autoinclude files, as Terragrunt
-	// before 1.1.0 does.
-	ignoreAutoinclude bool
-
-	// unitFeatures evaluates the variable feature of the files other than
-	// the configuration with the feature flags of the configuration over
-	// their own, as Terragrunt 0.91.3 and earlier do.
-	unitFeatures bool
-
-	// firstParseIncludes are the includes that the configuration merges
-	// in the first parse of these versions, whose feature flags they
-	// take as the ones of the configuration. If nil, they are the ones
-	// that the configuration merges.
-	firstParseIncludes []include
-
-	// retryableErrors are the errors that get_default_retryable_errors
-	// returns. If nil, they are the ones of the latest versions.
-	retryableErrors []string
-}
-
-// load reads the configuration file at cfgfile, as opts tell. The run is
-// nil if the file cannot be parsed.
-func (x *Extractor) load(cfgfile string, env Env, opts loadOptions) (*Facts, *run, error) {
+// load reads the configuration file at cfgfile. The run is nil if the file
+// cannot be parsed.
+func (x *Extractor) load(cfgfile string, env Env) (*Facts, *run, error) {
 	f, err := x.parse(cfgfile)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	r := &run{
-		mergeEnvFeatures:   opts.mergeEnvFeatures,
-		unitFeatures:       opts.unitFeatures,
-		firstParseIncludes: opts.firstParseIncludes,
-		ignoreAutoinclude:  opts.ignoreAutoinclude,
-		retryableErrors:    opts.retryableErrors,
-		x:                  x,
-		original:           cfgfile,
-		reads:              map[string]struct{}{},
-		absent:             map[string]struct{}{},
-		readConfigs:        map[string]*readConfig{},
-		env:                env,
-		envLookups:         map[string]struct{}{},
-		cmdResults:         map[string]cmdResult{},
-		awsResults:         map[string]awsResult{},
+		x:           x,
+		original:    cfgfile,
+		reads:       map[string]struct{}{},
+		absent:      map[string]struct{}{},
+		readConfigs: map[string]*readConfig{},
+		env:         env,
+		envLookups:  map[string]struct{}{},
+		cmdResults:  map[string]cmdResult{},
+		awsResults:  map[string]awsResult{},
 	}
 	child := r.newScope(f, cfgfile)
 	r.unit = child
 	if err := child.loadIncludes(); err != nil {
-		return nil, r, err
-	}
-	if err := child.loadAutoinclude(); err != nil {
 		return nil, r, err
 	}
 	if err := child.checkFeatureDefaults(); err != nil {
@@ -443,10 +252,7 @@ func (x *Extractor) load(cfgfile string, env Env, opts loadOptions) (*Facts, *ru
 	}
 	for _, name := range merged.dependencyNames {
 		dep := merged.dependency[name]
-		dir, enabled, warn, err := dep.resolve(name, basedir)
-		if warn != nil {
-			facts.Warnings = append(facts.Warnings, *warn)
-		}
+		dir, enabled, err := dep.resolve(name, basedir)
 		if err != nil {
 			if unresolved(&facts.UnresolvedDependencies, err) {
 				continue
@@ -589,54 +395,8 @@ type run struct {
 	// runsCommands tells if a command ran for the facts.
 	runsCommands bool
 
-	// mergeEnvFeatures tells to merge the feature flags of the command
-	// line into the ones of the environment, as Terragrunt 0.82.0 does.
-	mergeEnvFeatures bool
-
-	// envFeaturesIgnored is set if the configuration evaluates feature
-	// flags, the command line sets some, and the environment sets some
-	// too, which only Terragrunt 0.82.0 takes.
-	envFeaturesIgnored bool
-
-	// ignoreAutoinclude tells to ignore the autoinclude files, as
-	// Terragrunt before 1.1.0 does.
-	ignoreAutoinclude bool
-
 	// unit evaluates the configuration being loaded.
 	unit *scope
-
-	// unitFeatures tells to evaluate the variable feature of the other
-	// files with the feature flags of the unit over their own, as
-	// loadOptions has it.
-	unitFeatures bool
-
-	// firstParseIncludes are the includes whose feature flags the unit has
-	// for the other files, as loadOptions has them, and firstParseScopes
-	// evaluate them.
-	firstParseIncludes []include
-	firstParseScopes   []*scope
-
-	// othersUseUnitFeatures is set if a file that the configuration
-	// includes or reads evaluates the variable feature, and the
-	// configuration has feature flags, its own or the ones of a file that
-	// it merges, which Terragrunt 0.91.3 and earlier take for that file.
-	othersUseUnitFeatures bool
-
-	// featureBeforeUnitIncludes is set if a file evaluates the variable
-	// feature while the include blocks of the unit are evaluated, when
-	// the feature flags that the unit merges are not all known.
-	featureBeforeUnitIncludes bool
-
-	// autoincluded is set if an autoinclude file is merged into a
-	// configuration of the run.
-	autoincluded bool
-
-	// retryableErrors are the errors that get_default_retryable_errors
-	// returns, as loadOptions has them.
-	retryableErrors []string
-
-	// usesRetryableErrors is set if get_default_retryable_errors is called.
-	usesRetryableErrors bool
 }
 
 // cmdResult is the result of a command that run_cmd ran.
@@ -823,18 +583,10 @@ type scope struct {
 	// loadingIncludes is set while the include blocks are evaluated.
 	loadingIncludes bool
 
-	// notLoaded are the files that the scope includes or autoincludes and
+	// notLoaded are the files that the scope includes and
 	// that failed to load, which only a configuration that fails to load
 	// has.
 	notLoaded []string
-
-	// autoinclude evaluates the autoinclude file that is merged into the
-	// file, if there is one.
-	autoinclude *scope
-
-	// isAutoinclude is set if the file is an autoinclude file. The files
-	// that it includes get no autoinclude.
-	isAutoinclude bool
 
 	locals map[string]*local
 	funcs  map[string]function.Function

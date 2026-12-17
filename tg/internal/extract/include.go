@@ -4,10 +4,8 @@
 package extract
 
 import (
-	"fmt"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/terramate-io/hcl/v2"
 	"github.com/terramate-io/hcl/v2/hclsyntax"
@@ -22,11 +20,6 @@ const (
 	strategyShallow = "shallow"
 	strategyDeep    = "deep"
 )
-
-// varFileFlags are the spellings of the flag that passes a var file in the
-// arguments of an extra_arguments block. OpenTofu and Terraform take a flag
-// with one or two dashes, and its value after "=" or in the next argument.
-var varFileFlags = []string{"-var-file", "--var-file"}
 
 // include is an evaluated include block.
 type include struct {
@@ -113,14 +106,7 @@ func (s *scope) loadIncludes() error {
 		}
 		inc.scope = s.run.newScope(included, s.cfgPath)
 		inc.scope.includedBy = inc
-		// The include is kept if its autoinclude fails to load, so that
-		// the files that are loaded are swept.
 		s.includes = append(s.includes, inc)
-		if !s.isAutoinclude {
-			if err := inc.scope.loadAutoinclude(); err != nil {
-				return err
-			}
-		}
 	}
 	return nil
 }
@@ -213,7 +199,7 @@ func (s *scope) includeValue(refs []hcl.Traversal) (cty.Value, []string, bool) {
 			// to a value of the include fails, as it does in Terragrunt.
 			return cty.NullVal(cty.DynamicPseudoType), nil, false
 		}
-		return bare.scope.exposedValue(parts[""])
+		return bare.scope.partialConfigValue(parts[""])
 	}
 	exposed := map[string]cty.Value{}
 	var (
@@ -230,7 +216,7 @@ func (s *scope) includeValue(refs []hcl.Traversal) (cty.Value, []string, bool) {
 		if !ok || !inc.expose {
 			continue
 		}
-		val, valReasons, valFailed := inc.scope.exposedValue(incParts)
+		val, valReasons, valFailed := inc.scope.partialConfigValue(incParts)
 		exposed[name] = val
 		reasons = append(reasons, valReasons...)
 		failed = failed || valFailed
@@ -283,7 +269,7 @@ type config struct {
 
 	// deepMerged are the dependency blocks that set config_path and that
 	// a deep merge merges into a block of the same name, unless a shallow
-	// merge replaced them since, as the autoinclude file does.
+	// merge replaced them since.
 	deepMerged []blockRef
 
 	extraArgNames []string
@@ -339,8 +325,7 @@ func (s *scope) ownConfig() *config {
 
 // mergedConfig returns the parts of the file merged with the parts of its
 // includes. The file overrides its includes, and an include overrides the
-// includes before it. An autoinclude overrides the file that it is merged
-// into.
+// includes before it.
 func (s *scope) mergedConfig() *config {
 	cfg := s.ownConfig()
 	for i := len(s.includes) - 1; i >= 0; i-- {
@@ -349,11 +334,9 @@ func (s *scope) mergedConfig() *config {
 			continue
 		}
 		base := inc.scope.ownConfig()
-		base.mergeAutoinclude(inc.scope)
 		base.merge(cfg, inc.strategy == strategyDeep)
 		cfg = base
 	}
-	cfg.mergeAutoinclude(s)
 	return cfg
 }
 
@@ -387,8 +370,7 @@ func (s *scope) checkNullConfigPaths() error {
 // sets config_path to null without disabling itself.
 //
 // A block that sets config_path to null, and that no deep merge merges, is
-// a dependency that is not enabled: Terragrunt before 1.2.4 loads the unit
-// without it.
+// checked when the dependencies are resolved.
 func (cfg *config) checkNullConfigPaths() error {
 	for _, ref := range cfg.deepMerged {
 		if err := ref.scope.checkNullConfigPath(ref.block); err != nil {
@@ -480,16 +462,14 @@ func (cfg *config) resolveSource() (source string, isSet, failed bool, err error
 // refers to, and if the block is enabled. A relative path is taken as
 // relative to basedir.
 //
-// A block whose config_path is null is not enabled, whatever its enabled
-// says: Terragrunt before 1.2.4 loads the unit without the dependency, and
-// since 1.2.4 it rejects the unit. The warning tells about such a block,
-// unless the block is disabled anyway. Its outputs are not known, as the
+// A block that sets config_path to null without disabling itself is an
+// error, as in Terragrunt 1.2.4 and later. Its outputs are not known, as the
 // ones of any dependency.
-func (dep *dependencyBlock) resolve(name, basedir string) (dir string, enabled bool, warn *Warning, err error) {
+func (dep *dependencyBlock) resolve(name, basedir string) (dir string, enabled bool, err error) {
 	what := "dependency." + name
 	enabled, err = dep.isEnabled(what)
 	if err != nil && !errors.IsKind(err, ErrUndetermined) {
-		return "", false, nil, err
+		return "", false, err
 	}
 	var (
 		path      string
@@ -502,31 +482,27 @@ func (dep *dependencyBlock) resolve(name, basedir string) (dir string, enabled b
 			dep.configPath.attr, what+".config_path")
 		if pathFails {
 			// Terragrunt fails on it, also in a disabled block.
-			return "", false, nil, failure(pathErr)
+			return "", false, failure(pathErr)
 		}
 	}
 	switch {
 	case err == nil && !enabled:
-		return "", false, nil, nil
+		return "", false, nil
 	case dep.configPath == nil:
 		if err != nil {
-			return "", false, nil, err
+			return "", false, err
 		}
-		return "", false, nil, errors.E(dep.rng, "%s has no config_path", what)
-	case pathErr == nil && !isSet:
-		return "", false, &Warning{
-			Range: dep.configPath.attr.Expr.Range(),
-			Message: fmt.Sprintf("dependency %q sets config_path to null; Terramate takes it as disabled, "+
-				"but Terragrunt 1.2.4 and later reject this. "+
-				"Set enabled = false to keep it working with every version.", name),
-		}, nil
+		return "", false, errors.E(dep.rng, "%s has no config_path", what)
 	case err != nil:
 		// Whether the block is enabled cannot be determined.
-		return "", false, nil, err
+		return "", false, err
+	case pathErr == nil && !isSet:
+		return "", false, errors.E(dep.configPath.attr.Expr.Range(),
+			"%s sets config_path to null; set it to a path, or set enabled to false", what)
 	case pathErr != nil:
-		return "", false, nil, pathErr
+		return "", false, pathErr
 	}
-	return moduleDir(resolvePath(basedir, path)), true, nil, nil
+	return moduleDir(resolvePath(basedir, path)), true, nil
 }
 
 // isEnabled tells if the dependency block is enabled. The first enabled of
@@ -563,11 +539,13 @@ func moduleDir(path string) string {
 	return path
 }
 
-// trackVarFiles records the var files of the block as read. A relative path
-// is taken as relative to basedir.
+// trackVarFiles records the var files of the block as read, whatever
+// commands the block is for. A relative path is taken as relative to basedir.
+// The arguments of the block are not read: Terramate does not interpret
+// command lines.
 func (args *extraArgsBlock) trackVarFiles(basedir string) {
 	s := args.scope
-	for _, name := range []string{"required_var_files", "optional_var_files", "arguments"} {
+	for _, name := range []string{"required_var_files", "optional_var_files"} {
 		attr := attr(args.block, name)
 		if attr == nil {
 			continue
@@ -584,51 +562,18 @@ func (args *extraArgsBlock) trackVarFiles(basedir string) {
 		if !val.CanIterateElements() {
 			continue
 		}
-		// pathIsNext tells that the last argument was the var file flag
-		// without a value, so the next argument is the path.
-		pathIsNext := false
 		for it := val.ElementIterator(); it.Next(); {
 			_, elem := it.Element()
-			isPath := name != "arguments" || pathIsNext
-			pathIsNext = false
 			if !elem.IsKnown() {
-				if isPath || mayBeVarFile(elem) {
-					s.run.addUndetermined(attr.Expr.Range(), reasons)
-				}
+				s.run.addUndetermined(attr.Expr.Range(), reasons)
 				continue
 			}
 			if elem.IsNull() || elem.Type() != cty.String {
 				continue
 			}
-			path := elem.AsString()
-			if !isPath {
-				flag, value, hasValue := strings.Cut(path, "=")
-				if !slices.Contains(varFileFlags, flag) {
-					continue
-				}
-				if !hasValue {
-					pathIsNext = true
-					continue
-				}
-				path = value
-			}
-			s.run.read(resolvePath(basedir, path))
+			s.run.read(resolvePath(basedir, elem.AsString()))
 		}
 	}
-}
-
-// mayBeVarFile tells if an argument that is not known may pass a var file.
-func mayBeVarFile(arg cty.Value) bool {
-	if arg.Type() != cty.String {
-		return arg.Type() == cty.DynamicPseudoType
-	}
-	prefix := arg.Range().StringPrefix()
-	for _, flag := range varFileFlags {
-		if strings.HasPrefix(flag, prefix) || strings.HasPrefix(prefix, flag) {
-			return true
-		}
-	}
-	return false
 }
 
 // needOptionalBool evaluates the expression of attr, which a fact depends
@@ -656,4 +601,40 @@ func (s *scope) needOptionalBoolFailing(attr *hclsyntax.Attribute, what string) 
 		return false, false, false, errors.E(attr.Expr.Range(), "%s must be a boolean", what)
 	}
 	return b.True(), true, false, nil
+}
+
+// mergeValues merges the values override of the attributes and blocks of a
+// configuration into the values base of a configuration that it includes.
+func mergeValues(base, override map[string]cty.Value, deep bool) map[string]cty.Value {
+	vals := make(map[string]cty.Value, len(base)+len(override))
+	for name, val := range override {
+		vals[name] = val
+	}
+	for name, baseVal := range base {
+		overrideVal, ok := vals[name]
+		if !ok {
+			vals[name] = baseVal
+			continue
+		}
+		// The paths of the dependencies blocks are always joined. An
+		// attribute that is null is not set, but the inputs are a map,
+		// where null is a value like any other.
+		mergeDeep := deep || name == "dependencies"
+		vals[name] = mergeValue(baseVal, overrideVal, shallowMergeLevels[name], mergeDeep, name == "inputs")
+	}
+	return vals
+}
+
+// configScopes returns the scopes of the files that make up the
+// configuration: the file of the scope and its includes. It also returns
+// the files that are included, which are parts of the configuration, and the
+// ones that failed to load.
+func (s *scope) configScopes() ([]*scope, []string) {
+	scopes := []*scope{s}
+	included := slices.Clone(s.notLoaded)
+	for _, inc := range s.includes {
+		included = append(included, inc.path)
+		scopes = append(scopes, inc.scope)
+	}
+	return scopes, included
 }

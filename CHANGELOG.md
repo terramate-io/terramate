@@ -26,17 +26,17 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
 
 ### Added
 
-- Add support for a range of Terragrunt versions. Terramate is verified against Terragrunt v0.82.0, v0.88.0, v0.91.3, v1.0.0 and v1.2.4.
-  - Constructs of newer versions are read, e.g. `dependency.<name>.inputs`, autoinclude files, or an `include` block without a label.
-  - Where versions differ, e.g. an autoinclude file that only v1.1.0 and later read, the dependency filters of `list` and `run` select and exclude the dependencies of every version. The run order only follows the dependencies that all versions share.
+- Add support for newer Terragrunt versions. Terragrunt configurations are evaluated as the latest Terragrunt version (v1.2.4) evaluates them.
+  - Constructs of newer versions are read, e.g. `dependency.<name>.inputs` or an `include` block without a label.
 - Add change detection for more files that Terragrunt modules read:
   - Var files of `extra_arguments`, files read with any file function or `sops_decrypt_file()`, and files marked with `mark_as_read()`.
+    The var files are the ones of `required_var_files` and `optional_var_files`, whatever `commands` the block is for.
+    A `-var-file` flag in `arguments` is not tracked: pass the file with `required_var_files` or `optional_var_files` instead, which Terragrunt passes to OpenTofu and Terraform the same way.
   - The directories that `fileset()` and `mark_glob_as_read()` select files in.
   - Files that a module looks for and that do not exist yet.
 - Add reading Terragrunt configurations in the environment that `terramate run` runs Terragrunt with.
   - This covers `terramate.config.run.env`, `TG_FEATURE`, `TG_SOURCE`, `TG_SOURCE_MAP` and the `--feature` flags of the command.
   - A configuration that fails in that environment, or whose environment fails to evaluate, is read in the environment of Terramate, as before.
-- Add a warning when a Terragrunt `dependency` block sets `config_path` to `null`. Terragrunt v1.2.4 rejects it, older versions ignore the block.
 - Add a warning when `TG_CONFIG`, `TERRAGRUNT_CONFIG` or `--config` makes Terragrunt read another file than `terragrunt.hcl`.
 
 ### Changed
@@ -54,6 +54,14 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
 - Change detection and the dependency flags of `list` and `run` no longer fail on a cycle of Terragrunt dependencies.
   `terramate create --all-terragrunt` still reports it.
 - Hide the deprecation warnings and log messages of Terragrunt.
+- Terragrunt change detection does not read the autoinclude file `terragrunt.autoinclude.hcl`, as in v0.17.4.
+  Terragrunt Stacks, which generate it, are not part of change detection. A change to the file still changes the stack of its directory.
+  If you need Terragrunt Stacks in change detection, please open an issue at https://github.com/terramate-io/terramate/issues.
+- Terragrunt change detection evaluates each configuration once, as the latest Terragrunt version does. Files that only older Terragrunt versions read are not change triggers.
+  - A file that a module includes or reads evaluates `feature` with its own flags, as in Terragrunt v1.0.0 and later. Terragrunt v0.91.3 and earlier take the flags of the unit instead; for stacks on these versions that use feature flags in included or read files, change detection follows the newer behaviour.
+  - When the command line of `terramate run` sets `--feature`, `TG_FEATURE` is ignored, as in Terragrunt v0.88.0 and later. Terragrunt v0.82.0 merged both.
+  - `get_default_retryable_errors()` returns the errors of Terragrunt v1.0.1 and later.
+  - A `dependency` block that sets `config_path` to `null` without `enabled = false` is an error that names the file and line, as in Terragrunt v1.2.4. v0.17.4 and Terragrunt before v1.2.4 ignore such a block.
 - Reduce the size of the `terramate` and `terramate-ls` binaries by about 24 MB each.
 
 ### Fixed

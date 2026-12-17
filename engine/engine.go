@@ -493,16 +493,8 @@ func (e *Engine) ApplyDependencyFilters(opts DependencyFilters, stacks config.Li
 		return nil, errors.E(err, "building dependency graph")
 	}
 
-	// The check for cycles follows only the dependencies of all Terragrunt
-	// versions: mixing the dependencies of versions is no cycle that any
-	// version runs into. The filters follow the dependencies of every
-	// version: a stack that any version depends on is selected with the
-	// dependencies, and excluded with them, as when only one version was
-	// supported.
-	certain := graph.withoutOtherDependencies()
-
 	// Check for cycles and warn
-	cycles := certain.DetectCycles()
+	cycles := graph.DetectCycles()
 	if len(cycles) > 0 {
 		logger.Warn().
 			Int("cycle_count", len(cycles)).
