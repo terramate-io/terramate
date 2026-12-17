@@ -112,6 +112,12 @@ func (s *scope) awsValue(name string) (string, string, error) {
 	if reason != "" {
 		return "", reason, nil
 	}
+	if r.envErr != nil {
+		// The environment cannot be evaluated, so the settings are not the
+		// ones of Terragrunt. AWS is not called: the load fails with the
+		// error of the environment.
+		return "", "", r.envErr
+	}
 	res := r.x.aws.call(call, settings)
 	r.awsResults[call] = res
 	return res.value(name)

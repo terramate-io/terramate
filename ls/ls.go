@@ -483,7 +483,7 @@ func (s *Server) findWorkspaceForDir(dir string) (string, error) {
 func (s *Server) checkFiles(files []string, currentFile string, currentContent string) error {
 	dir := filepath.Dir(currentFile)
 	var experiments []string
-	root, rootdir, found, err := config.TryLoadConfig(dir, false)
+	root, rootdir, found, err := config.TryLoadConfig(dir)
 	if !found {
 		var err error
 		rootdir, err = s.findWorkspaceForDir(dir)

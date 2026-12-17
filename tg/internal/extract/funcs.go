@@ -528,7 +528,11 @@ func (s *scope) runCmd(params []string) (string, bool, error) {
 				return res.out, ok, res.err
 			}
 			s.run.runsCommands = true
-			out, err := s.run.x.cmds.run(dir, params, s.run.env.Vars, noCache, globalCache)
+			vars, err := s.run.vars()
+			if err != nil {
+				return "", false, err
+			}
+			out, err := s.run.x.cmds.run(dir, params, vars, noCache, globalCache)
 			switch {
 			case !noCache:
 				// Terragrunt keeps no output of a command without cache:

@@ -69,7 +69,6 @@ func TestRunGenerateExecutesGenerateCommand(t *testing.T) {
 	eng, found, err := engine.Load(
 		t.Context(),
 		s.RootDir(),
-		false,
 		cliconfig.Config{},
 		engine.HumanMode,
 		printers,

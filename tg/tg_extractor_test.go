@@ -3501,17 +3501,17 @@ terraform {
   source = feature.aws.value ? "../modules//${get_working_dir()}" : "https://some.etc/prj"
 }
 `})
-	load := func(env tg.Env) (*tg.Module, error) {
+	load := func(env testEnv) (*tg.Module, error) {
 		t.Helper()
-		mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/c"), "terragrunt.hcl", true, env)
+		mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/c"), "terragrunt.hcl", true, env.tg())
 		return mod, err
 	}
-	_, err = load(tg.Env{Vars: map[string]string{"TG_FEATURE": "aws=false"}, Features: []string{"aws=true"}})
+	_, err = load(testEnv{Vars: map[string]string{"TG_FEATURE": "aws=false"}, Features: []string{"aws=true"}})
 	assert.IsError(t, err, errors.E(tg.ErrParsing))
 	assert.IsTrue(t, strings.Contains(err.Error(), "cannot determine terraform.source: the working directory of Terragrunt is only known when Terragrunt runs"),
 		"unexpected error: %v", err)
 
-	mod, err := load(tg.Env{Vars: map[string]string{"TG_FEATURE": "aws=true"}, Features: []string{"other=1"}})
+	mod, err := load(testEnv{Vars: map[string]string{"TG_FEATURE": "aws=true"}, Features: []string{"other=1"}})
 	assert.NoError(t, err)
 	assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
 	assert.EqualInts(t, 0, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
@@ -3732,7 +3732,7 @@ terraform {
 			s := sandbox.New(t)
 			s.BuildTree(tc.layout)
 
-			mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, tg.Env{})
+			mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, testEnv{}.tg())
 			if tc.wantErr != "" {
 				assert.Error(t, err, "loaded a module with the source %q", moduleSource(mod))
 				assert.IsTrue(t, strings.Contains(err.Error(), tc.wantErr), "want %q in the error: %v", tc.wantErr, err)
@@ -3766,7 +3766,7 @@ func TestExtractorFailsOnAFeatureFlagWithoutDefault(t *testing.T) {
 	type testcase struct {
 		name   string
 		layout []string
-		env    tg.Env
+		env    testEnv
 		// wantSource is the source of /app, if it loads.
 		wantSource string
 		// wantErr is part of the error, if /app fails to load.
@@ -3800,7 +3800,7 @@ terraform {
 		},
 		{
 			name: "flag that the environment sets",
-			env:  tg.Env{Vars: map[string]string{"TG_FEATURE": "x=prj"}},
+			env:  testEnv{Vars: map[string]string{"TG_FEATURE": "x=prj"}},
 			layout: []string{
 				`f:app/terragrunt.hcl:feature "x" {}
 
@@ -3890,7 +3890,7 @@ terraform {
 			s := sandbox.New(t)
 			s.BuildTree(tc.layout)
 
-			mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, tc.env)
+			mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, tc.env.tg())
 			if tc.wantErr != "" {
 				assert.Error(t, err, "loaded a module with the source %q", moduleSource(mod))
 				assert.IsTrue(t, strings.Contains(err.Error(), tc.wantErr), "want %q in the error: %v", tc.wantErr, err)
@@ -4633,14 +4633,14 @@ terraform {
 `,
 	})
 	dir := project.NewPath("/app")
-	load := func(env tg.Env) *tg.Module {
+	load := func(env testEnv) *tg.Module {
 		t.Helper()
-		mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), dir, "terragrunt.hcl", false, env)
+		mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), dir, "terragrunt.hcl", false, env.tg())
 		assert.NoError(t, err)
 		return mod
 	}
 
-	mod := load(tg.Env{})
+	mod := load(testEnv{})
 	assert.EqualStrings(t, "https://some.etc/eu", mod.Source)
 	assert.EqualStrings(t, "/dev.txt", strings.Join(mod.DependsOn.Strings(), ","))
 	assert.EqualStrings(t,
@@ -4648,13 +4648,13 @@ terraform {
 		strings.Join(mod.Env, ","))
 	assert.IsTrue(t, !mod.RunsCommands, "the module runs no command")
 
-	mod = load(tg.Env{Vars: map[string]string{"TM_TEST_TG_REGION": "us", "TG_FEATURE": "env=prod"}})
+	mod = load(testEnv{Vars: map[string]string{"TM_TEST_TG_REGION": "us", "TG_FEATURE": "env=prod"}})
 	assert.EqualStrings(t, "https://some.etc/us", mod.Source)
 	assert.EqualStrings(t, "/prod.txt", strings.Join(mod.DependsOn.Strings(), ","))
 
 	// Since Terragrunt 1.2, the feature flags of the command line replace the
 	// ones of the environment.
-	mod = load(tg.Env{
+	mod = load(testEnv{
 		Vars:     map[string]string{"TG_FEATURE": "env=prod"},
 		Features: []string{"env=qa"},
 	})
@@ -4696,7 +4696,7 @@ inputs = {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false,
-				tg.Env{Vars: tc.vars})
+				testEnv{Vars: tc.vars}.tg())
 			assert.NoError(t, err)
 			assert.EqualStrings(t, "/default/main.tf", strings.Join(mod.DependsOn.Strings(), ","))
 		})
@@ -4840,8 +4840,8 @@ dependency "x" {
 				`f:x/terragrunt.hcl:` + prjSource,
 				`f:app/terragrunt.hcl:` + tc.config,
 			})
-			env := tg.Env{Vars: tc.vars, Features: tc.features}
-			mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", tc.trackDeps, env)
+			env := testEnv{Vars: tc.vars, Features: tc.features}
+			mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", tc.trackDeps, env.tg())
 			assert.NoError(t, err)
 			assert.IsTrue(t, isModule == tc.wantIsModule, "is module: want %t, got %t", tc.wantIsModule, isModule)
 			if !isModule {
@@ -5065,7 +5065,7 @@ terraform {
 				dir = "app"
 			}
 			mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/"+dir),
-				"terragrunt.hcl", false, tg.Env{Vars: tc.vars, Features: tc.features})
+				"terragrunt.hcl", false, testEnv{Vars: tc.vars, Features: tc.features}.tg())
 			assert.NoError(t, err)
 			assert.IsTrue(t, isModule)
 			wantSource := tc.wantSource
@@ -5127,7 +5127,7 @@ func TestExtractorRedirectsASourceThatIsNotKnown(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"),
-				"terragrunt.hcl", false, tg.Env{Vars: tc.vars})
+				"terragrunt.hcl", false, testEnv{Vars: tc.vars}.tg())
 			if tc.wantSource == "" {
 				assert.IsTrue(t, err != nil && strings.Contains(err.Error(), reason),
 					"want an error that tells %q, got %v", reason, err)
@@ -5164,15 +5164,15 @@ func TestExtractorRunsCommandsInTheEnvironmentOfTerragrunt(t *testing.T) {
 }
 `,
 			})
-			load := func(env tg.Env) string {
+			load := func(env testEnv) string {
 				t.Helper()
-				mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, env)
+				mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, env.tg())
 				assert.NoError(t, err)
 				assert.IsTrue(t, mod.RunsCommands, "the module runs a command")
 				return mod.Source
 			}
-			region := func(name string) tg.Env {
-				return tg.Env{Vars: map[string]string{envVar: name}}
+			region := func(name string) testEnv {
+				return testEnv{Vars: map[string]string{envVar: name}}
 			}
 
 			// The extractor is shared, so the results of a command are kept
@@ -5181,7 +5181,7 @@ func TestExtractorRunsCommandsInTheEnvironmentOfTerragrunt(t *testing.T) {
 			assert.EqualStrings(t, "https://some.etc/eu", load(region("eu")))
 			assert.EqualStrings(t, "https://some.etc/us", load(region("us")))
 			assert.EqualStrings(t, "https://some.etc/eu", load(region("eu")))
-			assert.EqualStrings(t, "https://some.etc/", load(tg.Env{}))
+			assert.EqualStrings(t, "https://some.etc/", load(testEnv{}))
 		})
 	}
 }
@@ -5206,18 +5206,18 @@ func TestExtractorFindsCommandsInThePathOfTheEnvironment(t *testing.T) {
 }
 `,
 	})
-	load := func(env tg.Env) (*tg.Module, error) {
-		mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, env)
+	load := func(env testEnv) (*tg.Module, error) {
+		mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, env.tg())
 		return mod, err
 	}
 
-	mod, err := load(tg.Env{Vars: map[string]string{"PATH": bin}})
+	mod, err := load(testEnv{Vars: map[string]string{"PATH": bin}})
 	assert.NoError(t, err)
 	assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
 
 	// Without a PATH in the environment, the PATH of the tests is the one
 	// that Terragrunt has, and the command is not in it.
-	_, err = load(tg.Env{})
+	_, err = load(testEnv{})
 	assert.IsTrue(t, err != nil, "the command is not in the PATH of the tests")
 }
 
@@ -5236,8 +5236,8 @@ func TestExtractorExpandsTheHomeDirectoryOfTerragrunt(t *testing.T) {
 	})
 	load := func(home string) *tg.Module {
 		t.Helper()
-		env := tg.Env{Vars: map[string]string{"HOME": filepath.Join(s.RootDir(), home)}}
-		mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, env)
+		env := testEnv{Vars: map[string]string{"HOME": filepath.Join(s.RootDir(), home)}}
+		mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, env.tg())
 		assert.NoError(t, err)
 		return mod
 	}
@@ -6258,7 +6258,7 @@ func TestExtractorMakesAnAbsoluteSourceRelativeThroughSymlinks(t *testing.T) {
 `,
 				`l:shared/modules:abc/link`,
 			})
-			mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/abc"), "terragrunt.hcl", false, tg.Env{})
+			mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/abc"), "terragrunt.hcl", false, testEnv{}.tg())
 			assert.NoError(t, err)
 			assert.IsTrue(t, isModule, "not a module")
 			want := tc.want
@@ -6743,11 +6743,11 @@ terraform {
 }
 `,
 	})
-	env := tg.Env{
+	env := testEnv{
 		Vars:     map[string]string{"TG_FEATURE": "x=c"},
 		Features: []string{"z=1"},
 	}
-	mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, env)
+	mod, isModule, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, env.tg())
 	assert.NoError(t, err)
 	assert.IsTrue(t, isModule)
 	assert.EqualStrings(t, "/other.hcl,/path.hcl,/root-b.hcl,/x-o.tfvars", strings.Join(mod.DependsOn.Strings(), ","))

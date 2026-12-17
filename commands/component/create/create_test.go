@@ -103,7 +103,7 @@ func newEngineForTest(t *testing.T, s sandbox.S) *engine.Engine {
 	}
 
 	// Load root config
-	rootCfg, err := config.LoadRoot(s.RootDir(), false,
+	rootCfg, err := config.LoadRoot(s.RootDir(),
 		hcl.WithMergedLabelsBlockHandlers(hcl.DefaultMergedLabelsBlockHandlers()...),
 		hcl.WithUnmergedBlockHandlers(hcl.DefaultUnmergedBlockParsers()...),
 	)

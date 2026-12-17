@@ -53,7 +53,7 @@ func TestListLocalBundleDefinitionsFromRoot(t *testing.T) {
 		"f:/deeply/nested/path/c/define.tm:" + defineBundleHCL("bundle_c"),
 	})
 
-	root, err := config.LoadRoot(s.RootDir(), false)
+	root, err := config.LoadRoot(s.RootDir())
 	assert.NoError(t, err)
 
 	entries, err := config.ListLocalBundleDefinitions(root, newEvalCtxForRoot(root), project.NewPath("/"))
@@ -76,7 +76,7 @@ func TestListLocalBundleDefinitionsSkipsInstalledRemotePackages(t *testing.T) {
 		"f:/.terramate/bundles/remote/define.tm:" + defineBundleHCL("remote_bundle"),
 	})
 
-	root, err := config.LoadRoot(s.RootDir(), false)
+	root, err := config.LoadRoot(s.RootDir())
 	assert.NoError(t, err)
 
 	entries, err := config.ListLocalBundleDefinitions(root, newEvalCtxForRoot(root), project.NewPath("/"))
@@ -95,7 +95,7 @@ func TestListLocalBundleDefinitionsEmpty(t *testing.T) {
 
 	s := sandbox.NoGit(t, true)
 
-	root, err := config.LoadRoot(s.RootDir(), false)
+	root, err := config.LoadRoot(s.RootDir())
 	assert.NoError(t, err)
 
 	entries, err := config.ListLocalBundleDefinitions(root, newEvalCtxForRoot(root), project.NewPath("/"))

@@ -165,7 +165,7 @@ func TestEvalSharingBackendInput(t *testing.T) {
 				),
 			).String())
 
-			cfg, err := config.LoadRoot(tempdir, false)
+			cfg, err := config.LoadRoot(tempdir)
 			if errors.IsAnyKind(tcase.wantErr, hcl.ErrHCLSyntax, hcl.ErrTerramateSchema) {
 				errtest.Assert(t, err, tcase.wantErr)
 				return
@@ -268,7 +268,7 @@ func TestEvalSharingBackendOutput(t *testing.T) {
 				),
 			).String())
 
-			cfg, err := config.LoadRoot(tempdir, false)
+			cfg, err := config.LoadRoot(tempdir)
 			if errors.IsAnyKind(tcase.wantErr, hcl.ErrHCLSyntax, hcl.ErrTerramateSchema) {
 				errtest.Assert(t, err, tcase.wantErr)
 				return

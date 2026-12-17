@@ -58,7 +58,7 @@ func TestLookupVarFoldsNamesOnWindows(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, found := lookupVar(tc.vars, tc.lookup, tc.fold)
+			got, found := LookupVar(tc.vars, tc.lookup, tc.fold)
 			assert.EqualStrings(t, tc.want, got)
 			assert.IsTrue(t, found == tc.found, "found = %t, want %t", found, tc.found)
 		})

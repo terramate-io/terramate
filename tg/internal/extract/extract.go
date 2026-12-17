@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -96,17 +95,26 @@ type Facts struct {
 // that cannot be determined.
 const ErrUndetermined errors.Kind = "the value cannot be determined"
 
-// Env is the environment that Terragrunt runs with, where it differs from
-// the environment of the process.
+// Env is the environment that Terragrunt runs with. Its functions are only
+// called for the values that a load needs, so that what they evaluate is
+// only evaluated if Terragrunt reads it. An error of one of them makes the
+// load fail with it.
 type Env struct {
-	// Vars are environment variables that are set in addition to the ones
-	// of the process, or instead of them.
-	Vars map[string]string
+	// LookupEnv returns the value of the environment variable name, and
+	// tells if it is set. If it is nil, the variables are the ones of the
+	// process.
+	LookupEnv func(name string) (string, bool, error)
 
-	// Features are the feature flags that the command line sets, as
-	// KEY=VALUE. If there are any, the feature flags of the environment
-	// are not taken.
-	Features []string
+	// Vars returns the variables that are set in addition to the ones of
+	// the process, or instead of them, for the commands of run_cmd, which
+	// can read any variable. If it is nil, there are none.
+	Vars func() (map[string]string, error)
+
+	// Features returns the feature flags that the command line sets, as
+	// KEY=VALUE. It is only called if the configuration evaluates feature
+	// flags. If there are any, the feature flags of the environment are not
+	// taken. If it is nil, the command line sets none.
+	Features func() ([]string, error)
 
 	// CommandLine is the command line of Terragrunt, if it is known. If it
 	// is nil, the command and its arguments are not known, as they are only
@@ -174,7 +182,10 @@ func (x *Extractor) Load(cfgfile string) (*Facts, error) {
 // environment. A file that the configuration includes or reads evaluates the
 // variable feature with its own flags.
 func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
-	facts, _, err := x.load(filepath.Clean(cfgfile), env)
+	facts, r, err := x.load(filepath.Clean(cfgfile), env)
+	if r != nil && r.envErr != nil {
+		return nil, r.envErr
+	}
 	return facts, err
 }
 
@@ -392,6 +403,10 @@ type run struct {
 	// envLookups are the environment variables that were looked up.
 	envLookups map[string]struct{}
 
+	// envErr is the first error of the environment, which the load fails
+	// with.
+	envErr error
+
 	// runsCommands tells if a command ran for the facts.
 	runsCommands bool
 
@@ -406,20 +421,47 @@ type cmdResult struct {
 }
 
 // lookupEnv returns the environment variable that Terragrunt sees, and
-// records that it is looked up.
+// records that it is looked up. If the environment cannot be evaluated, the
+// variable is not set, and the load fails with the error of the environment.
 func (r *run) lookupEnv(name string) (string, bool) {
 	r.envLookups[name] = struct{}{}
-	if val, ok := lookupVar(r.env.Vars, name, runtime.GOOS == "windows"); ok {
-		return val, true
+	if r.env.LookupEnv == nil {
+		return os.LookupEnv(name)
 	}
-	return os.LookupEnv(name)
+	val, ok, err := r.env.LookupEnv(name)
+	if err != nil {
+		r.failEnv(err)
+		return "", false
+	}
+	return val, ok
 }
 
-// lookupVar returns the variable of vars named name. With fold, names are
+// vars returns the variables that the environment that Terragrunt runs
+// with sets in addition to the ones of the process, or instead of them.
+func (r *run) vars() (map[string]string, error) {
+	if r.env.Vars == nil {
+		return nil, nil
+	}
+	vars, err := r.env.Vars()
+	if err != nil {
+		r.failEnv(err)
+	}
+	return vars, err
+}
+
+// failEnv records that the environment cannot be evaluated. The load fails
+// with the first such error, whatever else fails.
+func (r *run) failEnv(err error) {
+	if r.envErr == nil {
+		r.envErr = err
+	}
+}
+
+// LookupVar returns the variable of vars named name. With fold, names are
 // compared case-insensitively, as on Windows. Of the variables whose names
 // differ only by case, the last in the order of their names is the one that
 // a command sees: they are appended to its environment in that order.
-func lookupVar(vars map[string]string, name string, fold bool) (string, bool) {
+func LookupVar(vars map[string]string, name string, fold bool) (string, bool) {
 	if !fold {
 		val, ok := vars[name]
 		return val, ok

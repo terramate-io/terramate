@@ -3013,7 +3013,7 @@ func TestGenerateHCLCleanupOldFilesIgnoreSymlinks(t *testing.T) {
 	// It should never return in the report.
 	test.WriteFile(t, targEntry.Path(), "test.tf", genhcl.DefaultHeader())
 
-	root, err := config.LoadRoot(rootEntry.Path(), false)
+	root, err := config.LoadRoot(rootEntry.Path())
 	assert.NoError(t, err)
 	r := s.GenerateWith(root, project.NewPath("/modules"))
 	test.AssertEqualReports(t, r, report.Report{

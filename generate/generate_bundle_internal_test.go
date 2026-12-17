@@ -24,7 +24,7 @@ func TestGenerateBundleStacksNestedBeforeParent(t *testing.T) {
 	rootdir := t.TempDir()
 	assert.NoError(t, os.WriteFile(filepath.Join(rootdir, "terramate.tm.hcl"), []byte("terramate {}\n"), 0644))
 
-	root, err := config.LoadRoot(rootdir, false)
+	root, err := config.LoadRoot(rootdir)
 	assert.NoError(t, err)
 
 	newBundle := func(name, dir, comp string) *config.Bundle {

@@ -5,6 +5,7 @@ package engine_test
 
 import (
 	"io"
+	"sort"
 	"testing"
 
 	"github.com/madlambda/spells/assert"
@@ -28,7 +29,7 @@ func testEngine(t *testing.T, rootdir string) *engine.Engine {
 		Stdout: printer.NewPrinter(io.Discard),
 		Stderr: printer.NewPrinter(io.Discard),
 	}
-	e, found, err := engine.Load(t.Context(), rootdir, false, cliconfig.Config{}, engine.HumanMode, printers, 0)
+	e, found, err := engine.Load(t.Context(), rootdir, cliconfig.Config{}, engine.HumanMode, printers, 0)
 	assert.NoError(t, err)
 	assert.IsTrue(t, found, "project not found")
 	return e
@@ -694,4 +695,73 @@ func TestDeprecatedFlags(t *testing.T) {
 		resultPaths[st.Stack.Dir.String()] = true
 	}
 	assert.IsTrue(t, resultPaths["/stack-b"])
+}
+
+// The dependency filters follow the dependency blocks of Terragrunt only if
+// terramate.config.change_detection.terragrunt.enabled enables Terragrunt.
+func TestApplyDependencyFiltersTerragruntByChangeDetectionOption(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		enabled string
+		want    []string
+	}{
+		{enabled: "auto", want: []string{"/a", "/b"}},
+		{enabled: "force", want: []string{"/a", "/b"}},
+		{enabled: "off", want: []string{"/b"}},
+	} {
+		t.Run(tc.enabled, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.New(t)
+			s.BuildTree([]string{
+				`f:terramate.tm:` + Terramate(
+					Config(
+						Block("change_detection",
+							Block("terragrunt",
+								Str("enabled", tc.enabled),
+							),
+						),
+					),
+				).String(),
+				"s:a",
+				"s:b",
+				"f:mod/main.tf:# module",
+				`f:a/terragrunt.hcl:terraform {
+  source = "../mod"
+}`,
+				`f:b/terragrunt.hcl:dependency "a" {
+  config_path = "../a"
+}
+terraform {
+  source = "../mod"
+}`,
+			})
+			s.Git().CommitAll("initial commit")
+
+			e := testEngine(t, s.RootDir())
+			allStacks, err := config.LoadAllStacks(e.Config(), e.Config().Tree())
+			assert.NoError(t, err)
+			var selection config.List[*config.SortableStack]
+			for _, st := range allStacks {
+				if st.Stack.Dir.String() == "/b" {
+					selection = append(selection, st)
+				}
+			}
+
+			result, err := e.ApplyDependencyFilters(engine.DependencyFilters{
+				IncludeAllDependencies: true,
+			}, selection, "")
+			assert.NoError(t, err)
+
+			var got []string
+			for _, st := range result {
+				got = append(got, st.Stack.Dir.String())
+			}
+			sort.Strings(got)
+			assert.EqualInts(t, len(tc.want), len(got), "stacks: %v", got)
+			for i, want := range tc.want {
+				assert.EqualStrings(t, want, got[i])
+			}
+		})
+	}
 }

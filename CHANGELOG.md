@@ -36,7 +36,9 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
   - Files that a module looks for and that do not exist yet.
 - Add reading Terragrunt configurations in the environment that `terramate run` runs Terragrunt with.
   - This covers `terramate.config.run.env`, `TG_FEATURE`, `TG_SOURCE`, `TG_SOURCE_MAP` and the `--feature` flags of the command.
-  - A configuration that fails in that environment, or whose environment fails to evaluate, is read in the environment of Terramate, as before.
+  - A module of a stack is read once, in the environment of the stack. `terramate.config.run.env` is only evaluated when the module reads a variable that it sets.
+    A module that fails in that environment, or a `run.env` that it reads and that fails to evaluate, is an error.
+    A failing configuration that another module includes is only taken as a part of that module if both read the same values of the variables that they read.
 - Add a warning when `TG_CONFIG`, `TERRAGRUNT_CONFIG` or `--config` makes Terragrunt read another file than `terragrunt.hcl`.
 
 ### Changed
@@ -76,6 +78,11 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
   Commands then failed with `unable to reach remote default branch`.
 - Fix change detection missing a changed local Terraform module when two modules call different modules with the same relative source, e.g. `../common`.
 - Fix change detection parsing a local Terraform module again for every stack that uses it. Each module is now checked once per command.
+- Fix `debug show metadata`, `debug show globals`, `debug show runtime-env`, `debug show generate-origins`, `script info` and `trigger` hanging forever with `--changed` in a project with Terragrunt stacks.
+  They now select the stacks that `list --changed` selects.
+- Fix `terramate.config.change_detection.terragrunt.enabled = "off"` not turning off Terragrunt completely.
+  The dependency flags of `list`, `run` and `script run`, e.g. `--include-all-dependencies`, still followed Terragrunt `dependency` blocks,
+  and `--changed` and the dependency flags still read the Terragrunt configurations and reported their errors and warnings.
 
 ## 0.17.4
 

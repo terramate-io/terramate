@@ -56,7 +56,7 @@ func BenchmarkGenerate(b *testing.B) {
 	`, numGlobalsPerStack/2))
 
 	generateAPI := newGenerateAPIForTest(b)
-	root, err := config.LoadRoot(s.RootDir(), false)
+	root, err := config.LoadRoot(s.RootDir())
 	assert.NoError(b, err)
 
 	b.StartTimer()
@@ -113,7 +113,7 @@ func BenchmarkGenerateRegex(b *testing.B) {
 
 	generateAPI := newGenerateAPIForTest(b)
 
-	root, err := config.LoadRoot(s.RootDir(), false)
+	root, err := config.LoadRoot(s.RootDir())
 	assert.NoError(b, err)
 
 	b.StartTimer()

@@ -1201,7 +1201,7 @@ func testCodeGeneration(t *testing.T, tcases []testcase) {
 			}
 			generateAPI := newGenerateAPIForTest(t)
 
-			cfg, err := config.LoadRoot(s.RootDir(), false)
+			cfg, err := config.LoadRoot(s.RootDir())
 			assert.NoError(t, err)
 
 			report := generateAPI.Do(cfg, project.NewPath(fromdir), 0, vendorDir, nil)
