@@ -35,11 +35,18 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
   - The directories that `fileset()` and `mark_glob_as_read()` select files in.
   - Files that a module looks for and that do not exist yet.
 - Add reading Terragrunt configurations in the environment that `terramate run` runs Terragrunt with.
-  - This covers `terramate.config.run.env`, `TG_FEATURE`, `TG_SOURCE`, `TG_SOURCE_MAP` and the `--feature` flags of the command.
+  - This covers `terramate.config.run.env`, `TG_FEATURE`, `TG_SOURCE` and `TG_SOURCE_MAP`.
   - A module of a stack is read once, in the environment of the stack. `terramate.config.run.env` is only evaluated when the module reads a variable that it sets.
     A module that fails in that environment, or a `run.env` that it reads and that fails to evaluate, is an error.
     A failing configuration that another module includes is only taken as a part of that module if both read the same values of the variables that they read.
-- Add a warning when `TG_CONFIG`, `TERRAGRUNT_CONFIG` or `--config` makes Terragrunt read another file than `terragrunt.hcl`.
+- Add a warning when `TG_CONFIG` or `TERRAGRUNT_CONFIG` makes Terragrunt read another file than `terragrunt.hcl`.
+- Add the repeatable flag `--terragrunt-feature=NAME=VALUE` to set a Terragrunt feature flag for change detection and the dependency filters.
+  It is available in `list`, `run`, `script run`, `script info`, `trigger`, `debug show metadata`, `debug show globals`, `debug show generate-origins` and `debug show runtime-env`.
+  - Each flag takes one `NAME=VALUE`, as the `--feature` flag of Terragrunt does. Repeat it to set several feature flags. An invalid flag fails the command, also without `--changed`.
+  - A feature flag takes the value of `--terragrunt-feature`, otherwise the one of `TERRAGRUNT_FEATURE` or `TG_FEATURE` in the environment of the stack (`TERRAGRUNT_FEATURE` wins), otherwise the `default` of its `feature` block.
+    Unlike Terragrunt, which ignores `TG_FEATURE` when `--feature` is given, `TG_FEATURE` still sets the feature flags that `--terragrunt-feature` does not set.
+    `TG_FEATURE` and `TERRAGRUNT_FEATURE` are only read when a module evaluates a feature flag. Then a value that is not a list of `NAME=VALUE` pairs is an error,
+    and so is a value that is not a bool for a flag whose `default` is a bool, if it is the value that the flag takes.
 
 ### Changed
 
@@ -61,7 +68,6 @@ This release has breaking changes, see **Changed**. It starts the `0.18.0` relea
   If you need Terragrunt Stacks in change detection, please open an issue at https://github.com/terramate-io/terramate/issues.
 - Terragrunt change detection evaluates each configuration once, as the latest Terragrunt version does. Files that only older Terragrunt versions read are not change triggers.
   - A file that a module includes or reads evaluates `feature` with its own flags, as in Terragrunt v1.0.0 and later. Terragrunt v0.91.3 and earlier take the flags of the unit instead; for stacks on these versions that use feature flags in included or read files, change detection follows the newer behaviour.
-  - When the command line of `terramate run` sets `--feature`, `TG_FEATURE` is ignored, as in Terragrunt v0.88.0 and later. Terragrunt v0.82.0 merged both.
   - `get_default_retryable_errors()` returns the errors of Terragrunt v1.0.1 and later.
   - A `dependency` block that sets `config_path` to `null` without `enabled = false` is an error that names the file and line, as in Terragrunt v1.2.4. v0.17.4 and Terragrunt before v1.2.4 ignore such a block.
 - Reduce the size of the `terramate` and `terramate-ls` binaries by about 24 MB each.

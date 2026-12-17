@@ -53,12 +53,14 @@ type FlagSpec struct {
 
 		changeDetectionFlags
 		outputsSharingFlags
+		terragruntFlags
 	} `cmd:"" help:"List stacks."`
 
 	Run struct {
 		runCommandFlags `envprefix:"TM_ARG_RUN_"`
 		runSafeguardsCliSpec
 		outputsSharingFlags
+		terragruntFlags
 	} `cmd:"" help:"Run command in the stacks"`
 
 	Generate struct {
@@ -71,11 +73,13 @@ type FlagSpec struct {
 		Tree struct{} `cmd:"" help:"Dump a tree of scripts."`
 		Info struct {
 			Cmds []string `arg:"" optional:"true" passthrough:"" help:"Script to show info for."`
+			terragruntFlags
 		} `cmd:"" help:"Show detailed information about a script"`
 		Run struct {
 			runScriptFlags `envprefix:"TM_ARG_RUN_"`
 			runSafeguardsCliSpec
 			outputsSharingFlags
+			terragruntFlags
 		} `cmd:"" help:"Run a Terramate Script in stacks."`
 	} `cmd:"" help:"Use Terramate Scripts"`
 
@@ -83,15 +87,19 @@ type FlagSpec struct {
 		Show struct {
 			Metadata struct {
 				cloudFilterFlags
+				terragruntFlags
 			} `cmd:"" help:"Show metadata available in stacks."`
 			Globals struct {
 				cloudFilterFlags
+				terragruntFlags
 			} `cmd:"" help:"Show globals available in stacks."`
 			GenerateOrigins struct {
 				cloudFilterFlags
+				terragruntFlags
 			} `cmd:"" help:"Show details about generated code in stacks."`
 			RuntimeEnv struct {
 				cloudFilterFlags
+				terragruntFlags
 			} `cmd:"" help:"Show available run-time environment variables (ENV) in stacks."`
 		} `cmd:"" help:"Show configuration details of stacks."`
 	} `cmd:"" help:"Debug Terramate configuration."`
@@ -117,6 +125,7 @@ type FlagSpec struct {
 		IgnoreChange bool   `default:"false" help:"Trigger stacks to be ignored by change detection"`
 		Reason       string `default:"" name:"reason" help:"Set a reason for triggering the stack."`
 		cloudFilterFlags
+		terragruntFlags
 	} `cmd:"" help:"Mark a stack as changed so it will be triggered in Change Detection."`
 
 	Scaffold struct {
@@ -158,6 +167,7 @@ type FlagSpec struct {
 			IgnoreChange bool   `default:"false" help:"Trigger stacks to be ignored by change detection"`
 			Reason       string `default:"" name:"reason" help:"Set a reason for triggering the stack."`
 			cloudFilterFlags
+			terragruntFlags
 		} `cmd:"" hidden:"" help:"Mark a stack as changed so it will be triggered in Change Detection. (DEPRECATED)"`
 
 		RunGraph struct {
@@ -265,6 +275,10 @@ type outputsSharingFlags struct {
 	OnlyDirectDependents    bool `help:"Replace selection with only stacks that directly depend on the selected stacks (Terragrunt + Terramate)"`
 	OnlyAllDependents       bool `help:"Replace selection with only stacks that depend on the selected stacks (direct + transitive) (Terragrunt + Terramate)"`
 	ExcludeAllDependents    bool `help:"Remove all dependent stacks from the selection (Terragrunt + Terramate)"`
+}
+
+type terragruntFlags struct {
+	TerragruntFeature []string `sep:"none" placeholder:"NAME=VALUE" help:"Set a feature flag of Terragrunt for change detection and the dependency filters, over its value in TG_FEATURE. Takes one NAME=VALUE, as the --feature flag of Terragrunt does. Repeat it to set several feature flags. Terramate does not read the --feature flags of the commands it runs: set them with this flag."`
 }
 
 type cloudTargetFlags struct {

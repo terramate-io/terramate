@@ -1938,7 +1938,7 @@ terraform {
 }
 
 // TestExtractorOnTheConformanceFixturesWithFeatureFlags checks the files that
-// the feature flags of TG_FEATURE and of the command line select in the
+// the feature flags of TG_FEATURE and of --terragrunt-feature select in the
 // projects of the Terragrunt conformance suite.
 func TestExtractorOnTheConformanceFixturesWithFeatureFlags(t *testing.T) {
 	t.Parallel()
@@ -1950,9 +1950,10 @@ func TestExtractorOnTheConformanceFixturesWithFeatureFlags(t *testing.T) {
 		wantDependsOn []string
 	}{
 		{
-			// The feature flags of the command line override the ones of
-			// TG_FEATURE, so the file that an include block reads selects root-b.hcl,
-			// and the file that the unit reads takes its own feature flags.
+			// --terragrunt-feature sets z, and TG_FEATURE sets x, so the file that an
+			// include block reads selects root-c.hcl, and the file that the unit
+			// reads takes its own feature flags. Terragrunt 1.2.4 drops TG_FEATURE
+			// when --feature is given, and selects root-b.hcl.
 			name: "feature flags that the unit merges with TG_FEATURE and the command line",
 			layout: []string{
 				`f:x-b.tfvars:`,
@@ -2001,11 +2002,12 @@ terraform {
 `,
 			},
 			env:           testEnv{Vars: map[string]string{"TG_FEATURE": "x=c"}, Features: []string{"z=1"}},
-			wantDependsOn: []string{"/other.hcl", "/path.hcl", "/root-b.hcl", "/x-o.tfvars"},
+			wantDependsOn: []string{"/other.hcl", "/path.hcl", "/root-c.hcl", "/x-o.tfvars"},
 		},
 		{
-			// The feature flags of the command line override the ones of
-			// TG_FEATURE, and the included file takes its own default for x.
+			// --terragrunt-feature sets y, and TG_FEATURE sets x over the default of
+			// the included file. Terragrunt 1.2.4 drops TG_FEATURE when --feature is
+			// given, and passes x-a-d.tfvars.
 			name: "feature flags of the unit, TG_FEATURE and the command line in an included file",
 			layout: []string{
 				`f:x-a-d.tfvars:`,
@@ -2038,7 +2040,7 @@ feature "x" {
 `,
 			},
 			env:           testEnv{Vars: map[string]string{"TG_FEATURE": "x=c"}, Features: []string{"y=d"}},
-			wantDependsOn: []string{"/root.hcl", "/x-a-d.tfvars"},
+			wantDependsOn: []string{"/root.hcl", "/x-c-d.tfvars"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

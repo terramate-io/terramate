@@ -40,6 +40,7 @@ import (
 	"github.com/terramate-io/terramate/engine"
 	"github.com/terramate-io/terramate/errors"
 	"github.com/terramate-io/terramate/safeguard"
+	"github.com/terramate-io/terramate/tg"
 	"github.com/terramate-io/terramate/ui/tui/clitest"
 
 	"github.com/alecthomas/kong"
@@ -192,6 +193,9 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 			statusStr = expStatus
 		}
 
+		if err := tg.CheckFeatureFlags(parsedArgs.List.TerragruntFeature); err != nil {
+			return nil, err
+		}
 		gitfilter, err := engine.NewGitFilter(
 			parsedArgs.Changed,
 			parsedArgs.GitChangeBase,
@@ -227,6 +231,7 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 				OnlyAllDependents:         parsedArgs.List.OnlyAllDependents,
 				ExcludeAllDependents:      parsedArgs.List.ExcludeAllDependents,
 			},
+			TerragruntFeatures: parsedArgs.List.TerragruntFeature,
 		}, nil
 
 	case "generate":
@@ -313,6 +318,9 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 		if err != nil {
 			return nil, err
 		}
+		if err := tg.CheckFeatureFlags(parsedArgs.Run.TerragruntFeature); err != nil {
+			return nil, err
+		}
 		gitfilter, err := engine.NewGitFilter(
 			parsedArgs.Changed,
 			parsedArgs.GitChangeBase,
@@ -368,6 +376,7 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 				OnlyAllDependents:         parsedArgs.Run.OnlyAllDependents,
 				ExcludeAllDependents:      parsedArgs.Run.ExcludeAllDependents,
 			},
+			TerragruntFeatures: parsedArgs.Run.TerragruntFeature,
 		}, nil
 
 	case "cloud info":
@@ -414,6 +423,9 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 		fallthrough
 	case "trigger":
 		c.SetCommandAnalytics("trigger")
+		if err := tg.CheckFeatureFlags(parsedArgs.Trigger.TerragruntFeature); err != nil {
+			return nil, err
+		}
 		gitfilter, err := engine.NewGitFilter(
 			parsedArgs.Changed,
 			parsedArgs.GitChangeBase,
@@ -449,11 +461,12 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 				DeploymentStatus: parsedArgs.Trigger.DeploymentStatus,
 				DriftStatus:      parsedArgs.Trigger.DriftStatus,
 			},
-			Change:       parsedArgs.Trigger.Change,
-			IgnoreChange: parsedArgs.Trigger.IgnoreChange,
-			Tags:         parsedArgs.Tags,
-			NoTags:       parsedArgs.NoTags,
-			Reason:       parsedArgs.Trigger.Reason,
+			Change:             parsedArgs.Trigger.Change,
+			IgnoreChange:       parsedArgs.Trigger.IgnoreChange,
+			Tags:               parsedArgs.Tags,
+			NoTags:             parsedArgs.NoTags,
+			Reason:             parsedArgs.Trigger.Reason,
+			TerragruntFeatures: parsedArgs.Trigger.TerragruntFeature,
 		}, nil
 
 	case "experimental trigger <stack>": // Deprecated
@@ -467,6 +480,11 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 		)
 		if parsedArgs.Trigger.Status != "" && parsedArgs.Trigger.Recursive {
 			return nil, errors.E("cloud filters such as --status are incompatible with --recursive flag")
+		}
+		// The flag is checked, though a stack given by its path is
+		// triggered without change detection.
+		if err := tg.CheckFeatureFlags(parsedArgs.Trigger.TerragruntFeature); err != nil {
+			return nil, err
 		}
 		return &triggercmd.PathSpec{
 			Change:       parsedArgs.Trigger.Change,
@@ -491,6 +509,9 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 
 	case "script info <cmds>":
 		c.SetCommandAnalytics("script-info")
+		if err := tg.CheckFeatureFlags(parsedArgs.Script.Info.TerragruntFeature); err != nil {
+			return nil, err
+		}
 		gitfilter, err := engine.NewGitFilter(
 			parsedArgs.Changed,
 			parsedArgs.GitChangeBase,
@@ -500,8 +521,9 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 			return nil, err
 		}
 		return &scriptinfocmd.Spec{
-			GitFilter: gitfilter,
-			Labels:    parsedArgs.Script.Info.Cmds,
+			GitFilter:          gitfilter,
+			Labels:             parsedArgs.Script.Info.Cmds,
+			TerragruntFeatures: parsedArgs.Script.Info.TerragruntFeature,
 		}, nil
 
 	case "script run":
@@ -519,6 +541,9 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 		)
 		sf, err := setupSafeguards(parsedArgs, parsedArgs.Script.Run.runSafeguardsCliSpec)
 		if err != nil {
+			return nil, err
+		}
+		if err := tg.CheckFeatureFlags(parsedArgs.Script.Run.TerragruntFeature); err != nil {
 			return nil, err
 		}
 		gitfilter, err := engine.NewGitFilter(
@@ -563,11 +588,15 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 				DriftStatus:      parsedArgs.Script.Run.DriftStatus,
 				DeploymentStatus: parsedArgs.Script.Run.DeploymentStatus,
 			},
-			Labels: parsedArgs.Script.Run.Cmds,
+			Labels:             parsedArgs.Script.Run.Cmds,
+			TerragruntFeatures: parsedArgs.Script.Run.TerragruntFeature,
 		}, nil
 
 	case "debug show globals":
 		c.SetCommandAnalytics("debug-show-globals")
+		if err := tg.CheckFeatureFlags(parsedArgs.Debug.Show.Globals.TerragruntFeature); err != nil {
+			return nil, err
+		}
 		gitfilter, err := engine.NewGitFilter(
 			parsedArgs.Changed,
 			parsedArgs.GitChangeBase,
@@ -587,14 +616,18 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 		}
 
 		return &debugglobalscmd.Spec{
-			GitFilter:     gitfilter,
-			Tags:          parsedArgs.Tags,
-			NoTags:        parsedArgs.NoTags,
-			StatusFilters: statusFilters,
+			GitFilter:          gitfilter,
+			Tags:               parsedArgs.Tags,
+			NoTags:             parsedArgs.NoTags,
+			StatusFilters:      statusFilters,
+			TerragruntFeatures: parsedArgs.Debug.Show.Globals.TerragruntFeature,
 		}, nil
 
 	case "debug show generate-origins":
 		c.SetCommandAnalytics("debug-show-generate-origins")
+		if err := tg.CheckFeatureFlags(parsedArgs.Debug.Show.GenerateOrigins.TerragruntFeature); err != nil {
+			return nil, err
+		}
 		gitfilter, err := engine.NewGitFilter(
 			parsedArgs.Changed,
 			parsedArgs.GitChangeBase,
@@ -614,14 +647,18 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 		}
 
 		return &generateoriginscmd.Spec{
-			GitFilter:     gitfilter,
-			Tags:          parsedArgs.Tags,
-			NoTags:        parsedArgs.NoTags,
-			StatusFilters: statusFilters,
+			GitFilter:          gitfilter,
+			Tags:               parsedArgs.Tags,
+			NoTags:             parsedArgs.NoTags,
+			StatusFilters:      statusFilters,
+			TerragruntFeatures: parsedArgs.Debug.Show.GenerateOrigins.TerragruntFeature,
 		}, nil
 
 	case "debug show metadata":
 		c.SetCommandAnalytics("debug-show-metadata")
+		if err := tg.CheckFeatureFlags(parsedArgs.Debug.Show.Metadata.TerragruntFeature); err != nil {
+			return nil, err
+		}
 		gitfilter, err := engine.NewGitFilter(
 			parsedArgs.Changed,
 			parsedArgs.GitChangeBase,
@@ -641,14 +678,18 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 		}
 
 		return &debugshowmetadatacmd.Spec{
-			GitFilter:     gitfilter,
-			Tags:          parsedArgs.Tags,
-			NoTags:        parsedArgs.NoTags,
-			StatusFilters: statusFilters,
+			GitFilter:          gitfilter,
+			Tags:               parsedArgs.Tags,
+			NoTags:             parsedArgs.NoTags,
+			StatusFilters:      statusFilters,
+			TerragruntFeatures: parsedArgs.Debug.Show.Metadata.TerragruntFeature,
 		}, nil
 
 	case "debug show runtime-env":
 		c.SetCommandAnalytics("debug-show-runtime-env")
+		if err := tg.CheckFeatureFlags(parsedArgs.Debug.Show.RuntimeEnv.TerragruntFeature); err != nil {
+			return nil, err
+		}
 		gitfilter, err := engine.NewGitFilter(
 			parsedArgs.Changed,
 			parsedArgs.GitChangeBase,
@@ -667,10 +708,11 @@ func SelectCommand(ctx context.Context, c *CLI, command string, flags any) (cmd 
 		}
 
 		return &debugshowruntimeenv.Spec{
-			GitFilter:     gitfilter,
-			Tags:          parsedArgs.Tags,
-			NoTags:        parsedArgs.NoTags,
-			StatusFilters: statusFilters,
+			GitFilter:          gitfilter,
+			Tags:               parsedArgs.Tags,
+			NoTags:             parsedArgs.NoTags,
+			StatusFilters:      statusFilters,
+			TerragruntFeatures: parsedArgs.Debug.Show.RuntimeEnv.TerragruntFeature,
 		}, nil
 
 	case "experimental run-graph":

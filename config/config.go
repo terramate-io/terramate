@@ -93,10 +93,9 @@ type TerragruntEnv struct {
 	// Terragrunt looks up a variable that run.env sets, or runs a command.
 	Vars func(st *Stack) (map[string]string, error)
 
-	// Features returns the feature flags, as KEY=VALUE, that the command
-	// line of Terragrunt sets for the stack. A command can differ by stack,
-	// so it is only called for the modules that evaluate feature flags.
-	Features func(st *Stack) ([]string, error)
+	// Features are the values of --terragrunt-feature, which set feature
+	// flags of Terragrunt in every stack over the ones of TG_FEATURE.
+	Features []string
 }
 
 // ErrTerragruntEnv is the kind of error of an environment of Terragrunt that
@@ -157,10 +156,9 @@ type Tree struct {
 // tgEnvUses records what a load of a Terragrunt configuration looks up in
 // its environment.
 type tgEnvUses struct {
-	mu       sync.Mutex
-	names    map[string]struct{}
-	vars     bool
-	features bool
+	mu    sync.Mutex
+	names map[string]struct{}
+	vars  bool
 }
 
 // DirElem represents a node which is represented by a directory.
@@ -279,17 +277,14 @@ func (tree *Tree) loadTerragruntModule() {
 }
 
 // terragruntEnv returns the environment that Terramate runs Terragrunt with
-// in the node: the environment of Terramate, and in a stack, the variables
-// that its terramate.config.run.env sets and the feature flags of the
-// command line. run.env is only evaluated, once, when Terragrunt looks up a
-// variable that it sets, or runs a command.
+// in the node: the environment of Terramate, in a stack the variables that
+// its terramate.config.run.env sets, and the feature flags of
+// --terragrunt-feature. run.env is only evaluated, once, when Terragrunt
+// looks up a variable that it sets, or runs a command.
 func (tree *Tree) terragruntEnv() tg.Env {
 	root := tree.Root()
-	if !tree.IsStack() {
-		return tg.Env{}
-	}
 	var env tg.Env
-	if root.tgEnv.Vars != nil && tree.setsRunEnv(nil) {
+	if tree.IsStack() && root.tgEnv.Vars != nil && tree.setsRunEnv(nil) {
 		env = tg.NewEnv(
 			func(name string) bool {
 				return tree.setsRunEnv(envNameKeys(root.goos, []string{name}))
@@ -308,26 +303,12 @@ func (tree *Tree) terragruntEnv() tg.Env {
 			},
 		)
 	}
-	if root.tgEnv.Features != nil {
-		env.Features = sync.OnceValues(func() ([]string, error) {
-			st, err := tree.Stack()
-			if err != nil {
-				return nil, errors.E(ErrTerragruntEnv, err, "loading stack %s", tree.Dir())
-			}
-			features, err := root.tgEnv.Features(st)
-			if err != nil {
-				return nil, errors.E(ErrTerragruntEnv, err,
-					"evaluating the feature flags of Terragrunt in stack %s", tree.Dir())
-			}
-			return features, nil
-		})
-	}
+	env.Features = root.tgEnv.Features
 	return env
 }
 
-// recordEnvUses returns env, which records in the node the variables, the
-// use of all of them by a command, and the feature flags that are looked up
-// in it.
+// recordEnvUses returns env, which records in the node the variables that
+// are looked up in it, and the use of all of them by a command.
 func (tree *Tree) recordEnvUses(env tg.Env) tg.Env {
 	uses := &tree.tgEnvUses
 	recorded := env
@@ -348,14 +329,6 @@ func (tree *Tree) recordEnvUses(env tg.Env) tg.Env {
 			return env.Vars()
 		}
 	}
-	if env.Features != nil {
-		recorded.Features = func() ([]string, error) {
-			uses.mu.Lock()
-			uses.features = true
-			uses.mu.Unlock()
-			return env.Features()
-		}
-	}
 	return recorded
 }
 
@@ -373,19 +346,21 @@ func lookupTerragruntEnv(env tg.Env, name string) (string, bool, error) {
 // loaded in the same environment, as far as their loads look it up: each
 // variable that one of them looks up has the same value in both, all the
 // variables are the same if a command of one of them reads them, and the
-// feature flags are the same if one of them uses them. A variable or feature
-// flags that cannot be evaluated are not the same.
+// feature flags are the same. A variable that cannot be evaluated is not the
+// same.
 func (tree *Tree) sameTerragruntEnv(other *Tree) bool {
 	names := map[string]struct{}{}
-	vars, features := false, false
+	vars := false
 	for _, t := range []*Tree{tree, other} {
 		t.tgEnvUses.mu.Lock()
 		for name := range t.tgEnvUses.names {
 			names[name] = struct{}{}
 		}
 		vars = vars || t.tgEnvUses.vars
-		features = features || t.tgEnvUses.features
 		t.tgEnvUses.mu.Unlock()
+	}
+	if !slices.Equal(tree.tgEnv.Features, other.tgEnv.Features) {
+		return false
 	}
 	if vars && !sameTerragruntVars(tree.tgEnv, other.tgEnv) {
 		return false
@@ -400,21 +375,7 @@ func (tree *Tree) sameTerragruntEnv(other *Tree) bool {
 			return false
 		}
 	}
-	if !features {
-		return true
-	}
-	flags := func(env tg.Env) ([]string, error) {
-		if env.Features == nil {
-			return nil, nil
-		}
-		return env.Features()
-	}
-	treeFlags, err := flags(tree.tgEnv)
-	if err != nil {
-		return false
-	}
-	otherFlags, err := flags(other.tgEnv)
-	return err == nil && slices.Equal(treeFlags, otherFlags)
+	return true
 }
 
 // sameTerragruntVars tells if the environments set the same variables in

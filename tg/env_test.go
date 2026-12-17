@@ -4,6 +4,7 @@
 package tg_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/madlambda/spells/assert"
@@ -13,7 +14,7 @@ import (
 
 // testEnv is an environment of Terragrunt that a test sets: the variables
 // that are set in addition to the ones of the process, or instead of them,
-// and the feature flags of the command line.
+// and the values of --terragrunt-feature.
 type testEnv struct {
 	Vars     map[string]string
 	Features []string
@@ -24,11 +25,7 @@ func (env testEnv) tg() tg.Env {
 	e := tg.NewEnv(nil, func() (map[string]string, error) {
 		return env.Vars, nil
 	})
-	if env.Features != nil {
-		e.Features = func() ([]string, error) {
-			return env.Features, nil
-		}
-	}
+	e.Features = env.Features
 	return e
 }
 
@@ -85,4 +82,36 @@ func TestNewEnvFailsWithTheErrorOfTheVariables(t *testing.T) {
 	})
 	_, _, err := env.LookupEnv("ANY")
 	assert.IsTrue(t, err != nil && err.Error() == "run.env fails", "want the error of the variables, got %v", err)
+}
+
+// Each value of --terragrunt-feature is a single NAME=VALUE, as Terragrunt
+// takes its option --feature: it is not split at commas, and it has exactly
+// one "=".
+func TestCheckFeatureFlags(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		values  []string
+		wantErr string
+	}{
+		{values: nil},
+		{values: []string{"a=1"}},
+		{values: []string{" a = 1 "}},
+		{values: []string{"a="}},
+		{values: []string{"a=1", "a=3"}},
+		{values: []string{"a=1,b"}},
+		{values: []string{""}, wantErr: `--terragrunt-feature "" is not NAME=VALUE`},
+		{values: []string{"v"}, wantErr: `--terragrunt-feature "v" is not NAME=VALUE`},
+		{values: []string{"v=a=b"}, wantErr: `--terragrunt-feature "v=a=b" is not NAME=VALUE`},
+		{values: []string{"a=1,a=3"}, wantErr: `--terragrunt-feature "a=1,a=3" is not NAME=VALUE`},
+		{values: []string{"a=1", "v"}, wantErr: `--terragrunt-feature "v" is not NAME=VALUE`},
+	} {
+		err := tg.CheckFeatureFlags(tc.values)
+		if tc.wantErr == "" {
+			assert.NoError(t, err, "values %q", tc.values)
+			continue
+		}
+		assert.IsTrue(t, err != nil && strings.Contains(err.Error(), tc.wantErr),
+			"values %q: want an error telling %q, got %v", tc.values, tc.wantErr, err)
+	}
 }

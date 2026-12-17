@@ -26,6 +26,9 @@ type Spec struct {
 	Tags          []string
 	NoTags        []string
 
+	// TerragruntFeatures are the values of --terragrunt-feature.
+	TerragruntFeatures []string
+
 	engine   *engine.Engine
 	printers printer.Printers
 }
@@ -34,7 +37,9 @@ type Spec struct {
 func (s *Spec) Name() string { return "debug show metadata" }
 
 // Requirements returns the requirements of the command.
-func (s *Spec) Requirements(context.Context, commands.CLI) any { return commands.RequireEngine() }
+func (s *Spec) Requirements(context.Context, commands.CLI) any {
+	return commands.RequireEngine(commands.WithTerragruntFeatures(s.TerragruntFeatures))
+}
 
 // Exec executes the show-metadata command.
 func (s *Spec) Exec(_ context.Context, cli commands.CLI) error {

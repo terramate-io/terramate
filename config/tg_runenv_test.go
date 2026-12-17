@@ -50,9 +50,9 @@ func envSpyCall(t *testing.T, name, def string) string {
 }
 
 // loadRootInRunEnv loads the configuration of the project at rootdir, with
-// the Terragrunt modules in the environment of terramate.config.run.env, as
-// the engine sets it.
-func loadRootInRunEnv(t *testing.T, rootdir string) *config.Root {
+// the Terragrunt modules in the environment of terramate.config.run.env and
+// with the values of --terragrunt-feature, as the engine sets them.
+func loadRootInRunEnv(t *testing.T, rootdir string, features ...string) *config.Root {
 	t.Helper()
 	root, err := config.LoadRoot(rootdir)
 	assert.NoError(t, err)
@@ -69,6 +69,7 @@ func loadRootInRunEnv(t *testing.T, rootdir string) *config.Root {
 			}
 			return vars, nil
 		},
+		Features: features,
 	})
 	return root
 }

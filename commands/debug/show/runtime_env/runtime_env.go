@@ -25,6 +25,9 @@ type Spec struct {
 	Tags          []string
 	NoTags        []string
 
+	// TerragruntFeatures are the values of --terragrunt-feature.
+	TerragruntFeatures []string
+
 	engine   *engine.Engine
 	printers printer.Printers
 }
@@ -34,7 +37,7 @@ func (s *Spec) Name() string { return "debug show runtime-env" }
 
 // Requirements returns the requirements of the command.
 func (s *Spec) Requirements(context.Context, commands.CLI) any {
-	return commands.RequireEngine()
+	return commands.RequireEngine(commands.WithTerragruntFeatures(s.TerragruntFeatures))
 }
 
 // Exec executes the show-runtime-env command.
