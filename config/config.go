@@ -6,6 +6,7 @@ package config
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -158,6 +159,7 @@ type Tree struct {
 type tgEnvUses struct {
 	mu       sync.Mutex
 	names    map[string]struct{}
+	vars     bool
 	features bool
 }
 
@@ -323,8 +325,9 @@ func (tree *Tree) terragruntEnv() tg.Env {
 	return env
 }
 
-// recordEnvUses returns env, which records in the node the variables and
-// the feature flags that are looked up in it.
+// recordEnvUses returns env, which records in the node the variables, the
+// use of all of them by a command, and the feature flags that are looked up
+// in it.
 func (tree *Tree) recordEnvUses(env tg.Env) tg.Env {
 	uses := &tree.tgEnvUses
 	recorded := env
@@ -336,6 +339,14 @@ func (tree *Tree) recordEnvUses(env tg.Env) tg.Env {
 		uses.names[name] = struct{}{}
 		uses.mu.Unlock()
 		return lookupTerragruntEnv(env, name)
+	}
+	if env.Vars != nil {
+		recorded.Vars = func() (map[string]string, error) {
+			uses.mu.Lock()
+			uses.vars = true
+			uses.mu.Unlock()
+			return env.Vars()
+		}
 	}
 	if env.Features != nil {
 		recorded.Features = func() ([]string, error) {
@@ -360,19 +371,24 @@ func lookupTerragruntEnv(env tg.Env, name string) (string, bool, error) {
 
 // sameTerragruntEnv tells if the Terragrunt configurations of the nodes are
 // loaded in the same environment, as far as their loads look it up: each
-// variable that one of them looks up has the same value in both, and the
+// variable that one of them looks up has the same value in both, all the
+// variables are the same if a command of one of them reads them, and the
 // feature flags are the same if one of them uses them. A variable or feature
 // flags that cannot be evaluated are not the same.
 func (tree *Tree) sameTerragruntEnv(other *Tree) bool {
 	names := map[string]struct{}{}
-	features := false
+	vars, features := false, false
 	for _, t := range []*Tree{tree, other} {
 		t.tgEnvUses.mu.Lock()
 		for name := range t.tgEnvUses.names {
 			names[name] = struct{}{}
 		}
+		vars = vars || t.tgEnvUses.vars
 		features = features || t.tgEnvUses.features
 		t.tgEnvUses.mu.Unlock()
+	}
+	if vars && !sameTerragruntVars(tree.tgEnv, other.tgEnv) {
+		return false
 	}
 	for name := range names {
 		val, ok, err := lookupTerragruntEnv(tree.tgEnv, name)
@@ -399,6 +415,24 @@ func (tree *Tree) sameTerragruntEnv(other *Tree) bool {
 	}
 	otherFlags, err := flags(other.tgEnv)
 	return err == nil && slices.Equal(treeFlags, otherFlags)
+}
+
+// sameTerragruntVars tells if the environments set the same variables in
+// addition to the ones of Terramate, or instead of them. Variables that
+// cannot be evaluated are not the same.
+func sameTerragruntVars(env, other tg.Env) bool {
+	vars := func(env tg.Env) (map[string]string, error) {
+		if env.Vars == nil {
+			return nil, nil
+		}
+		return env.Vars()
+	}
+	envVars, err := vars(env)
+	if err != nil {
+		return false
+	}
+	otherVars, err := vars(other)
+	return err == nil && maps.Equal(envVars, otherVars)
 }
 
 // LoadRoot loads the root configuration tree.

@@ -22,6 +22,33 @@ import (
 	"github.com/terramate-io/terramate/test/sandbox"
 )
 
+// envSpyCommand is the first argument that makes the test binary act as a
+// command that prints the environment variable named by its second
+// argument, or its third argument if the variable is not set.
+const envSpyCommand = "tg-test-config-env-spy"
+
+func TestMain(m *testing.M) {
+	if len(os.Args) == 4 && os.Args[1] == envSpyCommand {
+		val, ok := os.LookupEnv(os.Args[2])
+		if !ok {
+			val = os.Args[3]
+		}
+		fmt.Println(val)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// envSpyCall returns a call of run_cmd that prints the environment variable
+// name of the command, or def if it is not set.
+func envSpyCall(t *testing.T, name, def string) string {
+	t.Helper()
+	exe, err := os.Executable()
+	assert.NoError(t, err)
+	return fmt.Sprintf(`trimspace(run_cmd("--terragrunt-quiet", %q, %q, %q, %q))`,
+		filepath.ToSlash(exe), envSpyCommand, name, def)
+}
+
 // loadRootInRunEnv loads the configuration of the project at rootdir, with
 // the Terragrunt modules in the environment of terramate.config.run.env, as
 // the engine sets it.
@@ -175,8 +202,8 @@ func TestTerragruntModuleThatFailsInTheEnvOfItsStackFails(t *testing.T) {
 // The configuration of a stack that fails to load, and that the module of
 // another stack includes, is a part of that module and not a module of its
 // own, if both are loaded in the same environment. If a variable that one of
-// them looks up differs, the error can come from that variable: it is an
-// error of the stack.
+// them looks up differs, or any variable if a command of one of them runs,
+// the error can come from that variable: it is an error of the stack.
 func TestTerragruntModuleThatAnotherIncludesFailsIfAnEnvDiffers(t *testing.T) {
 	t.Parallel()
 
@@ -185,7 +212,9 @@ func TestTerragruntModuleThatAnotherIncludesFailsIfAnEnvDiffers(t *testing.T) {
 		// srcVar is the variable that names the file of the source,
 		// with its default.
 		srcVar string
-		layout []string
+		// command reads srcVar with a command instead.
+		command bool
+		layout  []string
 		// wantError is empty if the configuration of /a is not a module.
 		wantError string
 	}
@@ -221,15 +250,37 @@ func TestTerragruntModuleThatAnotherIncludesFailsIfAnEnvDiffers(t *testing.T) {
 			},
 			wantError: "missing.txt",
 		},
+		{
+			name:    "command in the same run.env",
+			command: true,
+			layout: []string{
+				"f:a/src.txt:../mod",
+				"f:terramate.tm:" + runEnvConfig(`TM_TEST_TG_SRC = "missing.txt"`),
+				"f:b/missing.txt:../mod",
+			},
+		},
+		{
+			name:    "command reads the run.env of the stack that makes it fail",
+			command: true,
+			layout: []string{
+				"f:a/src.txt:../mod",
+				"f:a/env.tm:" + runEnvConfig(`TM_TEST_TG_SRC = "missing.txt"`),
+			},
+			wantError: "missing.txt",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			srcVar := tc.srcVar
+			if tc.command {
+				srcVar = envSpyCall(t, "TM_TEST_TG_SRC", "src.txt")
+			}
 			s := sandbox.NoGit(t, true)
 			s.BuildTree(append([]string{
 				"s:a",
 				`f:a/terragrunt.hcl:terraform {
-  source = trimspace(file("${get_terragrunt_dir()}/${` + tc.srcVar + `}"))
+  source = trimspace(file("${get_terragrunt_dir()}/${` + srcVar + `}"))
 }
 `,
 				"s:b",
