@@ -3,16 +3,10 @@
 
 globals {
   planfile = "out.tfplan"
-
-  lint_command = ["golangci-lint", "run", "--allow-parallel-runners", "--timeout=15m", "."]
 }
 
 script "test" {
   name = "Terramate tests"
-
-  job {
-    command = global.lint_command
-  }
 
   job {
     commands = [
@@ -29,10 +23,6 @@ script "test" {
 
 script "preview" {
   name = "Preview Terramate tests"
-
-  job {
-    command = global.lint_command
-  }
 
   job {
     commands = [
@@ -54,10 +44,6 @@ script "preview" {
 
 script "deploy" {
   name = "Deploy Terramate tests"
-
-  job {
-    command = global.lint_command
-  }
 
   job {
     commands = [

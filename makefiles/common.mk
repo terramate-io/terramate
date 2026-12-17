@@ -81,10 +81,22 @@ fmt:
 lint/install:
 	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
-## lint all code
+# Report every issue: the default caps hide issues of a large change.
+GOLANGCI_LINT_FLAGS = --max-issues-per-linter=0 --max-same-issues=0
+
+## lint all code once, as it builds for Linux and for Windows
 .PHONY: lint/all
-lint/all:
-	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run ./...
+# One recipe line: windows.mk sets .ONESHELL, and cmd.exe does not stop at a
+# failing line of a script. && stops at the first failure in every shell.
+lint/all: lint/install
+	$(MAKE) --no-print-directory lint/os LINT_GOOS=linux && $(MAKE) --no-print-directory lint/os LINT_GOOS=windows
+
+# lint/os lints all code as it builds for LINT_GOOS. make exports GOOS, so
+# that it is set with the shell of every OS, cmd.exe included.
+.PHONY: lint/os
+lint/os: export GOOS = $(LINT_GOOS)
+lint/os:
+	"$(GOLANGCI_LINT)" run $(GOLANGCI_LINT_FLAGS) ./...
 
 ## tidy up go modules
 .PHONY: mod

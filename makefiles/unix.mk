@@ -4,6 +4,7 @@ VERSION ?= v$(shell cat VERSION)
 GO_BUILD_FLAGS=--ldflags '-extldflags "-static"'
 BUILD_ENV=CGO_ENABLED=0
 EXEC_SUFFIX=
+GOLANGCI_LINT ?= $(or $(shell go env GOBIN),$(shell go env GOPATH)/bin)/golangci-lint
 
 GIT_MIN_MAJOR_VERSION=2
 GIT_MIN_MINOR_VERSION=28

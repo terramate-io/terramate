@@ -78,10 +78,6 @@ jobs:
         id: list_e2e_packages
         run: terramate list --tags e2etests --changed --git-change-base HEAD^
 
-      - name: install linter
-        if: ${{ steps.list_go_packages.outputs.stdout || steps.list_e2e_packages }}
-        run: make lint/install
-
       - name: checking go mod tidyness
         if: ${{ steps.list_go_packages.outputs.stdout || steps.list_e2e_packages }}
         run: make mod/check
@@ -145,6 +141,23 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           TM_TEST_TERRAFORM_REQUIRED_VERSION: "1.7.5"
 
+  lint:
+    name: Lint
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+
+    # Linting is static: one run over all packages, for each OS whose own
+    # files the code has, gives the result of every runner.
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # pin@v4
+
+      - uses: actions/setup-go@0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32 # pin@v5
+        with:
+          go-version-file: "go.mod"
+          check-latest: true
+
+      - name: lint all Go packages for Linux and Windows
+        run: make lint/all
+
   release_dry_run:
     name: Release Dry Run
 
@@ -205,6 +218,7 @@ jobs:
   ci:
     needs:
       - build_test
+      - lint
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - run: echo "All jobs ran successfully"

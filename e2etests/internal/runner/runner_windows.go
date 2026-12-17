@@ -17,7 +17,7 @@ var (
 	procGenerateConsoleCtrlEvent = libkernel32.MustFindProc("GenerateConsoleCtrlEvent")
 )
 
-// SignalGroup sends the signal to all processes part of the cmd group.
+// Setpgid starts the command in a new process group.
 func (tc *Cmd) Setpgid() {
 	tc.cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP,

@@ -8,6 +8,7 @@ endif
 
 BUILD_ENV=
 EXEC_SUFFIX=.exe
+GOLANGCI_LINT ?= $(or $(shell go env GOBIN),$(shell go env GOPATH)\bin)\golangci-lint.exe
 DEPS = awk git go gcc
 $(foreach dep,$(DEPS),\
     $(if $(shell where $(dep)),,$(error "Program $(dep) not found in PATH")))
