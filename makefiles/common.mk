@@ -81,10 +81,15 @@ fmt:
 lint/install:
 	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
-## lint all code
+GOLANGCI_LINT ?= $(or $(shell go env GOBIN),$(shell go env GOPATH)/bin)/golangci-lint
+# Report every issue: the default caps hide issues of a large change.
+GOLANGCI_LINT_FLAGS = --max-issues-per-linter=0 --max-same-issues=0
+
+## lint all code once, as it builds for Linux and for Windows
 .PHONY: lint/all
-lint/all:
-	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run ./...
+lint/all: lint/install
+	GOOS=linux $(GOLANGCI_LINT) run $(GOLANGCI_LINT_FLAGS) ./...
+	GOOS=windows $(GOLANGCI_LINT) run $(GOLANGCI_LINT_FLAGS) ./...
 
 ## tidy up go modules
 .PHONY: mod
