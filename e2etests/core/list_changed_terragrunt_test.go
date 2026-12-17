@@ -1073,7 +1073,7 @@ terraform {
 			want:   []string{"other"},
 		},
 		{
-			name:   "file that another module includes, that fails differently in the env of its stack",
+			name:   "file that another module includes in another env, that fails in the env of its stack",
 			config: includedConfig,
 			// The configuration of app reads app/broken.hcl in its
 			// environment, which does not exist either.
@@ -1089,10 +1089,11 @@ terraform {
 }
 `,
 			}, includedFiles...),
-			// The file of app is still only a part of the module of other,
-			// as in the environment of Terramate.
-			change: "data/prod.txt",
-			want:   []string{"other"},
+			// other includes the file of app in another environment, so the
+			// error of app can come from what differs: it is an error of
+			// app, not a part of the module of other.
+			change:  "data/prod.txt",
+			wantErr: `app/broken.hcl does not exist`,
 		},
 		{
 			// The module is only loaded in the environment of its stack.

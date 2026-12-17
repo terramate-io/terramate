@@ -68,7 +68,7 @@ type Root struct {
 	// to be imported by actual root modules.
 	tgmu             sync.RWMutex
 	tgTransientErrs  map[string]error
-	tgProcessedFiles map[string]struct{}
+	tgProcessedFiles map[string][]*Tree
 
 	runtime project.Runtime
 
@@ -146,6 +146,19 @@ type Tree struct {
 	tgModuleOnce sync.Once
 	tgModule     *tg.Module
 	tgModuleErr  error
+
+	// tgEnv is the environment that the Terragrunt configuration of the
+	// node is loaded in, and tgEnvUses what the load looked up there.
+	tgEnv     tg.Env
+	tgEnvUses tgEnvUses
+}
+
+// tgEnvUses records what a load of a Terragrunt configuration looks up in
+// its environment.
+type tgEnvUses struct {
+	mu       sync.Mutex
+	names    map[string]struct{}
+	features bool
 }
 
 // DirElem represents a node which is represented by a directory.
@@ -220,7 +233,7 @@ func NewRoot(tree *Tree, hclOpts ...hcl.Option) *Root {
 // an error of a configuration is ignored if it is a part of another module.
 func (root *Root) loadAllTerragruntModules() {
 	root.tgTransientErrs = map[string]error{}
-	root.tgProcessedFiles = map[string]struct{}{}
+	root.tgProcessedFiles = map[string][]*Tree{}
 	tasks := make(chan *Tree)
 	var wg sync.WaitGroup
 	for i := 0; i < root.maxTgWorkers; i++ {
@@ -245,8 +258,9 @@ func (tree *Tree) loadTerragruntModule() {
 	const trackTerragruntDependencies = false
 	root := tree.Root()
 	tgFile := filepath.Join(tree.HostDir(), tree.TgRootFile)
+	tree.tgEnv = tree.terragruntEnv()
 	tgMod, isRootModule, err := tg.LoadModuleWithEnv(root.HostDir(), tree.Dir(), tree.TgRootFile,
-		trackTerragruntDependencies, tree.terragruntEnv())
+		trackTerragruntDependencies, tree.recordEnvUses(tree.tgEnv))
 	root.tgmu.Lock()
 	defer root.tgmu.Unlock()
 	switch {
@@ -255,7 +269,7 @@ func (tree *Tree) loadTerragruntModule() {
 	case isRootModule:
 		tree.terragruntModule = tgMod
 		for file := range tgMod.FilesProcessed {
-			root.tgProcessedFiles[file] = struct{}{}
+			root.tgProcessedFiles[file] = append(root.tgProcessedFiles[file], tree)
 		}
 	default:
 		warnIncompleteRootModule(tgFile)
@@ -307,6 +321,84 @@ func (tree *Tree) terragruntEnv() tg.Env {
 		})
 	}
 	return env
+}
+
+// recordEnvUses returns env, which records in the node the variables and
+// the feature flags that are looked up in it.
+func (tree *Tree) recordEnvUses(env tg.Env) tg.Env {
+	uses := &tree.tgEnvUses
+	recorded := env
+	recorded.LookupEnv = func(name string) (string, bool, error) {
+		uses.mu.Lock()
+		if uses.names == nil {
+			uses.names = map[string]struct{}{}
+		}
+		uses.names[name] = struct{}{}
+		uses.mu.Unlock()
+		return lookupTerragruntEnv(env, name)
+	}
+	if env.Features != nil {
+		recorded.Features = func() ([]string, error) {
+			uses.mu.Lock()
+			uses.features = true
+			uses.mu.Unlock()
+			return env.Features()
+		}
+	}
+	return recorded
+}
+
+// lookupTerragruntEnv returns the variable name of env, which is the one of
+// Terramate if env sets no lookup.
+func lookupTerragruntEnv(env tg.Env, name string) (string, bool, error) {
+	if env.LookupEnv == nil {
+		val, ok := os.LookupEnv(name)
+		return val, ok, nil
+	}
+	return env.LookupEnv(name)
+}
+
+// sameTerragruntEnv tells if the Terragrunt configurations of the nodes are
+// loaded in the same environment, as far as their loads look it up: each
+// variable that one of them looks up has the same value in both, and the
+// feature flags are the same if one of them uses them. A variable or feature
+// flags that cannot be evaluated are not the same.
+func (tree *Tree) sameTerragruntEnv(other *Tree) bool {
+	names := map[string]struct{}{}
+	features := false
+	for _, t := range []*Tree{tree, other} {
+		t.tgEnvUses.mu.Lock()
+		for name := range t.tgEnvUses.names {
+			names[name] = struct{}{}
+		}
+		features = features || t.tgEnvUses.features
+		t.tgEnvUses.mu.Unlock()
+	}
+	for name := range names {
+		val, ok, err := lookupTerragruntEnv(tree.tgEnv, name)
+		if err != nil {
+			return false
+		}
+		otherVal, otherOK, err := lookupTerragruntEnv(other.tgEnv, name)
+		if err != nil || val != otherVal || ok != otherOK {
+			return false
+		}
+	}
+	if !features {
+		return true
+	}
+	flags := func(env tg.Env) ([]string, error) {
+		if env.Features == nil {
+			return nil, nil
+		}
+		return env.Features()
+	}
+	treeFlags, err := flags(tree.tgEnv)
+	if err != nil {
+		return false
+	}
+	otherFlags, err := flags(other.tgEnv)
+	return err == nil && slices.Equal(treeFlags, otherFlags)
 }
 
 // LoadRoot loads the root configuration tree.
@@ -645,18 +737,23 @@ func (tree *Tree) resolveTerragruntModule() {
 		return
 	}
 	// The configuration failed to load, or it is not a module. An error is
-	// ignored if another module includes the file, or reads it to load: it
-	// is a part of that module and not a module of its own. An environment
-	// that cannot be evaluated is an error anyway.
+	// ignored if another module includes the file, or reads it to load, in
+	// the same environment: it is a part of that module and not a module of
+	// its own. In another environment, the error can come from what differs,
+	// so it is an error of the node. An environment that cannot be
+	// evaluated is an error anyway.
 	tgFile := filepath.Join(tree.HostDir(), tree.TgRootFile)
 	root := tree.Root()
 	root.tgmu.Lock()
 	defer root.tgmu.Unlock()
 	ferr, failed := root.tgTransientErrs[tgFile]
-	_, included := root.tgProcessedFiles[tgFile]
-	if failed && included && !errors.IsKind(ferr, ErrTerragruntEnv) {
-		delete(root.tgTransientErrs, tgFile)
-		return
+	if failed && !errors.IsKind(ferr, ErrTerragruntEnv) {
+		for _, includer := range root.tgProcessedFiles[tgFile] {
+			if tree.sameTerragruntEnv(includer) {
+				delete(root.tgTransientErrs, tgFile)
+				return
+			}
+		}
 	}
 	tree.tgModuleErr = ferr
 }

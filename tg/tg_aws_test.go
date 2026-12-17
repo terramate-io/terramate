@@ -4,6 +4,7 @@
 package tg_test
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -438,6 +439,40 @@ func TestExtractorFailsOnACallToAWSThatFails(t *testing.T) {
 			assert.NoError(t, err)
 			assert.EqualStrings(t, tc.want, mod.Source)
 		})
+	}
+}
+
+// An environment that cannot be evaluated fails the load before AWS is
+// called: the settings of the call would not be the ones of Terragrunt.
+func TestExtractorDoesNotCallAWSIfTheEnvironmentFails(t *testing.T) {
+	t.Parallel()
+
+	for _, config := range []string{
+		`terraform {
+  source = "https://some.etc/${get_aws_account_id()}"
+}
+`,
+		`terraform {
+  source = "https://some.etc/${try(get_aws_account_id(), "fallback")}"
+}
+`,
+	} {
+		aws := newFakeAWS(t, false)
+		vars := aws.env()
+		env := tg.Env{
+			LookupEnv: func(name string) (string, bool, error) {
+				if name == "AWS_REGION" {
+					return "", false, errors.New("the environment fails")
+				}
+				val, ok := vars[name]
+				return val, ok, nil
+			},
+		}
+		s := sandbox.NoGit(t, true)
+		s.BuildTree([]string{`f:mod/terragrunt.hcl:` + config})
+		_, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/mod"), "terragrunt.hcl", false, env)
+		assertErrorContains(t, err, "the environment fails")
+		assert.EqualInts(t, 0, aws.count("GetCallerIdentity"), "calls to AWS with:\n%s", config)
 	}
 }
 

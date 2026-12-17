@@ -172,6 +172,93 @@ func TestTerragruntModuleThatFailsInTheEnvOfItsStackFails(t *testing.T) {
 	assert.IsTrue(t, strings.Contains(err.Error(), "missing.hcl"), "want the error of the environment of the stack, got %v", err)
 }
 
+// The configuration of a stack that fails to load, and that the module of
+// another stack includes, is a part of that module and not a module of its
+// own, if both are loaded in the same environment. If a variable that one of
+// them looks up differs, the error can come from that variable: it is an
+// error of the stack.
+func TestTerragruntModuleThatAnotherIncludesFailsIfAnEnvDiffers(t *testing.T) {
+	t.Parallel()
+
+	type testcase struct {
+		name string
+		// srcVar is the variable that names the file of the source,
+		// with its default.
+		srcVar string
+		layout []string
+		// wantError is empty if the configuration of /a is not a module.
+		wantError string
+	}
+	for _, tc := range []testcase{
+		{
+			name:   "same environment",
+			srcVar: `get_env("TM_TEST_TG_SRC", "src.txt")`,
+		},
+		{
+			name:   "same run.env",
+			srcVar: `get_env("TM_TEST_TG_SRC", "src.txt")`,
+			layout: []string{
+				"f:a/src.txt:../mod",
+				"f:terramate.tm:" + runEnvConfig(`TM_TEST_TG_SRC = "missing.txt"`),
+				"f:b/missing.txt:../mod",
+			},
+		},
+		{
+			name:   "run.env of the stack makes it fail",
+			srcVar: `get_env("TM_TEST_TG_SRC", "src.txt")`,
+			layout: []string{
+				"f:a/src.txt:../mod",
+				"f:a/env.tm:" + runEnvConfig(`TM_TEST_TG_SRC = "missing.txt"`),
+			},
+			wantError: "missing.txt",
+		},
+		{
+			name:   "run.env of the module that includes it makes the include load",
+			srcVar: `get_env("TM_TEST_TG_SRC", "missing.txt")`,
+			layout: []string{
+				"f:a/src.txt:../mod",
+				"f:b/env.tm:" + runEnvConfig(`TM_TEST_TG_SRC = "src.txt"`),
+			},
+			wantError: "missing.txt",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := sandbox.NoGit(t, true)
+			s.BuildTree(append([]string{
+				"s:a",
+				`f:a/terragrunt.hcl:terraform {
+  source = trimspace(file("${get_terragrunt_dir()}/${` + tc.srcVar + `}"))
+}
+`,
+				"s:b",
+				"f:b/src.txt:../mod",
+				`f:b/terragrunt.hcl:include "a" {
+  path = "../a/terragrunt.hcl"
+}
+`,
+			}, tc.layout...))
+			root := loadRootInRunEnv(t, s.RootDir())
+
+			source, err := terragruntModule(t, root, "/b")
+			assert.NoError(t, err)
+			assert.EqualStrings(t, "../mod", source)
+
+			tree, ok := root.Lookup(project.NewPath("/a"))
+			assert.IsTrue(t, ok, "stack /a not found")
+			mod, err := tree.TerragruntModule()
+			if tc.wantError == "" {
+				assert.NoError(t, err)
+				assert.IsTrue(t, mod == nil, "the configuration of /a is a part of the module of /b")
+				return
+			}
+			assert.IsTrue(t, err != nil, "want the error of /a")
+			assert.IsTrue(t, strings.Contains(err.Error(), tc.wantError), "want the error of /a, got %v", err)
+		})
+	}
+}
+
 // stsAccounts are the accounts of the access keys that the AWS server of the
 // tests knows.
 var stsAccounts = map[string]string{

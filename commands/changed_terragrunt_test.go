@@ -177,12 +177,15 @@ terraform {
 			cli := &testCLI{workingDir: s.RootDir(), printers: printers, engine: e, stdout: stdout}
 			done := make(chan error, 1)
 			go func() { done <- tc.cmd.Exec(ctx, cli) }()
+			var execErr error
+			finished := false
 			select {
-			case err := <-done:
-				assert.NoError(t, err)
+			case execErr = <-done:
+				finished = true
 			case <-time.After(time.Minute):
-				t.Fatalf("%s --changed hangs", tc.name)
 			}
+			assert.IsTrue(t, finished, "%s --changed hangs", tc.name)
+			assert.NoError(t, execErr)
 
 			var got []string
 			for _, m := range tc.stacks.FindAllStringSubmatch(stdout.String(), -1) {
