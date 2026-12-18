@@ -6,10 +6,12 @@ package tg
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
 
+	"github.com/terramate-io/hcl/v2"
 	"github.com/terramate-io/terramate"
 	"github.com/terramate-io/terramate/errors"
 	"github.com/terramate-io/terramate/fs"
@@ -60,35 +62,40 @@ func LoadModule(rootdir string, dir project.Path, fname string, trackDependencie
 func LoadModuleWithEnv(
 	rootdir string, dir project.Path, fname string, trackDependencies bool, env Env,
 ) (*Module, bool, error) {
+	return loadModule(rootdir, dir, fname, trackDependencies, env, false)
+}
+
+// loadModule does what LoadModuleWithEnv does. If createStacks is set, the
+// module is loaded to create its stack: a source that cannot be determined
+// is no error then, as the stack does not need it.
+func loadModule(
+	rootdir string, dir project.Path, fname string, trackDependencies bool, env Env, createStacks bool,
+) (*Module, bool, error) {
 	absDir := project.AbsPath(rootdir, dir.String())
 	cfgfile := filepath.Join(absDir, fname)
 
 	facts, err := extractor.LoadWithEnv(cfgfile, extract.Env{
-		LookupEnv: env.LookupEnv,
-		Vars:      env.Vars,
-		Features:  env.Features,
-		// The command line is empty, as the embedded Terragrunt library
-		// had it: get_terraform_command() returns "", and
-		// get_terraform_cli_args() returns [].
-		CommandLine: &extract.CommandLine{},
+		LookupEnv:    env.LookupEnv,
+		Features:     env.Features,
+		CreateStacks: createStacks,
 	})
 	if err != nil {
-		return nil, false, errors.E(ErrParsing, err, "parsing module at %s", absDir)
+		return nil, false, loadError(rootdir, dir, err)
 	}
 	if !facts.IsModule {
 		return nil, false, nil
 	}
-	if u := facts.UndeterminedSource; u != nil {
+	if u := facts.UndeterminedSource; u != nil && !createStacks {
 		// A source that cannot be determined is an error, as it was for the
 		// embedded Terragrunt library.
-		return nil, false, errors.E(ErrParsing, errors.E(u.Range, u.Reason), "parsing module at %s", absDir)
+		return nil, false, loadError(rootdir, dir, errors.E(u.Range, u.Reason))
 	}
 	unresolved := append(slices.Clip(facts.UnresolvedDependencies), facts.UnresolvedDependenciesPaths...)
 	if trackDependencies && len(unresolved) > 0 {
 		// The dependencies are triggers of the module, so they must be
 		// known.
 		dep := unresolved[0]
-		return nil, false, errors.E(ErrParsing, errors.E(dep.Range, dep.Reason), "parsing module at %s", absDir)
+		return nil, false, loadError(rootdir, dir, errors.E(dep.Range, dep.Reason))
 	}
 
 	mod := &Module{
@@ -195,14 +202,81 @@ func LoadModuleWithEnv(
 		})
 	}
 	mod.Env = facts.Env
-	mod.RunsCommands = facts.RunsCommands
 	return mod, true, nil
+}
+
+// loadError returns the error of the load of the module in the directory
+// dir of the project at rootdir. The files of the project in it are shown
+// as paths of the project, like the module.
+func loadError(rootdir string, dir project.Path, err error) error {
+	return errors.E(ErrParsing, withProjectPaths(rootdir, err), "module %s", dir)
+}
+
+// withProjectPaths returns err with the files of the project at rootdir as
+// paths of the project, in its ranges and in its messages. err is not
+// changed.
+func withProjectPaths(rootdir string, err error) error {
+	projectFile := func(rng hcl.Range) hcl.Range {
+		if rng.Filename != "" && filepath.IsAbs(rng.Filename) && inProject(rootdir, rng.Filename) {
+			rng.Filename = project.PrjAbsPath(rootdir, rng.Filename).String()
+		}
+		return rng
+	}
+	// A path in a message ends at a space or a quote.
+	inMessage := regexp.MustCompile(regexp.QuoteMeta(rootdir+string(filepath.Separator)) + `[^\s"']*`)
+	projectMessage := func(msg string) string {
+		return inMessage.ReplaceAllStringFunc(msg, func(path string) string {
+			return "/" + filepath.ToSlash(strings.TrimPrefix(path, rootdir+string(filepath.Separator)))
+		})
+	}
+	switch e := err.(type) {
+	case *errors.Error:
+		c := *e
+		c.FileRange = projectFile(c.FileRange)
+		c.Description = projectMessage(c.Description)
+		if c.Err != nil {
+			c.Err = withProjectPaths(rootdir, c.Err)
+		}
+		return &c
+	case *errors.List:
+		l := errors.L()
+		for _, el := range e.Errors() {
+			l.Append(withProjectPaths(rootdir, el))
+		}
+		return l
+	case *hcl.Diagnostic:
+		c := *e
+		c.Summary = projectMessage(c.Summary)
+		c.Detail = projectMessage(c.Detail)
+		if c.Subject != nil {
+			subject := projectFile(*c.Subject)
+			c.Subject = &subject
+		}
+		if c.Context != nil {
+			context := projectFile(*c.Context)
+			c.Context = &context
+		}
+		return &c
+	}
+	return err
 }
 
 // ScanModules scans dir looking for Terragrunt modules. It returns a list of
 // modules with its "DependsOn paths" computed. It fails if the dependencies
 // between the modules form a cycle.
 func ScanModules(rootdir string, dir project.Path, trackDependencies bool) (Modules, error) {
+	return scanModules(rootdir, dir, trackDependencies, false)
+}
+
+// ScanModulesToCreateStacks does what ScanModules does, with the dependencies
+// tracked, to create the stacks of the modules. The source of a module that
+// cannot be determined is no error, as the stack does not need it. A
+// dependency that cannot be determined is.
+func ScanModulesToCreateStacks(rootdir string, dir project.Path) (Modules, error) {
+	return scanModules(rootdir, dir, true, true)
+}
+
+func scanModules(rootdir string, dir project.Path, trackDependencies, createStacks bool) (Modules, error) {
 	WarnConfigEnv()
 	absDir := project.AbsPath(rootdir, dir.String())
 	cfgfiles, err := findConfigFiles(absDir)
@@ -216,7 +290,7 @@ func ScanModules(rootdir string, dir project.Path, trackDependencies bool) (Modu
 	filesProcessed := map[string]struct{}{}
 	for _, cfgfile := range cfgfiles {
 		cfgdir := project.PrjAbsPath(rootdir, filepath.Dir(cfgfile))
-		mod, isRootModule, err := LoadModule(rootdir, cfgdir, filepath.Base(cfgfile), trackDependencies)
+		mod, isRootModule, err := loadModule(rootdir, cfgdir, filepath.Base(cfgfile), trackDependencies, Env{}, createStacks)
 		if err != nil {
 			fileErrs[cfgfile] = err
 			continue

@@ -239,7 +239,7 @@ func (s *Spec) execScanCreate(ctx context.Context, cli commands.CLI) error {
 
 func (s *Spec) initTerragrunt() error {
 	rootdir := s.engine.Config().HostDir()
-	modules, err := tg.ScanModules(rootdir, project.PrjAbsPath(rootdir, s.workingDir), true)
+	modules, err := tg.ScanModulesToCreateStacks(rootdir, project.PrjAbsPath(rootdir, s.workingDir))
 	if err != nil {
 		return errors.E(err, "scanning for Terragrunt modules")
 	}

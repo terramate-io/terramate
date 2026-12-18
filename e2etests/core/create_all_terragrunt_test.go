@@ -639,7 +639,8 @@ locals {
 			wantOrder: []string{"."},
 		},
 		{
-			// Terragrunt runs such a unit, with the module of its command.
+			// The command of Terragrunt is only known when Terragrunt runs.
+			// The stack does not need the source.
 			name: "Terragrunt module whose source is not known",
 			layout: []string{
 				`f:a/terragrunt.hcl:terraform {

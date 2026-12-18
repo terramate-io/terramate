@@ -17,8 +17,8 @@ import (
 // expressions around them they are called. These are the collections,
 // conditions and keys of the for expressions, the arguments of try before
 // the call, and the argument that a function call expands. The other parts
-// of root are values that are not known, so evaluating the slice runs only
-// the commands that the reads need. The slice is a new expression, root is
+// of root are values that are not known, so evaluating the slice makes only
+// the calls to AWS that the reads need. The slice is a new expression, root is
 // not changed.
 func readSlice(root hclsyntax.Expression, calls []*hclsyntax.FunctionCallExpr) hclsyntax.Expression {
 	sl := &slicer{

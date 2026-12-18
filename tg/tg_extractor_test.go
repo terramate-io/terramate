@@ -6,14 +6,12 @@ package tg_test
 import (
 	"bytes"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/madlambda/spells/assert"
 	"github.com/terramate-io/terramate/errors"
@@ -24,23 +22,8 @@ import (
 )
 
 // spyCommand is the first argument that makes the test binary act as a
-// command that a configuration runs with run_cmd.
+// command that a configuration runs with run_cmd. Terramate never runs it.
 const spyCommand = "tg-test-spy"
-
-// countSpyCommand is the first argument that makes the test binary act as a
-// command that appends a line to the file named by its second argument and
-// prints its last argument, so that the lines count its runs.
-const countSpyCommand = "tg-test-count-spy"
-
-// rewriteSpyCommand is the first argument that makes the test binary act as
-// a command that appends a comment to the file named by its second argument,
-// so that the file changes each time it runs, and prints the path of the
-// file.
-const rewriteSpyCommand = "tg-test-rewrite-spy"
-
-// envSpyCommand is the first argument that makes the test binary act as a
-// command that prints the environment variable named by its second argument.
-const envSpyCommand = "tg-test-env-spy"
 
 // unsetEnvVar is an environment variable that is never set.
 const unsetEnvVar = "TM_TEST_TG_EXTRACTOR_UNSET"
@@ -53,40 +36,6 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		fmt.Println(os.Args[3])
-		os.Exit(0)
-	}
-	if len(os.Args) == 4 && os.Args[1] == countSpyCommand {
-		f, err := os.OpenFile(os.Args[2], os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-		if err == nil {
-			_, err = fmt.Fprintln(f, "ran")
-			if closeErr := f.Close(); err == nil {
-				err = closeErr
-			}
-		}
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		fmt.Println(os.Args[3])
-		os.Exit(0)
-	}
-	if len(os.Args) == 3 && os.Args[1] == rewriteSpyCommand {
-		f, err := os.OpenFile(os.Args[2], os.O_APPEND|os.O_WRONLY, 0o600)
-		if err == nil {
-			_, err = fmt.Fprintln(f, "# rewritten")
-			if closeErr := f.Close(); err == nil {
-				err = closeErr
-			}
-		}
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		fmt.Println(os.Args[2])
-		os.Exit(0)
-	}
-	if len(os.Args) == 3 && os.Args[1] == envSpyCommand {
-		fmt.Println(os.Getenv(os.Args[2]))
 		os.Exit(0)
 	}
 	// The feature flags and the sources of the environment would change
@@ -313,7 +262,8 @@ locals {
 			},
 		},
 		{
-			name: "module marking a glob as read depends on the directory of the glob",
+			// The files that a glob selects are not tracked yet.
+			name: "module marking a glob as read has an undetermined read",
 			layout: []string{
 				`f:config/app/a.yaml:a: 1`,
 				`f:abc/terragrunt.hcl:` + prjSource + `
@@ -328,7 +278,9 @@ locals {
 						Path:       project.NewPath("/abc"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
-						DependsOn:  paths("/config"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: unsupportedGlob},
+						},
 					},
 				},
 			},
@@ -477,7 +429,7 @@ inputs = {
 						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
 						DependsOn:  paths("/abc/acct.tftpl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the working directory of Terragrunt is only known when Terragrunt runs"},
+							{Reason: unsupportedRead("get_working_dir()")},
 						},
 					},
 				},
@@ -531,7 +483,7 @@ locals {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/abc/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the working directory of Terragrunt is only known when Terragrunt runs"},
+							{Reason: unsupportedRead("get_working_dir()")},
 						},
 					},
 				},
@@ -893,13 +845,8 @@ dependency "b" {
 			},
 		},
 		{
-			// Terragrunt before 0.99.0 returns 14 errors, 0.99.0 to
-			// 1.0.0 returns 15, and later versions return 30. Only the
-			// errors of the latest version are taken.
 			name: "read whose path depends on the default retryable errors",
 			layout: []string{
-				`f:data/14.txt:14`,
-				`f:data/15.txt:15`,
 				`f:data/30.txt:30`,
 				`f:terragrunt.hcl:` + prjSource + `
 locals {
@@ -913,7 +860,9 @@ locals {
 						Path:       project.NewPath("/"),
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
-						DependsOn:  paths("/data/30.txt"),
+						UndeterminedReads: []tg.UndeterminedRead{
+							{Reason: unsupportedRead("get_default_retryable_errors()")},
+						},
 					},
 				},
 			},
@@ -926,15 +875,7 @@ locals {
 }
 `,
 			},
-			want: want{
-				modules: tg.Modules{
-					{
-						Path:       project.NewPath("/"),
-						Source:     "https://some.etc/prj30",
-						ConfigFile: project.NewPath("/terragrunt.hcl"),
-					},
-				},
-			},
+			want: want{err: errors.E(tg.ErrParsing)},
 		},
 		{
 			name: "attributes and blocks that no fact depends on",
@@ -1359,7 +1300,7 @@ inputs = {
 						DependencyBlocks: paths("/b"),
 						DependsOn:        paths("/b"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.b.outputs")},
 						},
 					},
 				},
@@ -1442,15 +1383,13 @@ dependency "cache" {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the working directory of Terragrunt is only known when Terragrunt runs"},
+							{Reason: unsupportedRead("get_working_dir()")},
 						},
 					},
 				},
 			},
 		},
 		{
-			// Terramate loads the module with no arguments, as the embedded
-			// Terragrunt library did.
 			name: "module reading a file whose path depends on the arguments of the command of Terragrunt",
 			layout: []string{
 				`f:terragrunt.hcl:` + prjSource + `
@@ -1466,7 +1405,7 @@ inputs = {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "Invalid index: The given key does not identify an element in this collection value: the collection has no elements."},
+							{Reason: unsupportedRead("get_terraform_cli_args()")},
 						},
 					},
 				},
@@ -1495,8 +1434,7 @@ inputs = local.secrets
 			},
 		},
 		{
-			// The command line is empty, as the embedded Terragrunt library
-			// had it.
+			// The command line is only known when Terragrunt runs.
 			name: "source that depends on the command line",
 			layout: []string{
 				`f:terragrunt.hcl:terraform {
@@ -1504,15 +1442,7 @@ inputs = local.secrets
 }
 `,
 			},
-			want: want{
-				modules: tg.Modules{
-					{
-						Path:       project.NewPath("/"),
-						Source:     "../modules//",
-						ConfigFile: project.NewPath("/terragrunt.hcl"),
-					},
-				},
-			},
+			want: want{err: errors.E(tg.ErrParsing)},
 		},
 		{
 			name: "source that depends on a dependency",
@@ -2320,7 +2250,7 @@ inputs = {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.b.outputs")},
 						},
 					},
 				},
@@ -2343,7 +2273,7 @@ inputs = {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.b.outputs")},
 						},
 					},
 				},
@@ -2366,7 +2296,7 @@ inputs = {
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						DependsOn:  paths("/secrets.enc.yaml"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "Terramate does not decrypt files"},
+							{Reason: unsupportedRead("sops_decrypt_file()")},
 						},
 					},
 				},
@@ -2388,7 +2318,7 @@ inputs = {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.b.outputs")},
 						},
 					},
 				},
@@ -2436,7 +2366,7 @@ inputs = {
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						DependsOn:  paths("/docs.tftpl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.b.outputs")},
 						},
 					},
 				},
@@ -2460,7 +2390,7 @@ inputs = {
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						DependsOn:  paths("/docs.tftpl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.b.outputs")},
 						},
 					},
 				},
@@ -2484,7 +2414,7 @@ inputs = {
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						DependsOn:  paths("/docs.tftpl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.b.outputs")},
 						},
 					},
 				},
@@ -2508,7 +2438,7 @@ inputs = {
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						DependsOn:  paths("/docs.tftpl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.b.outputs")},
 						},
 					},
 				},
@@ -2699,7 +2629,7 @@ inputs = {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.b.outputs")},
 						},
 					},
 				},
@@ -2721,7 +2651,7 @@ inputs = {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.db.outputs")},
 						},
 					},
 				},
@@ -2743,7 +2673,7 @@ inputs = {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.db.outputs")},
 						},
 					},
 				},
@@ -2765,7 +2695,7 @@ inputs = {
 						Source:     "https://some.etc/prj",
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.db.outputs")},
 						},
 					},
 				},
@@ -2789,7 +2719,7 @@ inputs = {
 						ConfigFile: project.NewPath("/terragrunt.hcl"),
 						DependsOn:  paths("/docs.tftpl"),
 						UndeterminedReads: []tg.UndeterminedRead{
-							{Reason: "the outputs and inputs of a dependency are not known to Terramate"},
+							{Reason: unsupportedRead("dependency.db.outputs")},
 						},
 					},
 				},
@@ -3263,7 +3193,7 @@ func TestExtractorReportsWhyAFactIsNotKnown(t *testing.T) {
 }
 `,
 			wantPos:    ":2,12",
-			wantReason: "cannot determine terraform.source: the outputs and inputs of a dependency are not known to Terramate",
+			wantReason: unsupported("dependency.b.outputs", "terraform.source"),
 		},
 		{
 			// Terragrunt evaluates the include blocks before the feature
@@ -3319,12 +3249,18 @@ dependency "b" {
 
 			_, err := tg.ScanModules(s.RootDir(), project.NewPath("/"), true)
 			assert.Error(t, err)
+			// The files of the project are shown as paths of the project.
 			for _, want := range []string{
-				filepath.Join(s.RootDir(), "mod", "terragrunt.hcl") + tc.wantPos,
+				"/mod/terragrunt.hcl" + tc.wantPos,
+				"module /mod: ",
 				tc.wantReason,
 			} {
 				assert.IsTrue(t, strings.Contains(err.Error(), want), "want %q in the error: %v", want, err)
 			}
+			assert.IsTrue(t, !strings.Contains(err.Error(), s.RootDir()),
+				"the error has a path of the host: %v", err)
+			assert.IsTrue(t, !strings.Contains(err.Error(), "the value cannot be determined"),
+				"the error names the kind of the error of the fact: %v", err)
 			assert.IsTrue(t, !strings.HasSuffix(strings.TrimSpace(err.Error()), ":"),
 				"the error has no reason: %v", err)
 		})
@@ -3588,10 +3524,10 @@ terraform {
 	}
 }
 
-// Terramate loads a module with an empty command line of Terragrunt, as the
-// embedded Terragrunt library did: a source built from it is known. A source
-// that cannot be determined is an error, as it was for the library.
-func TestExtractorLoadsAModuleWhoseSourceUsesTheCommandLine(t *testing.T) {
+// The command line of Terragrunt is only known when Terragrunt runs, so a
+// source built from it is an error. v0.17.4 and v0.18.0-rc1 built it from an
+// empty command line.
+func TestExtractorFailsOnASourceThatUsesTheCommandLine(t *testing.T) {
 	t.Parallel()
 
 	s := sandbox.New(t)
@@ -3618,16 +3554,11 @@ inputs = {
 		`f:modules/plan/main.tf:# plan`,
 	})
 
-	modules, err := tg.ScanModules(s.RootDir(), project.NewPath("/"), true)
-	assert.NoError(t, err)
-	assert.EqualInts(t, 2, len(modules))
-	a, b := modules[0], modules[1]
-	assert.EqualStrings(t, "/a", a.Path.String())
-	assert.EqualStrings(t, "../modules//", a.Source)
-	assert.EqualStrings(t, "/a/doc.txt,/b,/root.hcl", strings.Join(a.DependsOn.Strings(), ","))
-	assert.EqualStrings(t, "/b", strings.Join(a.DependencyBlocks.Strings(), ","))
-	assert.EqualStrings(t, "/b", b.Path.String())
-	assert.EqualStrings(t, "https://some.etc/prj", b.Source)
+	_, err := tg.ScanModules(s.RootDir(), project.NewPath("/"), true)
+	assert.IsError(t, err, errors.E(tg.ErrParsing))
+	assert.IsTrue(t, strings.Contains(err.Error(), "/a/terragrunt.hcl:6,12-52") &&
+		strings.Contains(err.Error(), unsupported("get_terraform_command()", "terraform.source")),
+		"unexpected error: %v", err)
 
 	// The feature flags of --terragrunt-feature win over the ones of
 	// TG_FEATURE. If the source is not known with them, the load fails. The
@@ -3649,7 +3580,7 @@ terraform {
 	}
 	_, err = load(testEnv{Vars: map[string]string{"TG_FEATURE": "aws=false"}, Features: []string{"aws=true"}})
 	assert.IsError(t, err, errors.E(tg.ErrParsing))
-	assert.IsTrue(t, strings.Contains(err.Error(), "cannot determine terraform.source: the working directory of Terragrunt is only known when Terragrunt runs"),
+	assert.IsTrue(t, strings.Contains(err.Error(), unsupported("get_working_dir()", "terraform.source")),
 		"unexpected error: %v", err)
 
 	_, err = load(testEnv{Vars: map[string]string{"TG_FEATURE": "aws=true"}, Features: []string{"other=1"}})
@@ -4079,7 +4010,7 @@ dependency "db" {
   config_path = "../db"
 }
 `,
-			wantReason: "cannot determine dependency.vpc.config_path: the working directory of Terragrunt is only known when Terragrunt runs",
+			wantReason: unsupported("get_working_dir()", "dependency.vpc.config_path"),
 			wantAfter:  paths("/db"),
 			wantBlock:  true,
 		},
@@ -4090,7 +4021,7 @@ dependency "db" {
   enabled     = get_working_dir() == "123"
 }
 `,
-			wantReason: "cannot determine dependency.vpc.enabled: the working directory of Terragrunt is only known when Terragrunt runs",
+			wantReason: unsupported("get_working_dir()", "dependency.vpc.enabled"),
 			wantBlock:  true,
 		},
 		{
@@ -4099,7 +4030,7 @@ dependency "db" {
   paths = ["../vpc-${get_working_dir()}"]
 }
 `,
-			wantReason: "cannot determine dependencies.paths: the working directory of Terragrunt is only known when Terragrunt runs",
+			wantReason: unsupported("get_working_dir()", "dependencies.paths"),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4497,34 +4428,6 @@ func TestScanModulesWithAFileThatFailsOnItsOwn(t *testing.T) {
 			config: `locals { cfg = read_terragrunt_config("../cfg/outer.hcl") }`,
 		},
 		{
-			name:   "read by a local at a path that a command gives",
-			config: `locals { root = file(run_cmd("echo", "-n", "../../terragrunt.hcl")) }`,
-		},
-		{
-			name: "read by a local at a path that the command of another local gives",
-			config: `locals {
-  up   = run_cmd("echo", "-n", "../..")
-  root = file("${local.up}/terragrunt.hcl")
-}
-`,
-		},
-		{
-			name:   "read by a local that catches the error at a path that a command gives",
-			config: `locals { root = try(read_terragrunt_config(run_cmd("echo", "-n", "../../terragrunt.hcl")), null) }`,
-		},
-		{
-			name: "read by a block at a path that a command gives",
-			config: `exclude {
-  if      = file(run_cmd("echo", "-n", "../../terragrunt.hcl")) == ""
-  actions = ["all"]
-}
-`,
-		},
-		{
-			name:   "included by a configuration that a local reads at a path that a command gives",
-			config: `locals { cfg = read_terragrunt_config(run_cmd("echo", "-n", "../cfg/cfg.hcl")) }`,
-		},
-		{
 			// The autoinclude file is not read.
 			name:        "read by a local of the autoinclude",
 			autoinclude: `locals { root = file("../../terragrunt.hcl") }`,
@@ -4533,11 +4436,6 @@ func TestScanModulesWithAFileThatFailsOnItsOwn(t *testing.T) {
 		{
 			name:    "read by the inputs",
 			config:  `inputs = { root = file("../../terragrunt.hcl") }`,
-			wantErr: true,
-		},
-		{
-			name:    "read by the inputs at a path that a command gives",
-			config:  `inputs = { root = file(run_cmd("echo", "-n", "../../terragrunt.hcl")) }`,
 			wantErr: true,
 		},
 		{
@@ -4644,7 +4542,9 @@ locals {
 			// Whether the include is exposed is not known, so the values
 			// of the include are not known.
 			assert.EqualInts(t, 1, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
-			assert.IsTrue(t, strings.Contains(mod.UndeterminedReads[0].Reason, "cannot determine include.expose"),
+			reason := mod.UndeterminedReads[0].Reason
+			assert.IsTrue(t, strings.Contains(reason, "cannot determine include.expose") ||
+				strings.Contains(reason, "(used in include.expose)"),
 				"the reason %q does not tell about include.expose", mod.UndeterminedReads[0].Reason)
 		})
 	}
@@ -4790,7 +4690,6 @@ terraform {
 	assert.EqualStrings(t,
 		"TERRAGRUNT_FEATURE,TERRAGRUNT_SOURCE,TERRAGRUNT_SOURCE_MAP,TG_FEATURE,TG_SOURCE,TG_SOURCE_MAP,TM_TEST_TG_REGION",
 		strings.Join(mod.Env, ","))
-	assert.IsTrue(t, !mod.RunsCommands, "the module runs no command")
 
 	mod = load(testEnv{Vars: map[string]string{"TM_TEST_TG_REGION": "us", "TG_FEATURE": "env=prod"}})
 	assert.EqualStrings(t, "https://some.etc/us", mod.Source)
@@ -4805,10 +4704,10 @@ terraform {
 	assert.EqualStrings(t, "/qa.txt", strings.Join(mod.DependsOn.Strings(), ","))
 }
 
-// get_terragrunt_source_cli_flag returns an empty string, as the embedded
-// Terragrunt library did for Terramate, whatever TG_SOURCE and the deprecated
-// TERRAGRUNT_SOURCE set.
-func TestExtractorTakesNoSourceFlagFromTheEnvironment(t *testing.T) {
+// get_terragrunt_source_cli_flag returns the source that TG_SOURCE, or else
+// the deprecated TERRAGRUNT_SOURCE, sets, as in Terragrunt 1.2.4. The
+// embedded Terragrunt library returned an empty string.
+func TestExtractorTakesTheSourceFlagFromTheEnvironment(t *testing.T) {
 	t.Parallel()
 
 	s := sandbox.NoGit(t, true)
@@ -4830,19 +4729,24 @@ inputs = {
 	type testcase struct {
 		name string
 		vars map[string]string
+		want string
 	}
 	for _, tc := range []testcase{
-		{name: "no flag"},
-		{name: "flag", vars: map[string]string{"TG_SOURCE": "../mods"}},
-		{name: "deprecated flag", vars: map[string]string{"TERRAGRUNT_SOURCE": "../mirror"}},
-		{name: "both flags", vars: map[string]string{"TG_SOURCE": "../mods", "TERRAGRUNT_SOURCE": "../mirror"}},
+		{name: "no flag", want: "/default/main.tf"},
+		{name: "flag", vars: map[string]string{"TG_SOURCE": "../mods"}, want: "/mods/main.tf"},
+		{name: "deprecated flag", vars: map[string]string{"TERRAGRUNT_SOURCE": "../mirror"}, want: "/mirror/main.tf"},
+		{
+			name: "both flags",
+			vars: map[string]string{"TG_SOURCE": "../mods", "TERRAGRUNT_SOURCE": "../mirror"},
+			want: "/mods/main.tf",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false,
 				testEnv{Vars: tc.vars}.tg())
 			assert.NoError(t, err)
-			assert.EqualStrings(t, "/default/main.tf", strings.Join(mod.DependsOn.Strings(), ","))
+			assert.EqualStrings(t, tc.want, strings.Join(mod.DependsOn.Strings(), ","))
 		})
 	}
 }
@@ -5009,13 +4913,14 @@ terraform {
 			name: "configuration that fails with a flag of TG_FEATURE that the option overrides",
 			config: flags + `
 terraform {
-  source = feature.a.value ? run_cmd("--terragrunt-global-cache", "--terragrunt-no-cache", "echo", "x") : "https://some.etc/prj"
+  source = feature.a.value ? file("missing.txt") : "https://some.etc/prj"
 }
 `,
-			vars:         map[string]string{"TG_FEATURE": "a=true"},
-			features:     []string{"a=false"},
-			wantIsModule: true,
-			wantSource:   "https://some.etc/prj",
+			vars:          map[string]string{"TG_FEATURE": "a=true"},
+			features:      []string{"a=false"},
+			wantIsModule:  true,
+			wantSource:    "https://some.etc/prj",
+			wantDependsOn: paths("/app/missing.txt"),
 		},
 		{
 			name: "dependency that a flag of TG_FEATURE enables with the option for another flag",
@@ -5336,7 +5241,7 @@ func TestExtractorRedirectsASourceThatIsNotKnown(t *testing.T) {
 `,
 	})
 
-	const reason = "the working directory of Terragrunt is only known when Terragrunt runs"
+	reason := unsupported("get_working_dir()", "terraform.source")
 	for _, tc := range []struct {
 		name       string
 		vars       map[string]string
@@ -5368,84 +5273,6 @@ func TestExtractorRedirectsASourceThatIsNotKnown(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestExtractorRunsCommandsInTheEnvironmentOfTerragrunt(t *testing.T) {
-	t.Parallel()
-
-	exe, err := os.Executable()
-	assert.NoError(t, err)
-	const envVar = "TM_TEST_TG_CMD_REGION"
-
-	for _, option := range []string{"", "--terragrunt-global-cache", "--terragrunt-no-cache"} {
-		t.Run("option "+option, func(t *testing.T) {
-			t.Parallel()
-			args := fmt.Sprintf("%q, %q, %q", filepath.ToSlash(exe), envSpyCommand, envVar)
-			if option != "" {
-				args = fmt.Sprintf("%q, %s", option, args)
-			}
-			s := sandbox.NoGit(t, true)
-			s.BuildTree([]string{
-				`f:app/terragrunt.hcl:terraform {
-  source = "https://some.etc/${run_cmd(` + args + `)}"
-}
-`,
-			})
-			load := func(env testEnv) string {
-				t.Helper()
-				mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, env.tg())
-				assert.NoError(t, err)
-				assert.IsTrue(t, mod.RunsCommands, "the module runs a command")
-				return mod.Source
-			}
-			region := func(name string) testEnv {
-				return testEnv{Vars: map[string]string{envVar: name}}
-			}
-
-			// The extractor is shared, so the results of a command are kept
-			// across the loads. A command must still see the environment
-			// of each load.
-			assert.EqualStrings(t, "https://some.etc/eu", load(region("eu")))
-			assert.EqualStrings(t, "https://some.etc/us", load(region("us")))
-			assert.EqualStrings(t, "https://some.etc/eu", load(region("eu")))
-			assert.EqualStrings(t, "https://some.etc/", load(testEnv{}))
-		})
-	}
-}
-
-func TestExtractorFindsCommandsInThePathOfTheEnvironment(t *testing.T) {
-	t.Parallel()
-
-	if runtime.GOOS == "windows" {
-		t.Skip("the command is a shell script")
-	}
-
-	// The command is only in the PATH of the environment that Terragrunt
-	// runs in, not in the PATH of the tests. Terragrunt finds it there.
-	const command = "tm-test-tg-choose-source"
-	bin := t.TempDir()
-	assert.NoError(t, os.WriteFile(filepath.Join(bin, command), []byte("#!/bin/sh\necho prj\n"), 0o700))
-
-	s := sandbox.NoGit(t, true)
-	s.BuildTree([]string{
-		`f:app/terragrunt.hcl:terraform {
-  source = "https://some.etc/${run_cmd("` + command + `")}"
-}
-`,
-	})
-	load := func(env testEnv) (*tg.Module, error) {
-		mod, _, err := tg.LoadModuleWithEnv(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", false, env.tg())
-		return mod, err
-	}
-
-	mod, err := load(testEnv{Vars: map[string]string{"PATH": bin}})
-	assert.NoError(t, err)
-	assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
-
-	// Without a PATH in the environment, the PATH of the tests is the one
-	// that Terragrunt has, and the command is not in it.
-	_, err = load(testEnv{})
-	assert.IsTrue(t, err != nil, "the command is not in the PATH of the tests")
 }
 
 func TestExtractorExpandsTheHomeDirectoryOfTerragrunt(t *testing.T) {
@@ -5553,594 +5380,6 @@ inputs = {
 	assert.EqualInts(t, 6, rng.Start.Line)
 }
 
-func TestExtractorRunsCommandsOnlyWhenNeeded(t *testing.T) {
-	t.Parallel()
-
-	type testcase struct {
-		name   string
-		config string
-		// root is the configuration that config includes, if any.
-		root string
-		// files are more files of the project. They can have commands too.
-		files []string
-		// wantRan tells which of the commands of the configurations are
-		// expected to run.
-		wantRan []bool
-		// wantDependsOn are files that the module must depend on.
-		wantDependsOn []string
-		// wantUndetermined is the number of reads that are not determined.
-		wantUndetermined int
-		// wantReason is part of the reason of each read that is not
-		// determined.
-		wantReason string
-	}
-
-	const includeRoot = `include "root" {
-  path   = find_in_parent_folders("root.hcl")
-  expose = true
-}
-`
-
-	for _, tc := range []testcase{
-		{
-			name: "command that the source depends on",
-			config: `locals {
-  name = %[1]s
-}
-
-terraform {
-  source = "https://some.etc/${local.name}"
-}
-`,
-			wantRan: []bool{true},
-		},
-		{
-			name: "command that no fact depends on",
-			config: prjSource + `
-locals {
-  unused = %[1]s
-}
-
-inputs = {
-  name = %[2]s
-}
-`,
-			wantRan: []bool{false, false},
-		},
-		{
-			// Terragrunt runs the command, so the path is known.
-			name: "command that the path of a read file depends on",
-			config: prjSource + `
-inputs = {
-  doc = try(file("${%[1]s}.txt"), "")
-}
-`,
-			wantRan:       []bool{true},
-			wantDependsOn: []string{"/mod/prj.txt"},
-		},
-		{
-			name:  "command of a local that the path of a read file depends on",
-			files: []string{`f:data/prj.txt:prj`},
-			config: prjSource + `
-locals {
-  name = %[1]s
-  data = file("../data/${local.name}.txt")
-}
-`,
-			wantRan:       []bool{true},
-			wantDependsOn: []string{"/data/prj.txt"},
-		},
-		{
-			name: "commands of locals that the paths of the other reading functions depend on",
-			files: []string{
-				`f:cfg/prj.hcl:locals {}`,
-				`f:vars/prj.tfvars:x = 1`,
-				`f:prj.hcl:locals {}`,
-			},
-			config: prjSource + `
-locals {
-  name   = %[1]s
-  global = %[2]s
-  cfg    = read_terragrunt_config("../cfg/${local.name}.hcl")
-  vars   = read_tfvars_file("../vars/${local.name}.tfvars")
-  root   = find_in_parent_folders("${local.global}.hcl")
-}
-`,
-			wantRan:       []bool{true, true},
-			wantDependsOn: []string{"/cfg/prj.hcl", "/vars/prj.tfvars", "/prj.hcl"},
-		},
-		{
-			name:  "command that the collection of a for expression that reads files depends on",
-			files: []string{`f:data/prj.txt:prj`},
-			config: prjSource + `
-locals {
-  files = [for name in split(",", %[1]s) : file("../data/${name}.txt")]
-}
-`,
-			wantRan:       []bool{true},
-			wantDependsOn: []string{"/data/prj.txt"},
-		},
-		{
-			name:  "command that the collection of a template loop that reads files depends on",
-			files: []string{`f:data/prj.txt:prj`},
-			config: prjSource + `
-locals {
-  files = "%%{ for name in [%[1]s] }${file("../data/${name}.txt")}%%{ endfor }"
-}
-`,
-			wantRan:       []bool{true},
-			wantDependsOn: []string{"/data/prj.txt"},
-		},
-		{
-			name:  "command that the condition of a for expression that reads files depends on",
-			files: []string{`f:data/prj.txt:prj`},
-			config: prjSource + `
-locals {
-  files = [for name in ["prj"] : file("../data/${name}.txt") if %[1]s == "prj"]
-}
-`,
-			wantRan:       []bool{true},
-			wantDependsOn: []string{"/data/prj.txt"},
-		},
-		{
-			name:  "command of an include that the path of a read file of the include depends on",
-			files: []string{`f:data/prj.txt:prj`},
-			root: `locals {
-  name = %[1]s
-  data = file("${get_parent_terragrunt_dir()}/data/${local.name}.txt")
-}
-`,
-			config: prjSource + `
-include "root" {
-  path = find_in_parent_folders("root.hcl")
-}
-`,
-			wantRan:       []bool{true},
-			wantDependsOn: []string{"/root.hcl", "/data/prj.txt"},
-		},
-		{
-			name:  "command of a configuration that is read that the path of a read file of it depends on",
-			files: []string{`f:data/prj.txt:prj`},
-			root: `locals {
-  name = %[1]s
-  data = file("${get_terragrunt_dir()}/data/${local.name}.txt")
-}
-`,
-			config: prjSource + `
-locals {
-  root = read_terragrunt_config(find_in_parent_folders("root.hcl"))
-}
-`,
-			wantRan:       []bool{true},
-			wantDependsOn: []string{"/root.hcl", "/data/prj.txt"},
-		},
-		{
-			// The read is determined, so the other command does not run.
-			name:  "command of a local that the path of a read file depends on and another command",
-			files: []string{`f:data/prj.txt:prj`},
-			config: prjSource + `
-locals {
-  name  = %[1]s
-  other = %[2]s
-  data  = file("../data/${local.name}.txt")
-}
-`,
-			wantRan:       []bool{true, false},
-			wantDependsOn: []string{"/data/prj.txt"},
-		},
-		{
-			// The output of the command is known once a fact needs it.
-			name: "command that a fact and the path of a read file depend on",
-			config: `terraform {
-  source = "https://some.etc/${%[1]s}"
-}
-
-inputs = {
-  doc = file("${%[1]s}.txt")
-}
-`,
-			wantRan:       []bool{true},
-			wantDependsOn: []string{"/mod/prj.txt"},
-		},
-		{
-			name: "command of a local that a fact and the path of a read file depend on",
-			config: `locals {
-  name = %[1]s
-}
-
-terraform {
-  source = "https://some.etc/${local.name}"
-}
-
-inputs = {
-  doc = file("${local.name}.txt")
-}
-`,
-			wantRan:       []bool{true},
-			wantDependsOn: []string{"/mod/prj.txt"},
-		},
-		{
-			// Without the output of the command, the fallback may be read.
-			name: "command in an argument of try before a read",
-			config: prjSource + `
-inputs = {
-  doc = try(%[1]s, file("fallback.txt"))
-}
-`,
-			wantRan:       []bool{false},
-			wantDependsOn: []string{"/mod/fallback.txt"},
-		},
-		{
-			name:  "command next to a read in a for expression",
-			files: []string{`f:mod/a.txt:a`},
-			config: prjSource + `
-inputs = {
-  docs = [for name in ["a"] : { doc = file("${name}.txt"), id = %[1]s }]
-}
-`,
-			wantRan:       []bool{false},
-			wantDependsOn: []string{"/mod/a.txt"},
-		},
-		{
-			// try stops at an argument that is not known, so the command
-			// runs to determine the read, which try then does not call.
-			name: "command in an argument of try before a read in a for expression",
-			config: prjSource + `
-inputs = {
-  docs = [for name in ["a"] : try(%[1]s, file("${name}.txt"))]
-}
-`,
-			wantRan: []bool{true},
-		},
-		{
-			// The other command does not affect the path, so it does not
-			// run.
-			name:  "command next to a read in a for expression whose path needs another command",
-			files: []string{`f:mod/prj.txt:prj`},
-			config: prjSource + `
-locals {
-  docs = [for name in [""] : {
-    doc    = file("${name}${%[1]s}.txt")
-    unused = %[2]s
-  }]
-}
-`,
-			wantRan:       []bool{true, false},
-			wantDependsOn: []string{"/mod/prj.txt"},
-		},
-		{
-			name:  "local with a command next to a read in a for expression whose path needs another command",
-			files: []string{`f:mod/prj.txt:prj`},
-			config: prjSource + `
-locals {
-  other = %[2]s
-  docs = [for name in [""] : {
-    doc    = file("${name}${%[1]s}.txt")
-    unused = local.other
-  }]
-}
-`,
-			wantRan:       []bool{true, false},
-			wantDependsOn: []string{"/mod/prj.txt"},
-		},
-		{
-			name:  "command next to a read in a template loop whose path needs another command",
-			files: []string{`f:mod/prj.txt:prj`},
-			config: prjSource + `
-locals {
-  docs = "%%{ for name in [""] }${file("${name}${%[1]s}.txt")}${%[2]s}%%{ endfor }"
-}
-`,
-			wantRan:       []bool{true, false},
-			wantDependsOn: []string{"/mod/prj.txt"},
-		},
-		{
-			// The value of an element is only evaluated if its key is
-			// known.
-			name:  "command that the key of a for expression that reads files depends on",
-			files: []string{`f:mod/prj.txt:prj`},
-			config: prjSource + `
-locals {
-  docs = { for name in ["prj"] : "${name}-${%[1]s}" => file("${name}.txt") if %[2]s != "" }
-}
-`,
-			wantRan:       []bool{true, true},
-			wantDependsOn: []string{"/mod/prj.txt"},
-		},
-		{
-			name:  "command in a variable of a template that the template does not use",
-			files: []string{`f:mod/static.tftpl:static`},
-			config: prjSource + `
-inputs = {
-  doc = templatefile("static.tftpl", { unused = %[1]s })
-}
-`,
-			wantRan:       []bool{false},
-			wantDependsOn: []string{"/mod/static.tftpl"},
-		},
-		{
-			name:  "command in a variable that a template reads a file with",
-			files: []string{`f:mod/name.tftpl:${file("${name}.txt")}`},
-			config: prjSource + `
-inputs = {
-  doc = templatefile("name.tftpl", { name = %[1]s })
-}
-`,
-			wantRan:       []bool{true},
-			wantDependsOn: []string{"/mod/name.tftpl", "/mod/prj.txt"},
-		},
-		{
-			// The variable of the for expression hides local, so the local
-			// is not evaluated.
-			name: "command of a local that the variable of a for expression in the source hides",
-			config: `locals {
-  unused = %[1]s
-}
-
-terraform {
-  source = "https://some.etc/${[for local in ["prj"] : local][0]}"
-}
-`,
-			wantRan: []bool{false},
-		},
-		{
-			name:  "command in a variable that a template passes to try before a read",
-			files: []string{`f:mod/try.tftpl:${try(name, file("fallback.txt"))}`},
-			config: prjSource + `
-inputs = {
-  doc = templatefile("try.tftpl", { name = %[1]s })
-}
-`,
-			wantRan:       []bool{true},
-			wantDependsOn: []string{"/mod/try.tftpl"},
-		},
-		{
-			name: "command in a for expression whose variable hides a configuration variable",
-			config: prjSource + `
-locals {
-  unused = %[1]s
-}
-
-inputs = {
-  docs = [for local in [1] : try(local.unused, file("fallback.txt"))]
-}
-`,
-			wantRan:       []bool{false},
-			wantDependsOn: []string{"/mod/fallback.txt"},
-		},
-		{
-			// The collection of a for expression is evaluated outside of the
-			// scope of its variables, even if they are named like variables of
-			// the configuration.
-			name: "command in the body of a for expression whose collection lists files",
-			config: prjSource + `
-locals {
-  dir = get_terragrunt_dir()
-}
-
-inputs = {
-  docs = [for local in fileset(local.dir, "*.hcl") : %[1]s]
-}
-`,
-			wantRan: []bool{false},
-		},
-		{
-			name: "command with the options of Terragrunt",
-			config: `terraform {
-  source = "https://some.etc/${%[1]s}"
-}
-
-dependencies {
-  paths = ["../${%[2]s}", "../${%[3]s}"]
-}
-`,
-			wantRan: []bool{true, true, true},
-		},
-		{
-			name: "commands of an exposed include that the source does not depend on",
-			root: `locals {
-  module = "prj"
-  unused = %[1]s
-}
-
-inputs = {
-  id = %[2]s
-}
-`,
-			config: includeRoot + `
-terraform {
-  source = "https://some.etc/${include.root.locals.module}"
-}
-`,
-			wantRan: []bool{false, false},
-		},
-		{
-			name: "command of an exposed include that the source depends on",
-			root: `locals {
-  unused = %[1]s
-}
-
-inputs = {
-  module = %[2]s
-  id     = %[3]s
-}
-`,
-			config: includeRoot + `
-terraform {
-  source = "https://some.etc/${include.root.inputs.module}"
-}
-`,
-			wantRan: []bool{false, true, true},
-		},
-		{
-			// The files that the read configuration reads are tracked without
-			// its values.
-			name: "commands of a configuration that is read and that no fact depends on",
-			root: `locals {
-  unused = %[1]s
-}
-
-inputs = {
-  id = %[2]s
-}
-`,
-			config: `terraform {
-  source = "https://some.etc/prj"
-}
-
-inputs = {
-  common = read_terragrunt_config(find_in_parent_folders("root.hcl"))
-}
-`,
-			wantRan: []bool{false, false},
-		},
-		{
-			name: "command in an argument of try before a read in a configuration that is read and that no fact depends on",
-			root: `locals {
-  doc = try(%[1]s, file("${get_terragrunt_dir()}/fallback.txt"))
-}
-`,
-			config: prjSource + `
-inputs = {
-  common = read_terragrunt_config(find_in_parent_folders("root.hcl"))
-}
-`,
-			wantRan:       []bool{false},
-			wantDependsOn: []string{"/root.hcl", "/fallback.txt"},
-		},
-		{
-			// The included file is read, so the command runs.
-			name: "command in the include of a configuration that is read and that no fact depends on",
-			files: []string{
-				`f:other/unit.hcl:include {
-  path = "${%[1]s}.hcl"
-}
-`,
-				`f:other/prj.hcl:locals {
-  doc = file("data.txt")
-}
-`,
-			},
-			config: prjSource + `
-inputs = {
-  other = read_terragrunt_config("../other/unit.hcl")
-}
-`,
-			wantRan:       []bool{true},
-			wantDependsOn: []string{"/other/unit.hcl", "/other/prj.hcl", "/other/data.txt"},
-		},
-		{
-			// A configuration that is read is evaluated as a whole.
-			name: "commands of a configuration that is read and that the source depends on",
-			root: `locals {
-  module = %[1]s
-}
-
-inputs = {
-  id = %[2]s
-}
-`,
-			config: `locals {
-  common = read_terragrunt_config(find_in_parent_folders("root.hcl"))
-}
-
-terraform {
-  source = "https://some.etc/${local.common.locals.module}"
-}
-`,
-			wantRan: []bool{true, true},
-		},
-		{
-			// Terragrunt keeps no output of a command without cache, so
-			// the same command with cache runs again, and its output may
-			// differ.
-			name: "command with cache that the path of a read file depends on and that a fact ran without cache",
-			config: `terraform {
-  source = "https://some.etc/${%[3]s}"
-}
-
-inputs = {
-  doc = file("${%[4]s}.txt")
-}
-`,
-			wantRan:       []bool{false, false, true},
-			wantDependsOn: []string{"/mod/prj.txt"},
-		},
-		{
-			name: "command with cache that the path of a read file depends on and that a fact ran with and without cache",
-			config: `terraform {
-  source = "https://some.etc/${%[4]s}${trimprefix(%[3]s, "prj")}"
-}
-
-inputs = {
-  doc = file("${%[4]s}.txt")
-}
-`,
-			wantRan:       []bool{false, false, true},
-			wantDependsOn: []string{"/mod/prj.txt"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			s := sandbox.New(t)
-
-			exe, err := os.Executable()
-			assert.NoError(t, err)
-
-			options := []string{`"--terragrunt-quiet", `, `"--terragrunt-global-cache", `, `"--terragrunt-no-cache", `}
-			var (
-				markers []string
-				calls   []any
-			)
-			for i := range 3 {
-				marker := filepath.Join(s.RootDir(), fmt.Sprintf("spy%d.ran", i))
-				markers = append(markers, marker)
-				calls = append(calls, fmt.Sprintf(`run_cmd(%s%q, %q, %q, "prj")`,
-					options[i], filepath.ToSlash(exe), spyCommand, filepath.ToSlash(marker)))
-			}
-			// The fourth call is the command of the third, with cache.
-			calls = append(calls, fmt.Sprintf(`run_cmd(%q, %q, %q, "prj")`,
-				filepath.ToSlash(exe), spyCommand, filepath.ToSlash(markers[2])))
-			// A configuration without a command has no verbs to format.
-			withCalls := func(config string) string {
-				if !strings.Contains(config, "%[") {
-					return config
-				}
-				return fmt.Sprintf(config, calls...)
-			}
-			layout := []string{`f:mod/terragrunt.hcl:` + withCalls(tc.config)}
-			if tc.root != "" {
-				layout = append(layout, `f:root.hcl:`+withCalls(tc.root))
-			}
-			for _, file := range tc.files {
-				layout = append(layout, withCalls(file))
-			}
-			s.BuildTree(layout)
-
-			modules, err := tg.ScanModules(s.RootDir(), project.NewPath("/"), true)
-			assert.NoError(t, err)
-			assert.EqualInts(t, 1, len(modules))
-			assert.EqualStrings(t, "https://some.etc/prj", modules[0].Source)
-
-			for i, want := range tc.wantRan {
-				_, err := os.Stat(markers[i])
-				assert.IsTrue(t, (err == nil) == want, "command %d ran: %t, want %t", i, err == nil, want)
-			}
-			mod := modules[0]
-			for _, file := range tc.wantDependsOn {
-				assert.IsTrue(t, slices.Contains(mod.DependsOn, project.NewPath(file)),
-					"the module does not depend on %s, only on %v", file, mod.DependsOn)
-			}
-			assert.EqualInts(t, tc.wantUndetermined, len(mod.UndeterminedReads),
-				"undetermined reads: %+v", mod.UndeterminedReads)
-			for _, read := range mod.UndeterminedReads {
-				assert.IsTrue(t, strings.Contains(read.Reason, tc.wantReason),
-					"the reason %q does not tell %q", read.Reason, tc.wantReason)
-			}
-		})
-	}
-}
-
 // A cycle is an error of a scan, which orders the modules. A module that is
 // loaded on its own is not compared with the others, so that the commands
 // that do not order Terragrunt modules work in a project with a cycle.
@@ -6184,24 +5423,20 @@ func TestExtractorLoadsModulesFromSeveralGoroutines(t *testing.T) {
 	const numModules = 20
 
 	s := sandbox.New(t)
-	exe, err := os.Executable()
-	assert.NoError(t, err)
-	marker := filepath.Join(s.RootDir(), "spy.ran")
-
 	layout := []string{
 		`f:common.hcl:locals {
   name = "prj"
 }
 `,
-		fmt.Sprintf(`f:root.hcl:locals {
+		`f:root.hcl:locals {
   common = read_terragrunt_config(find_in_parent_folders("common.hcl"))
-  name   = run_cmd("--terragrunt-global-cache", %q, %q, %q, "prj")
+  name   = "prj"
 }
 
 terraform {
   source = "https://some.etc/${local.common.locals.name}/${local.name}"
 }
-`, filepath.ToSlash(exe), spyCommand, filepath.ToSlash(marker)),
+`,
 	}
 	for i := range numModules {
 		layout = append(layout, fmt.Sprintf(`f:mod%d/terragrunt.hcl:include "root" {
@@ -6229,33 +5464,6 @@ terraform {
 		assert.EqualStrings(t, "https://some.etc/prj/prj", res.mod.Source)
 		assert.EqualInts(t, 2, len(res.mod.DependsOn))
 	}
-}
-
-// This test swaps os.Stdout and os.Stderr, so it must not run in parallel.
-func TestExtractorKeepsCommandOutputOffStdoutAndStderr(t *testing.T) {
-	const sentinel = "tg-output-sentinel"
-
-	s := sandbox.New(t)
-	exe, err := os.Executable()
-	assert.NoError(t, err)
-	marker := filepath.Join(s.RootDir(), "spy.ran")
-	s.BuildTree([]string{
-		fmt.Sprintf(`f:mod/terragrunt.hcl:terraform {
-  source = "https://some.etc/${run_cmd(%q, %q, %q, %q)}"
-}
-`, filepath.ToSlash(exe), spyCommand, filepath.ToSlash(marker), sentinel),
-	})
-
-	var modules tg.Modules
-	stdout, stderr := captureOutput(t, func() {
-		modules, err = tg.ScanModules(s.RootDir(), project.NewPath("/"), true)
-	})
-	assert.NoError(t, err)
-	assert.EqualInts(t, 1, len(modules))
-	assert.EqualStrings(t, "https://some.etc/"+sentinel, modules[0].Source)
-
-	assert.IsTrue(t, !strings.Contains(stdout, sentinel), "command output leaked to stdout: %q", stdout)
-	assert.IsTrue(t, !strings.Contains(stderr, sentinel), "command output leaked to stderr: %q", stderr)
 }
 
 // This test swaps printer.Stderr, so it must not run in parallel.
@@ -6430,32 +5638,6 @@ dependency "b" {
 	}
 }
 
-// captureOutput returns what fn writes to os.Stdout and os.Stderr.
-func captureOutput(t *testing.T, fn func()) (stdout, stderr string) {
-	t.Helper()
-
-	outR, outW, pipeErr := os.Pipe()
-	assert.NoError(t, pipeErr)
-	errR, errW, pipeErr := os.Pipe()
-	assert.NoError(t, pipeErr)
-
-	origStdout, origStderr := os.Stdout, os.Stderr
-	os.Stdout, os.Stderr = outW, errW
-	defer func() {
-		os.Stdout, os.Stderr = origStdout, origStderr
-	}()
-
-	outCh, errCh := make(chan string), make(chan string)
-	go func() { data, _ := io.ReadAll(outR); outCh <- string(data) }()
-	go func() { data, _ := io.ReadAll(errR); errCh <- string(data) }()
-
-	fn()
-
-	assert.NoError(t, outW.Close())
-	assert.NoError(t, errW.Close())
-	return <-outCh, <-errCh
-}
-
 func TestExtractorMakesAnAbsoluteSourceRelativeThroughSymlinks(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
@@ -6623,166 +5805,6 @@ include "other" {
 			}
 		})
 	}
-}
-
-// Terragrunt 1.2.4 reads a configuration again after a command creates or
-// replaces it. Older versions evaluate the configuration more than once,
-// and their first read already finds what the command wrote.
-func TestExtractorReadsAConfigurationThatACommandWrites(t *testing.T) {
-	t.Parallel()
-
-	exe, err := os.Executable()
-	assert.NoError(t, err)
-
-	type testcase struct {
-		name       string
-		existing   bool
-		read       string
-		wantSource string
-	}
-
-	for _, tc := range []testcase{
-		{
-			name:       "configuration that a command creates",
-			read:       `can(read_terragrunt_config("cfg.hcl"))`,
-			wantSource: "https://some.etc/prj-false-true",
-		},
-		{
-			name:       "configuration that a command replaces",
-			existing:   true,
-			read:       `try(read_terragrunt_config("cfg.hcl").locals.name, "none")`,
-			wantSource: "https://some.etc/prj-old-none",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			s := sandbox.NoGit(t, true)
-			// The spy writes an empty configuration. It runs after the
-			// first read, whose value it prints, and before the second.
-			cfg := filepath.Join(s.RootDir(), "app", "cfg.hcl")
-			layout := []string{
-				`f:app/terragrunt.hcl:locals {
-  before = ` + tc.read + `
-  create = run_cmd(` + fmt.Sprintf("%q, %q, %q", filepath.ToSlash(exe), spyCommand, filepath.ToSlash(cfg)) + `, "prj-${local.before}")
-  after  = "${local.create}-${` + tc.read + `}"
-}
-
-terraform {
-  source = "https://some.etc/${local.after}"
-}
-`,
-			}
-			if tc.existing {
-				layout = append(layout, `f:app/cfg.hcl:locals {
-  name = "old"
-}
-`)
-			}
-			s.BuildTree(layout)
-			mod, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
-			assert.NoError(t, err)
-			assert.IsTrue(t, isModule)
-			assert.EqualStrings(t, tc.wantSource, mod.Source)
-			assert.IsTrue(t, slices.Contains(mod.DependsOn, project.NewPath("/app/cfg.hcl")),
-				"the module does not depend on /app/cfg.hcl, only on %v", mod.DependsOn)
-		})
-	}
-}
-
-// The sweep runs a command without cache that the path of a read needs, as
-// Terragrunt runs it, and evaluates the for expression of the read again to
-// tell if it skipped the read. That evaluation must not run the command
-// again: Terragrunt runs it for each evaluation of the configuration, and
-// the extractor evaluates the expression once.
-func TestExtractorRunsACommandWithoutCacheOnceForASweptLoop(t *testing.T) {
-	t.Parallel()
-
-	exe, err := os.Executable()
-	assert.NoError(t, err)
-	s := sandbox.NoGit(t, true)
-	counter := filepath.Join(s.RootDir(), "counter")
-	s.BuildTree([]string{
-		`f:app/terragrunt.hcl:` + prjSource + `
-locals {
-  files = [for f in split(",", run_cmd("--terragrunt-no-cache", ` +
-			fmt.Sprintf("%q, %q, %q", filepath.ToSlash(exe), countSpyCommand, filepath.ToSlash(counter)) +
-			`, "a.txt,b.txt")) : file(f) if get_working_dir() != ""]
-}
-`,
-		`f:app/a.txt:a`,
-		`f:app/b.txt:b`,
-	})
-	mod, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
-	assert.NoError(t, err)
-	assert.IsTrue(t, isModule)
-	// The condition is not known, so the read is not determined.
-	assert.EqualInts(t, 1, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
-
-	runs, err := os.ReadFile(counter)
-	assert.NoError(t, err)
-	assert.EqualInts(t, 1, strings.Count(string(runs), "ran"), "the runs of the command")
-}
-
-// A configuration that reads itself through a command that rewrites it is
-// a cycle: Terragrunt 1.2.4 fails on it, so that try catches it, and
-// Terragrunt 0.91.3 and 1.0.0 do not stop. Each sweep of the configuration
-// runs the command, which leaves another version of the file to sweep, so
-// the sweep reads a file version that changes again at most once more, and
-// the further reads are not determined.
-func TestExtractorStopsSweepingAConfigurationThatACommandKeepsChanging(t *testing.T) {
-	t.Parallel()
-
-	exe, err := os.Executable()
-	assert.NoError(t, err)
-	s := sandbox.NoGit(t, true)
-	cfg := filepath.Join(s.RootDir(), "app", "cfg.hcl")
-	s.BuildTree([]string{
-		`f:app/terragrunt.hcl:locals {
-  cfg = try(read_terragrunt_config("cfg.hcl"), "none")
-}
-
-terraform {
-  source = "https://some.etc/${try(local.cfg.locals.name, local.cfg)}"
-}
-`,
-		`f:app/cfg.hcl:locals {
-  c = read_terragrunt_config(run_cmd("--terragrunt-no-cache", ` +
-			fmt.Sprintf("%q, %q, %q", filepath.ToSlash(exe), rewriteSpyCommand, filepath.ToSlash(cfg)) + `))
-}
-`,
-	})
-
-	type result struct {
-		mod      *tg.Module
-		isModule bool
-		err      error
-	}
-	done := make(chan result, 1)
-	go func() {
-		mod, isModule, err := tg.LoadModule(s.RootDir(), project.NewPath("/app"), "terragrunt.hcl", true)
-		done <- result{mod, isModule, err}
-	}()
-	var res result
-	finished := false
-	select {
-	case res = <-done:
-		finished = true
-	case <-time.After(time.Minute):
-	}
-	assert.IsTrue(t, finished, "loading the module does not finish")
-	assert.NoError(t, res.err)
-	assert.IsTrue(t, res.isModule)
-	assert.EqualStrings(t, "https://some.etc/none", res.mod.Source)
-	assert.IsTrue(t, slices.Contains(res.mod.DependsOn, project.NewPath("/app/cfg.hcl")),
-		"the module does not depend on /app/cfg.hcl, only on %v", res.mod.DependsOn)
-	assert.EqualInts(t, 1, len(res.mod.UndeterminedReads), "undetermined reads: %+v", res.mod.UndeterminedReads)
-
-	content, err := os.ReadFile(cfg)
-	assert.NoError(t, err)
-	// The command runs a few times, not once for each version that it
-	// writes.
-	runs := strings.Count(string(content), "# rewritten")
-	assert.IsTrue(t, runs <= 5, "the command ran %d times", runs)
 }
 
 // An included file evaluates the variable feature with its own feature
@@ -6980,3 +6002,23 @@ terraform {
 	assert.EqualStrings(t, "/other.hcl,/path.hcl,/root-b.hcl,/x-o.tfvars", strings.Join(mod.DependsOn.Strings(), ","))
 	assert.EqualInts(t, 0, len(mod.UndeterminedReads), "undetermined reads: %+v", mod.UndeterminedReads)
 }
+
+// unsupported returns the reason why a fact is not known that uses what
+// change detection does not support yet.
+func unsupported(what, fact string) string {
+	return what + " is not yet supported in change detection (used in " + fact + "). " +
+		"If you need it, please open an issue at https://github.com/terramate-io/terramate/issues " +
+		"explaining your use case."
+}
+
+// unsupportedRead returns the reason why the path of a read is not known
+// that uses what change detection does not support yet.
+func unsupportedRead(what string) string {
+	return unsupported(what, "a read path")
+}
+
+// unsupportedGlob is the reason why the files that mark_glob_as_read marks
+// as read are not known, wherever it is called.
+const unsupportedGlob = "mark_glob_as_read() is not yet supported in change detection. " +
+	"If you need it, please open an issue at https://github.com/terramate-io/terramate/issues " +
+	"explaining your use case."

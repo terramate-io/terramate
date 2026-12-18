@@ -116,8 +116,8 @@ inputs = {
 			},
 		},
 		{
-			// A file whose path Terramate cannot determine is not tracked,
-			// as before Terramate read Terragrunt configurations itself.
+			// Whether a file whose path Terramate cannot determine changed
+			// is not known, so the module fails change detection.
 			name: "module that reads a file whose path cannot be determined",
 			layout: []string{
 				`f:shared.txt:content`,
@@ -127,10 +127,16 @@ inputs = {
 				).String(),
 			},
 			change: "data/123456789012.txt",
-			want:   RunExpected{},
+			want: RunExpected{
+				Status: 1,
+				StderrRegex: regexp.QuoteMeta("a/terragrunt.hcl:10,9-41: listing changed stacks error: " +
+					"checking if Terragrunt module changes: " +
+					"cannot determine the path of a file that a Terragrunt module reads: module /a: " +
+					"get_working_dir() is not yet supported in change detection"),
+			},
 		},
 		{
-			// The files whose paths it can determine are tracked.
+			// It fails even if a file whose path it can determine changed.
 			name: "module that reads a file whose path cannot be determined and a file that changed",
 			layout: []string{
 				`f:shared.txt:content`,
@@ -141,7 +147,11 @@ inputs = {
 			},
 			change: "shared.txt",
 			want: RunExpected{
-				Stdout: nljoin("a"),
+				Status: 1,
+				StderrRegex: regexp.QuoteMeta("a/terragrunt.hcl:10,9-41: listing changed stacks error: " +
+					"checking if Terragrunt module changes: " +
+					"cannot determine the path of a file that a Terragrunt module reads: module /a: " +
+					"get_working_dir() is not yet supported in change detection"),
 			},
 		},
 		{
@@ -317,26 +327,16 @@ locals {
 	}
 }
 
-// A file whose path needs the output of a command is tracked, as before
-// Terramate read Terragrunt configurations itself: the command runs, also
-// when no other fact needs it.
+// Terramate does not run commands, so a file whose path needs the output of
+// a command cannot be determined, which fails change detection. v0.17.4 and
+// v0.18.0-rc1 ran the command.
 func TestListChangedTerragruntStacksReadingAFileThatACommandNames(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		change string
-		want   RunExpected
-	}{
-		{change: "data/prod.txt", want: RunExpected{Stdout: nljoin("a")}},
-		{change: "data/dev.txt", want: RunExpected{}},
-	} {
-		t.Run(tc.change, func(t *testing.T) {
-			t.Parallel()
-
-			s := sandbox.New(t)
-			s.BuildTree([]string{
-				"s:a",
-				`f:a/terragrunt.hcl:terraform {
+	s := sandbox.New(t)
+	s.BuildTree([]string{
+		"s:a",
+		`f:a/terragrunt.hcl:terraform {
   source = "github.com/some/repo"
 }
 
@@ -345,19 +345,20 @@ locals {
   data = file("../data/${local.name}.txt")
 }
 `,
-				"f:data/prod.txt:prod",
-				"f:data/dev.txt:dev",
-			})
-			s.Git().CommitAll("create the stack")
-			s.Git().Push("main")
-			s.Git().CheckoutNew("change")
-			test.WriteFile(t, s.RootDir(), tc.change, "changed")
-			s.Git().CommitAll("change a file")
+		"f:data/prod.txt:prod",
+	})
+	s.Git().CommitAll("create the stack")
+	s.Git().Push("main")
+	s.Git().CheckoutNew("change")
+	test.WriteFile(t, s.RootDir(), "data/prod.txt", "changed")
+	s.Git().CommitAll("change a file")
 
-			cli := NewCLI(t, s.RootDir(), envWithoutAWSCredentials(t)...)
-			AssertRunResult(t, cli.Run("list", "--changed"), tc.want)
-		})
-	}
+	cli := NewCLI(t, s.RootDir(), envWithoutAWSCredentials(t)...)
+	AssertRunResult(t, cli.Run("list", "--changed"), RunExpected{
+		Status: 1,
+		StderrRegex: regexp.QuoteMeta("module /a: run_cmd() is not yet supported in change detection " +
+			"(used in a read path)"),
+	})
 }
 
 // A Terragrunt module whose relative local source is not a directory fails
@@ -474,88 +475,10 @@ func TestListChangedTerragruntStacksWithMissingSource(t *testing.T) {
 	}
 }
 
-// Terramate loads a Terragrunt module with an empty command line, as the
-// embedded Terragrunt library did: get_terraform_command() returns "" and
-// get_terraform_cli_args() returns []. A source built from them is known, so
-// the module changes with the files of that source only.
-func TestListChangedTerragruntStacksWithASourceFromTheCommandLine(t *testing.T) {
-	t.Parallel()
-
-	type testcase struct {
-		name   string
-		change string
-		args   []string
-		want   RunExpected
-	}
-	for _, tc := range []testcase{
-		{
-			name:   "unrelated change",
-			change: "other.txt",
-		},
-		{
-			name:   "change of the module of another stack",
-			change: "modules/vpc/main.tf",
-			want:   RunExpected{Stdout: nljoin("a", "b", "d")},
-		},
-		{
-			name:   "change of a module that only the command would select",
-			change: "modules/plan/main.tf",
-			want:   RunExpected{Stdout: nljoin("a", "d")},
-		},
-		{
-			name:   "dependents",
-			change: "other.txt",
-			args:   []string{"--include-all-dependents"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			s := sandbox.New(t)
-			s.BuildTree([]string{
-				`f:a/terragrunt.hcl:terraform {
-  source = "../modules//${get_terraform_command()}"
-}
-`,
-				`f:b/terragrunt.hcl:` + Block("terraform",
-					Str("source", "../modules/vpc"),
-				).String(),
-				`f:c/terragrunt.hcl:` + Doc(
-					Block("terraform",
-						Str("source", "github.com/some/repo"),
-					),
-					Block("dependency",
-						Labels("a"),
-						Str("config_path", "../a"),
-					),
-				).String(),
-				`f:d/terragrunt.hcl:terraform {
-  source = "../modules//${join("", get_terraform_cli_args())}"
-}
-`,
-				`f:modules/plan/main.tf:# plan`,
-				`f:modules/vpc/main.tf:# vpc`,
-			})
-
-			cli := NewCLI(t, s.RootDir(), envWithoutAWSCredentials(t)...)
-			AssertRunResult(t, cli.Run("create", "--all-terragrunt"), RunExpected{
-				Stdout: nljoin("Created stack /a", "Created stack /b", "Created stack /c", "Created stack /d"),
-			})
-
-			s.Git().CommitAll("create the stacks")
-			s.Git().Push("main")
-			s.Git().CheckoutNew("change")
-			test.WriteFile(t, s.RootDir(), tc.change, "changed")
-			s.Git().CommitAll("change a file")
-
-			AssertRunResult(t, cli.Run(append([]string{"list", "--changed"}, tc.args...)...), tc.want)
-		})
-	}
-}
-
 // A Terragrunt module whose source Terramate cannot determine, as one built
-// from the outputs of a dependency, is an error, as it was for the embedded
-// Terragrunt library: creating the stacks and change detection fail.
+// from the outputs of a dependency, is an error in change detection, as it
+// was for the embedded Terragrunt library. Creating the stacks does not need
+// the source.
 func TestListChangedTerragruntStacksWithUnknownSource(t *testing.T) {
 	t.Parallel()
 
@@ -578,13 +501,14 @@ terraform {
 	})
 
 	cli := NewCLI(t, s.RootDir(), envWithoutAWSCredentials(t)...)
-	const reason = `cannot determine terraform.source: the outputs and inputs of a dependency are not known to Terramate`
+	reason := regexp.QuoteMeta(`dependency.b.outputs is not yet supported in change detection (used in terraform.source)`)
 	AssertRunResult(t, cli.Run("create", "--all-terragrunt"), RunExpected{
-		Status:      1,
-		StderrRegex: reason,
+		Stdout: nljoin(
+			"Created stack /a",
+			"Created stack /b",
+		),
 	})
 
-	s.BuildTree([]string{`s:a`, `s:b`})
 	s.Git().CommitAll("create the stacks")
 	s.Git().Push("main")
 	s.Git().CheckoutNew("change")
@@ -648,6 +572,42 @@ func TestListChangedTerragruntStacksWithDependencyCycle(t *testing.T) {
 		Status:      1,
 		StderrRegex: "Found a dependency cycle between modules",
 	})
+}
+
+// The dependency filters fail on a dependency whose path is not known. The
+// error names the place in the configuration by its project path.
+func TestListTerragruntDependencyWhosePathIsNotKnown(t *testing.T) {
+	t.Parallel()
+
+	s := sandbox.New(t)
+	s.BuildTree([]string{
+		`s:a`,
+		`s:b`,
+		`f:a/terragrunt.hcl:` + Doc(
+			Block("terraform",
+				Str("source", "github.com/some/repo"),
+			),
+			Block("dependency",
+				Labels("b"),
+				Expr("config_path", `"../b${get_terraform_command()}"`),
+			),
+		).String(),
+		`f:b/terragrunt.hcl:` + Doc(
+			Block("terraform",
+				Str("source", "github.com/some/repo"),
+			),
+		).String(),
+	})
+
+	cli := NewCLI(t, s.RootDir())
+	res := cli.Run("list", "--include-all-dependencies")
+	AssertRunResult(t, res, RunExpected{
+		Status: 1,
+		StderrRegex: regexp.QuoteMeta("dependencies of stack /a: /a/terragrunt.hcl:") +
+			".*" + regexp.QuoteMeta("get_terraform_command() is not yet supported"),
+	})
+	assert.IsTrue(t, !strings.Contains(res.Stderr, s.RootDir()),
+		"the error has a path of the host: %s", res.Stderr)
 }
 
 // A Terragrunt module can read a directory through a symbolic link. Change
@@ -887,20 +847,6 @@ terraform {
 `
 	const incompleteWarning = `Terragrunt file .* is an incomplete root module`
 
-	// The command prints "<stack>: <value>" of a variable, and nothing if it
-	// is not set. Its output is a part of the source, so it runs.
-	const command = `run_cmd("--terragrunt-quiet", "HELPER", "env", "ROOTDIR", "TM_TEST_TG_DATA")`
-	const commandConfig = `
-locals {
-  data = coalesce(replace(` + command + `, "/^.*: /", ""), "dev")
-  file = file("../data/${local.data}.txt")
-}
-
-terraform {
-  source = "github.com/some/repo//${local.data}"
-}
-`
-
 	// includedConfig is a configuration that finds no file in the
 	// environment of Terramate, and that another module includes.
 	const includedConfig = `
@@ -950,10 +896,6 @@ terraform {
 
 		// warning is a warning that the command prints.
 		warning string
-
-		// pathHelper tells if HELPER is the name of a copy of the helper
-		// that only BINDIR, the PATH of run.env, has.
-		pathHelper bool
 	}{
 		{
 			name:   "file that run.env selects",
@@ -1105,36 +1047,6 @@ terraform {
 			wantErr: `include/missing.hcl`,
 		},
 		{
-			name:   "file that a command selects with a variable of run.env",
-			config: commandConfig,
-			change: "data/prod.txt",
-			want:   []string{"app"},
-		},
-		{
-			name:   "file that a command does not select with a variable of run.env",
-			config: commandConfig,
-			change: "data/dev.txt",
-		},
-		{
-			name:   "file that a command in the PATH of run.env selects",
-			config: commandConfig,
-			runEnv: `PATH = "BINDIR"
-        TM_TEST_TG_DATA = "prod"`,
-			change:     "data/prod.txt",
-			want:       []string{"app"},
-			pathHelper: true,
-		},
-		{
-			// Terramate does not find the command in its own PATH, and
-			// does not mark the stack as changed: Terragrunt finds it.
-			name:   "file that a command in the PATH of run.env does not select",
-			config: commandConfig,
-			runEnv: `PATH = "BINDIR"
-        TM_TEST_TG_DATA = "prod"`,
-			change:     "data/dev.txt",
-			pathHelper: true,
-		},
-		{
 			name:    "file that feature flags of the command would select in an include that run.env selects",
 			config:  includeConfig("none", source),
 			runEnv:  `TM_TEST_TG_INCLUDE = "features"`,
@@ -1158,26 +1070,10 @@ terraform {
 			if config == "" {
 				config = tgConfig
 			}
-			helper := filepath.ToSlash(HelperPath)
-			bindir := t.TempDir()
-			if tc.pathHelper {
-				const name = "tm-test-tg-path-helper"
-				helper = name
-				exe, err := os.ReadFile(HelperPath)
-				assert.NoError(t, err)
-				assert.NoError(t, os.WriteFile(filepath.Join(bindir, name+filepath.Ext(HelperPath)), exe, 0o700))
-			}
-			replacer := strings.NewReplacer(
-				"HELPER", helper,
-				"ROOTDIR", filepath.ToSlash(s.RootDir()),
-				"BINDIR", filepath.ToSlash(bindir),
-			)
-			config = replacer.Replace(config)
 			env := tc.runEnv
 			if env == "" {
 				env = runEnv
 			}
-			env = replacer.Replace(env)
 			layout := append([]string{
 				"s:app",
 				"f:app/terragrunt.hcl:" + config,

@@ -27,8 +27,12 @@ const (
 	funcReadTfvarsFile       = "read_tfvars_file"
 	funcSopsDecryptFile      = "sops_decrypt_file"
 	funcMarkAsRead           = "mark_as_read"
-	funcMarkGlobAsRead       = "mark_glob_as_read"
 )
+
+// funcMarkGlobAsRead is the function of Terragrunt that marks the files that
+// a glob selects as read. Change detection does not support it yet, wherever
+// a configuration calls it.
+const funcMarkGlobAsRead = "mark_glob_as_read"
 
 // The OpenTofu functions that catch the errors of their arguments.
 const (
@@ -42,10 +46,6 @@ const funcFileset = "fileset"
 
 // funcPathexpand is the OpenTofu function that expands ~ in a path.
 const funcPathexpand = "pathexpand"
-
-// globBoundaryFlag is the option of mark_glob_as_read that sets the
-// directory that the pattern must stay in.
-const globBoundaryFlag = "--terragrunt-boundary"
 
 // tofuReadFuncs are the OpenTofu functions that read files. The path is
 // their first argument. fileset joins its second argument to it.
@@ -72,7 +72,6 @@ var trackedFuncs = func() map[string]int {
 		funcReadTfvarsFile:       1,
 		funcSopsDecryptFile:      1,
 		funcMarkAsRead:           1,
-		funcMarkGlobAsRead:       3,
 	}
 	for _, name := range tofuReadFuncs {
 		funcs[name] = 1
@@ -108,12 +107,6 @@ func (s *scope) record(name string, args []cty.Value) bool {
 		if !args[i].IsKnown() {
 			return false
 		}
-	}
-	if name == funcMarkGlobAsRead {
-		if pattern, ok := globPattern(args); ok {
-			s.run.read(globDir(resolvePath(filepath.Dir(s.cfgPath), pattern)))
-		}
-		return true
 	}
 	if len(args) == 0 {
 		return true
@@ -269,28 +262,6 @@ func (s *scope) expandHomeArg(args []cty.Value) []cty.Value {
 	args = slices.Clone(args)
 	args[0] = cty.StringVal(expanded).WithMarks(marks)
 	return args
-}
-
-// globPattern returns the pattern that mark_glob_as_read is called with.
-func globPattern(args []cty.Value) (string, bool) {
-	var params []string
-	for _, arg := range args {
-		param, ok := asString(arg)
-		if !ok {
-			return "", false
-		}
-		params = append(params, param)
-	}
-	switch {
-	case len(params) > 1 && params[0] == globBoundaryFlag:
-		params = params[2:]
-	case len(params) > 0 && strings.HasPrefix(params[0], globBoundaryFlag+"="):
-		params = params[1:]
-	}
-	if len(params) != 1 {
-		return "", false
-	}
-	return params[0], true
 }
 
 // globDir returns the directory that all matches of the glob pattern are in.

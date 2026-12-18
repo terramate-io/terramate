@@ -31,6 +31,10 @@ type file struct {
 	// reads are the calls to the functions that read or locate files.
 	reads []readCall
 
+	// globReads are the calls to mark_glob_as_read, wherever they are,
+	// except in the attribute inputs, where Terramate ignores them.
+	globReads []*hclsyntax.FunctionCallExpr
+
 	// calls are the names of all functions that the file calls.
 	calls map[string]struct{}
 
@@ -162,7 +166,7 @@ func parseFile(path string) (*file, error) {
 	}
 
 	for _, attr := range body.Attributes {
-		f.collectAttrReads(attr, evaluatedToLoad(attr.Name))
+		f.collectAttrReads(attr, evaluatedToLoad(attr.Name), attr.Name == attrInputs)
 	}
 	for _, block := range body.Blocks {
 		f.collectReads(block.Body, evaluatedToLoad(block.Type))
@@ -178,17 +182,23 @@ func parseFile(path string) (*file, error) {
 // Terragrunt evaluates the block to load the configuration.
 func (f *file) collectReads(body *hclsyntax.Body, loads bool) {
 	for _, attr := range body.Attributes {
-		f.collectAttrReads(attr, loads)
+		f.collectAttrReads(attr, loads, false)
 	}
 	for _, block := range body.Blocks {
 		f.collectReads(block.Body, loads)
 	}
 }
 
-// collectAttrReads does what collectReads does for an attribute.
-func (f *file) collectAttrReads(attr *hclsyntax.Attribute, loads bool) {
-	_ = hclsyntax.Walk(attr.Expr, &readCollector{file: f, attr: attr.Expr, loads: loads})
+// collectAttrReads does what collectReads does for an attribute. inInputs
+// tells that the attribute is inputs: its calls to mark_glob_as_read are
+// not collected.
+func (f *file) collectAttrReads(attr *hclsyntax.Attribute, loads, inInputs bool) {
+	_ = hclsyntax.Walk(attr.Expr, &readCollector{file: f, attr: attr.Expr, loads: loads, inInputs: inInputs})
 }
+
+// attrInputs is the attribute of a configuration with the inputs of the
+// module, which Terragrunt passes to OpenTofu and Terraform when it runs.
+const attrInputs = "inputs"
 
 // readCollector collects the function calls of the expression of an
 // attribute.
@@ -196,6 +206,10 @@ type readCollector struct {
 	file  *file
 	attr  hclsyntax.Expression
 	loads bool
+
+	// inInputs is set when the expression is the one of the attribute
+	// inputs.
+	inInputs bool
 
 	// fors are the for expressions around the node that is visited.
 	fors []*hclsyntax.ForExpr
@@ -214,6 +228,9 @@ func (c *readCollector) Enter(node hclsyntax.Node) hcl.Diagnostics {
 		c.fors = append(c.fors, node)
 	case *hclsyntax.FunctionCallExpr:
 		c.file.calls[node.Name] = struct{}{}
+		if node.Name == funcMarkGlobAsRead && !c.inInputs {
+			c.file.globReads = append(c.file.globReads, node)
+		}
 		if isTry(node) {
 			c.tries = append(c.tries, node)
 			if c.tryFors == nil {

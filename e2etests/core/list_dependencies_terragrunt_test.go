@@ -4,6 +4,7 @@
 package core_test
 
 import (
+	"regexp"
 	"testing"
 
 	. "github.com/terramate-io/terramate/e2etests/internal/runner"
@@ -286,8 +287,8 @@ func TestListTerragruntDependenciesPathsDoNotWidenScope(t *testing.T) {
 func TestListTerragruntDependencyFiltersWithUnknownDependencies(t *testing.T) {
 	t.Parallel()
 
-	const reason = "cannot determine dependency.unknown.config_path: " +
-		"the working directory of Terragrunt is only known when Terragrunt runs"
+	reason := regexp.QuoteMeta("get_working_dir() is not yet supported in change detection " +
+		"(used in dependency.unknown.config_path)")
 
 	s := sandbox.New(t)
 	s.BuildTree([]string{

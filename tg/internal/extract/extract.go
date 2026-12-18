@@ -84,11 +84,6 @@ type Facts struct {
 	// Env are the environment variables that the configuration looks up.
 	// In another environment, the facts can differ.
 	Env []string
-
-	// RunsCommands tells if the configuration runs commands with run_cmd.
-	// The environment variables that a command reads are not known, so
-	// the facts can differ in any other environment.
-	RunsCommands bool
 }
 
 // ErrUndetermined is the kind of error of a value that a fact needs and
@@ -105,35 +100,15 @@ type Env struct {
 	// process.
 	LookupEnv func(name string) (string, bool, error)
 
-	// Vars returns the variables that are set in addition to the ones of
-	// the process, or instead of them, for the commands of run_cmd, which
-	// can read any variable. If it is nil, there are none.
-	Vars func() (map[string]string, error)
-
 	// Features are the values of FeatureFlagOption, each a single
 	// NAME=VALUE. A flag that they set wins over the value of TG_FEATURE
 	// and TERRAGRUNT_FEATURE, which are looked up all the same.
 	Features []string
 
-	// CommandLine is the command line of Terragrunt, if it is known. If it
-	// is nil, the command and its arguments are not known, as they are only
-	// known when Terragrunt runs, and the --source flag is the one that the
-	// environment sets.
-	CommandLine *CommandLine
-}
-
-// CommandLine is the command line of Terragrunt, as the functions
-// get_terraform_command, get_terraform_cli_args and
-// get_terragrunt_source_cli_flag return it.
-type CommandLine struct {
-	// Command is the command that Terragrunt runs, e.g. plan.
-	Command string
-
-	// Args are the arguments of the command.
-	Args []string
-
-	// SourceFlag is the value of the --source flag.
-	SourceFlag string
+	// CreateStacks tells that the configuration is read to create the
+	// stacks of the modules, not for change detection. The errors of what
+	// is not supported yet then do not name change detection.
+	CreateStacks bool
 }
 
 // Undetermined is a read whose path could not be determined.
@@ -151,7 +126,6 @@ type Extractor struct {
 	files     sync.Map // path -> *fileEntry
 	tofuFuncs sync.Map // directory -> *hcl.EvalContext
 	repoRoots sync.Map // directory -> string
-	cmds      cmdCache
 	aws       awsCache
 }
 
@@ -185,6 +159,11 @@ func (x *Extractor) LoadWithEnv(cfgfile string, env Env) (*Facts, error) {
 	if r != nil && r.envErr != nil {
 		return nil, r.envErr
 	}
+	if errors.IsKind(err, ErrUndetermined) {
+		// The error tells what cannot be determined and why, so the kind
+		// would only repeat it.
+		err = failure(err)
+	}
 	return facts, err
 }
 
@@ -204,7 +183,6 @@ func (x *Extractor) load(cfgfile string, env Env) (*Facts, *run, error) {
 		readConfigs: map[string]*readConfig{},
 		env:         env,
 		envLookups:  map[string]struct{}{},
-		cmdResults:  map[string]cmdResult{},
 		awsResults:  map[string]awsResult{},
 	}
 	child := r.newScope(f, cfgfile)
@@ -291,7 +269,7 @@ func (x *Extractor) load(cfgfile string, env Env) (*Facts, *run, error) {
 	}
 
 	// The facts are complete. What the sweep evaluates is only used to find
-	// the files that are read, so it runs no commands.
+	// the files that are read, so it makes no calls to AWS.
 	r.sweeping = true
 	if err := child.checkValues(); err != nil {
 		return nil, r, err
@@ -315,7 +293,6 @@ func (x *Extractor) load(cfgfile string, env Env) (*Facts, *run, error) {
 	facts.Reads = sweep(false)
 	facts.Absent = r.sortedAbsent()
 	facts.Env = sortedKeys(r.envLookups)
-	facts.RunsCommands = r.runsCommands
 	facts.Undetermined = r.undetermined
 	sortUndetermined(facts.Undetermined)
 	return facts, r, nil
@@ -364,29 +341,13 @@ type run struct {
 	// configuration are swept.
 	sweeping bool
 
-	// sweepCommands is set while the sweep determines a read whose path
-	// needs the output of a command, which the sweep then runs, or the AWS
-	// identity, which the sweep then asks AWS for.
-	sweepCommands bool
+	// sweepAWSCalls is set while the sweep determines a read whose path
+	// needs the AWS identity, which the sweep then asks AWS for.
+	sweepAWSCalls bool
 
-	// skippedCommands counts the evaluations whose value depends on a
-	// command that the sweep did not run, or on a call to AWS that it did
-	// not make.
-	skippedCommands int
-
-	// rootCmdResults are the results of the commands without cache that
-	// the sweep ran to evaluate an expression, by their cache key.
-	rootCmdResults map[string]cmdResult
-
-	// replayCommands is set while the sweep evaluates the loops of an
-	// expression again, to tell if they skipped reads. A command without
-	// cache then gives the result of rootCmdResults, and does not run
-	// again: Terragrunt ran it once for the expression.
-	replayCommands bool
-
-	// cmdResults are the results of the commands that run_cmd ran for the
-	// facts with cache, by their cache key.
-	cmdResults map[string]cmdResult
+	// skippedAWSCalls counts the evaluations whose value depends on a call
+	// to AWS that the sweep did not make.
+	skippedAWSCalls int
 
 	// awsResults are the results of the calls to AWS that the facts made,
 	// by the call.
@@ -406,17 +367,8 @@ type run struct {
 	// with.
 	envErr error
 
-	// runsCommands tells if a command ran for the facts.
-	runsCommands bool
-
 	// unit evaluates the configuration being loaded.
 	unit *scope
-}
-
-// cmdResult is the result of a command that run_cmd ran.
-type cmdResult struct {
-	out string
-	err error
 }
 
 // lookupEnv returns the environment variable that Terragrunt sees, and
@@ -433,19 +385,6 @@ func (r *run) lookupEnv(name string) (string, bool) {
 		return "", false
 	}
 	return val, ok
-}
-
-// vars returns the variables that the environment that Terragrunt runs
-// with sets in addition to the ones of the process, or instead of them.
-func (r *run) vars() (map[string]string, error) {
-	if r.env.Vars == nil {
-		return nil, nil
-	}
-	vars, err := r.env.Vars()
-	if err != nil {
-		r.failEnv(err)
-	}
-	return vars, err
 }
 
 // failEnv records that the environment cannot be evaluated. The load fails
@@ -540,45 +479,59 @@ func (r *run) addUndeterminedErr(err error) {
 }
 
 // stale tells if a value that is kept, whose value is not known for the
-// given reasons, must be evaluated again: it depends on a command or a call
-// to AWS that the sweep skipped, and the sweep now runs commands.
+// given reasons, must be evaluated again: it depends on a call to AWS that
+// the sweep skipped, and the sweep now calls AWS.
 func (r *run) stale(reasons []string) bool {
-	return r.sweepCommands && skippedCall(reasons)
+	return r.sweepAWSCalls && skippedCall(reasons)
 }
 
 // skippedCall tells if a value is not known for the given reasons because
-// the sweep did not run a command or call AWS for it.
+// the sweep did not call AWS for it.
 func skippedCall(reasons []string) bool {
-	return slices.Contains(reasons, reasonNoCommand) || slices.Contains(reasons, reasonNoAWSCall)
+	return slices.Contains(reasons, reasonNoAWSCall)
 }
 
 // sweepRead records the paths of a read at rng with determine, which tells
-// if it determined them, and why not. The sweep runs no commands, but if a
-// path needs the output of one, determine runs again with the commands run,
-// as Terragrunt runs them. If the paths are still not known, the read is
+// if it determined them, and why not. The sweep does not call AWS, but if a
+// path needs the AWS identity, determine runs again with the calls made, as
+// Terragrunt makes them. If the paths are still not known, the read is
 // undetermined.
 func (r *run) sweepRead(rng hcl.Range, determine func() (bool, []string)) {
-	skipped := r.skippedCommands
+	skipped := r.skippedAWSCalls
 	ok, reasons := determine()
-	if !ok && !r.sweepCommands && r.skippedCommands > skipped {
-		r.sweepCommands = true
+	if !ok && !r.sweepAWSCalls && r.skippedAWSCalls > skipped {
+		r.sweepAWSCalls = true
 		ok, reasons = determine()
-		r.sweepCommands = false
+		r.sweepAWSCalls = false
 	}
 	if !ok {
 		r.addUndetermined(rng, reasons)
 	}
 }
 
+// readFact is the fact that an undetermined read cannot determine.
+const readFact = "a read path"
+
+// addUndetermined records that the reads at rng cannot be determined for
+// the given reasons.
 func (r *run) addUndetermined(rng hcl.Range, reasons []string) {
+	reason, ok := r.explainUnsupported(readFact, reasons)
+	if !ok {
+		reason = strings.Join(unique(reasons), "; ")
+	}
+	if reason == "" {
+		reason = "the path is not known"
+	}
+	r.addUndeterminedReason(rng, reason)
+}
+
+// addUndeterminedReason records that the reads at rng cannot be determined
+// for the reason, unless the reads there are already recorded.
+func (r *run) addUndeterminedReason(rng hcl.Range, reason string) {
 	for _, u := range r.undetermined {
 		if u.Range == rng {
 			return
 		}
-	}
-	reason := strings.Join(unique(reasons), "; ")
-	if reason == "" {
-		reason = "the path is not known"
 	}
 	r.undetermined = append(r.undetermined, Undetermined{Range: rng, Reason: reason})
 }
@@ -667,6 +620,50 @@ type local struct {
 // reasonDependency is why the values of a dependency block are not known.
 const reasonDependency = "the outputs and inputs of a dependency are not known to Terramate"
 
+// notSupported ends the reason of a value that is not known because change
+// detection does not support what it is computed with yet.
+const notSupported = " is not yet supported" + inChangeDetection
+
+// inChangeDetection ends notSupported. The errors of a configuration that is
+// read to create stacks leave it out.
+const inChangeDetection = " in change detection"
+
+// issuesURL is where users ask for what change detection does not support.
+const issuesURL = "https://github.com/terramate-io/terramate/issues"
+
+// unsupportedReason returns the reason of a value that is not known because
+// change detection does not support what, e.g. a function, yet.
+func unsupportedReason(what string) string {
+	return what + notSupported
+}
+
+// unsupportedCall returns the message of a call of the function name, which
+// change detection does not support yet wherever the call is: it asks the
+// user to tell what they need it for.
+func unsupportedCall(name string) string {
+	return fmt.Sprintf("%s. If you need it, please open an issue at %s explaining your use case.",
+		unsupportedReason(name+"()"), issuesURL)
+}
+
+// explainUnsupported returns the message of a fact that is not known for
+// the given reasons, if one of them is that change detection does not
+// support what the fact is computed with yet: it asks the user to tell what
+// they need it for. The other reasons are left out, as the fact cannot be
+// determined without the unsupported value anyway.
+func (r *run) explainUnsupported(fact string, reasons []string) (string, bool) {
+	var msgs []string
+	for _, reason := range unique(reasons) {
+		if strings.HasSuffix(reason, notSupported) {
+			if r.env.CreateStacks {
+				reason = strings.TrimSuffix(reason, inChangeDetection)
+			}
+			msgs = append(msgs, fmt.Sprintf("%s (used in %s). If you need it, please open an issue at %s "+
+				"explaining your use case.", reason, fact, issuesURL))
+		}
+	}
+	return strings.Join(msgs, " "), len(msgs) > 0
+}
+
 // knownRoots are the variables that can be referred to in a configuration.
 var knownRoots = map[string]struct{}{
 	"local":      {},
@@ -720,7 +717,7 @@ func (s *scope) evalFailing(expr hclsyntax.Expression) (cty.Value, []string, hcl
 
 	reasons = append(reasons, recorded...)
 	if skippedCall(reasons) {
-		s.run.skippedCommands++
+		s.run.skippedAWSCalls++
 	}
 	if diags.HasErrors() {
 		reasons = append(reasons, diagReason(diags))
@@ -761,7 +758,11 @@ func (s *scope) exprVars(expr hclsyntax.Expression) (map[string]cty.Value, []str
 			failed = failed || s.featureFailed
 		case "dependency":
 			vars[root] = cty.DynamicVal
-			reasons = append(reasons, reasonDependency)
+			if attrs := attrPath(traversal); len(attrs) > 1 && attrs[1] == "outputs" {
+				reasons = append(reasons, unsupportedReason("dependency."+attrs[0]+".outputs"))
+			} else {
+				reasons = append(reasons, reasonDependency)
+			}
 		case "values", "unit", "stack":
 			vars[root] = cty.DynamicVal
 			reasons = append(reasons, "the values of Terragrunt Stacks are not known to Terramate")
@@ -828,6 +829,9 @@ func (s *scope) local(name string) *local {
 func (s *scope) needValueFailing(attr *hclsyntax.Attribute, what string) (cty.Value, bool, error) {
 	val, reasons, _, failed := s.evalFailing(attr.Expr)
 	if !val.IsWhollyKnown() {
+		if msg, ok := s.run.explainUnsupported(what, reasons); ok {
+			return cty.NilVal, failed, errors.E(ErrUndetermined, attr.Expr.Range(), "%s", msg)
+		}
 		reason := strings.Join(reasons, "; ")
 		if reason == "" {
 			reason = "the value is not known"
@@ -904,6 +908,11 @@ func (s *scope) needStrings(attr *hclsyntax.Attribute, what string) ([]string, e
 // sweep records the paths of the calls to reading functions in the file that
 // match, wherever they are.
 func (s *scope) sweep(match func(readCall) bool) {
+	// The files that mark_glob_as_read marks as read are not determined,
+	// whether or not Terragrunt evaluates the call.
+	for _, call := range s.file.globReads {
+		s.run.addUndeterminedReason(call.Range(), unsupportedCall(funcMarkGlobAsRead))
+	}
 	sweptRoots := map[hclsyntax.Expression]struct{}{}
 	for _, rc := range s.file.reads {
 		if !match(rc) {
@@ -1019,13 +1028,13 @@ func (s *scope) sweepRoot(root hclsyntax.Expression) {
 
 // sweepScoped evaluates the expression root, which holds calls to reading
 // functions that cannot be evaluated on their own, as sweepRoot does. If
-// the paths need the output of commands, only the slice of root that the
-// calls depend on is evaluated again with the commands run, so that the
-// commands in the other parts of root do not run.
+// the paths need the AWS identity, only the slice of root that the calls
+// depend on is evaluated again with the calls to AWS made, so that the other
+// parts of root make none.
 func (s *scope) sweepScoped(root hclsyntax.Expression) {
 	var slice hclsyntax.Expression
 	s.run.sweepRead(root.Range(), func() (bool, []string) {
-		if !s.run.sweepCommands {
+		if !s.run.sweepAWSCalls {
 			return s.evalRoot(root)
 		}
 		if slice == nil {
@@ -1045,9 +1054,6 @@ func (s *scope) sweepScoped(root hclsyntax.Expression) {
 // calls to reading functions are determined, and why not.
 func (s *scope) evalRoot(root hclsyntax.Expression) (bool, []string) {
 	before := s.run.unknownReads
-	outer := s.run.rootCmdResults
-	s.run.rootCmdResults = map[string]cmdResult{}
-	defer func() { s.run.rootCmdResults = outer }()
 	val, reasons, diags := s.eval(root)
 	switch {
 	case s.run.unknownReads > before:
@@ -1069,9 +1075,9 @@ func (s *scope) skippedCalls(root hclsyntax.Expression, val cty.Value) bool {
 		return false
 	}
 	vars, _, _ := s.exprVars(root)
-	outer, replay := s.run.reasons, s.run.replayCommands
-	s.run.reasons, s.run.replayCommands = nil, true
-	defer func() { s.run.reasons, s.run.replayCommands = outer, replay }()
+	outer := s.run.reasons
+	s.run.reasons = nil
+	defer func() { s.run.reasons = outer }()
 	return skipsLoopReads(root, s.evalContext(vars))
 }
 

@@ -70,7 +70,7 @@ func awsCallOf(name string) string {
 }
 
 // awsFunc returns the function of Terragrunt with the given name that returns
-// the AWS identity. Like run_cmd, it only calls AWS for a value that a fact
+// the AWS identity. It only calls AWS for a value that a fact
 // needs: in the sweep, the identity is the one that the facts got, or else
 // it is not known. A failed call fails the function, as in Terragrunt.
 func (s *scope) awsFunc(name string) function.Function {
@@ -95,7 +95,7 @@ func (s *scope) awsFunc(name string) function.Function {
 func (s *scope) awsValue(name string) (string, string, error) {
 	r := s.run
 	call := awsCallOf(name)
-	if r.sweeping && !r.sweepCommands {
+	if r.sweeping && !r.sweepAWSCalls {
 		res, ok := r.awsResults[call]
 		switch {
 		case !ok:

@@ -4,11 +4,14 @@
 package engine
 
 import (
+	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/rs/zerolog/log"
 	"github.com/terramate-io/terramate/config"
 	"github.com/terramate-io/terramate/errors"
+	"github.com/terramate-io/terramate/project"
 )
 
 // DependencyGraph represents the dependency relationships between stacks.
@@ -126,7 +129,11 @@ func (e *Engine) NewDependencyGraph(stacks config.List[*config.SortableStack], t
 			// incomplete.
 			for _, dep := range mod.UnresolvedDependencies {
 				if dep.DependencyBlock {
-					graph.unresolved[modStackPath] = errors.E(dep.Range, dep.Reason).Error()
+					rng := dep.Range
+					if strings.HasPrefix(rng.Filename, rootcfg.HostDir()+string(filepath.Separator)) {
+						rng.Filename = project.PrjAbsPath(rootcfg.HostDir(), rng.Filename).String()
+					}
+					graph.unresolved[modStackPath] = errors.E(rng, dep.Reason).Error()
 					break
 				}
 			}

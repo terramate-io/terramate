@@ -280,29 +280,6 @@ func TestListChangedStacks(t *testing.T) {
 			},
 		},
 		{
-			// No file changed, so the file that the stack reads did not either.
-			name: "Terragrunt stack that reads a file whose path is not known: no file changed",
-			repobuilder: func(t *testing.T) repository {
-				t.Helper()
-				return terragruntStackWithUndeterminedReadRepo(t, false)
-			},
-			want: listTestResult{
-				list: []string{"/tg-stack"},
-			},
-		},
-		{
-			// The file whose path is not known is not tracked, as before
-			// Terramate read Terragrunt configurations itself.
-			name: "Terragrunt stack that reads a file whose path is not known: another file changed",
-			repobuilder: func(t *testing.T) repository {
-				t.Helper()
-				return terragruntStackWithUndeterminedReadRepo(t, true)
-			},
-			want: listTestResult{
-				list: []string{"/tg-stack"},
-			},
-		},
-		{
 			name: "Terragrunt stack with var files: a required var file changed",
 			repobuilder: func(t *testing.T) repository {
 				t.Helper()
@@ -1018,56 +995,6 @@ func singleTerragruntStackWithNoChangesRepo(t *testing.T) repository {
 
 	// now we branch again and modify the module
 	assert.NoError(t, g.Checkout("testbranch2", true), "create branch testbranch2 failed")
-	return repo
-}
-
-// undeterminedReadConfig is a Terragrunt configuration that reads a file whose
-// path Terramate cannot determine.
-const undeterminedReadConfig = `terraform {
-  source = "https://some.etc/prj"
-}
-
-inputs = {
-  doc = file("${get_working_dir()}.txt")
-}
-`
-
-// terragruntStackWithUndeterminedReadRepo creates a repository with a
-// Terragrunt stack that has no changes and reads a file whose path Terramate
-// cannot determine. If changeFile is set, a file that no stack is known to
-// use changes.
-func terragruntStackWithUndeterminedReadRepo(t *testing.T, changeFile bool) repository {
-	repo := singleMergeCommitRepoNoStack(t)
-	test.WriteFile(t, repo.Dir, "terramate.tm.hcl", Doc(
-		Block("terramate",
-			Block("config",
-				Expr("experiments", `["terragrunt"]`),
-			),
-		),
-	).String())
-
-	stack := test.Mkdir(t, repo.Dir, "tg-stack")
-	root, err := config.LoadRoot(repo.Dir)
-	assert.NoError(t, err)
-	createStack(t, root, stack)
-
-	g := test.NewGitWrapper(t, repo.Dir, []string{})
-	assert.NoError(t, g.Checkout("testbranch", true), "create branch failed")
-
-	test.WriteFile(t, stack, "terragrunt.hcl", undeterminedReadConfig)
-
-	assert.NoError(t, g.Add(repo.Dir), "add files")
-	assert.NoError(t, g.Commit("files"), "commit files")
-
-	addMergeCommit(t, repo.Dir, "testbranch")
-	assert.NoError(t, g.DeleteBranch("testbranch"), "delete testbranch")
-
-	assert.NoError(t, g.Checkout("testbranch2", true), "create branch testbranch2 failed")
-	if changeFile {
-		test.WriteFile(t, repo.Dir, "data/123456789012.txt", `changed`)
-		assert.NoError(t, g.Add(repo.Dir), "add files")
-		assert.NoError(t, g.Commit("data changed"), "commit files")
-	}
 	return repo
 }
 

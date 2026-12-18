@@ -84,11 +84,11 @@ func (r *run) readConfig(path string) *readConfig {
 		read.err = err
 		return read
 	}
-	// The included files are read too, so the commands that their paths
-	// need run, also in the sweep.
-	sweepCommands := r.sweepCommands
-	r.sweepCommands = true
-	defer func() { r.sweepCommands = sweepCommands }()
+	// The included files are read too, so the calls to AWS that their
+	// paths need are made, also in the sweep.
+	sweepAWSCalls := r.sweepAWSCalls
+	r.sweepAWSCalls = true
+	defer func() { r.sweepAWSCalls = sweepAWSCalls }()
 	s := r.newScope(f, path)
 	read.loading = true
 	defer func() { read.loading = false }()

@@ -49,13 +49,53 @@ var knownParam = &function.Parameter{
 	AllowNull: true,
 }
 
-// The lists of commands that Terragrunt has functions for.
-var (
-	commandsThatNeedVars        = []string{"apply", "console", "destroy", "import", "plan", "push", "refresh"}
-	commandsThatNeedLocking     = []string{"apply", "destroy", "import", "plan", "refresh", "taint", "untaint"}
-	commandsThatNeedInput       = []string{"apply", "import", "init", "plan", "refresh"}
-	commandsThatNeedParallelism = []string{"apply", "plan", "destroy"}
-)
+// unsupportedFuncs are the functions of Terragrunt that change detection
+// does not support yet, with the types of their results and the arguments
+// that Terragrunt accepts. Their results are only known when Terragrunt
+// runs, or Terramate does not compute them. A fact that depends on one of
+// them is an error.
+var unsupportedFuncs = map[string]unsupportedSpec{
+	"get_terraform_command":                        {ret: cty.String},
+	"get_terraform_cli_args":                       {ret: cty.List(cty.String)},
+	"get_working_dir":                              {ret: cty.String},
+	"get_default_retryable_errors":                 {ret: cty.List(cty.String)},
+	"get_terraform_commands_that_need_vars":        {ret: cty.List(cty.String)},
+	"get_terraform_commands_that_need_locking":     {ret: cty.List(cty.String)},
+	"get_terraform_commands_that_need_input":       {ret: cty.List(cty.String)},
+	"get_terraform_commands_that_need_parallelism": {ret: cty.List(cty.String)},
+	// Terramate does not run commands: what they output, and what they
+	// read, is not known.
+	"run_cmd": {
+		ret:      cty.String,
+		varParam: &function.Parameter{Name: "args", Type: cty.String},
+		minArgs:  1,
+	},
+}
+
+// unsupportedSpec is the type of the result of a function that change
+// detection does not support yet, and the arguments that it accepts.
+type unsupportedSpec struct {
+	ret      cty.Type
+	params   []function.Parameter
+	varParam *function.Parameter
+	// minArgs and maxArgs, if not 0, are the least and the most number
+	// of arguments of a call that takes varParam.
+	minArgs int
+	maxArgs int
+}
+
+// unsupportedTofuFuncs are the OpenTofu functions that change detection does
+// not support yet, with the types of their results. They return another
+// value each time, or one that depends on the directory that Terragrunt
+// runs in. They are also not supported in the namespace core::. Their
+// parameters are the ones of OpenTofu.
+var unsupportedTofuFuncs = map[string]unsupportedSpec{
+	"timestamp": {ret: cty.String},
+	"uuid":      {ret: cty.String},
+	// The cost is optional: OpenTofu takes it as a variadic parameter.
+	"bcrypt":  {ret: cty.String, maxArgs: 2},
+	"abspath": {ret: cty.String},
+}
 
 // tofuContext returns the evaluation context with the OpenTofu functions for
 // files in the directory basedir.
@@ -114,10 +154,9 @@ func (s *scope) functions(tofu map[string]function.Function) map[string]function
 		}
 		return params[0], nil
 	}))
-	funcs[funcMarkGlobAsRead] = s.tracked(funcMarkGlobAsRead,
-		s.unknownFunc(cty.List(cty.String), "Terramate does not expand the pattern of mark_glob_as_read"))
+	funcs[funcMarkGlobAsRead] = s.unsupportedFunc(funcMarkGlobAsRead, unsupportedSpec{ret: cty.List(cty.String), varParam: anyParam})
 	funcs[funcSopsDecryptFile] = s.tracked(funcSopsDecryptFile,
-		s.unknownFunc(cty.String, "Terramate does not decrypt files"))
+		s.unsupportedFunc(funcSopsDecryptFile, unsupportedSpec{ret: cty.String, varParam: anyParam}))
 
 	// Paths.
 	funcs["get_terragrunt_dir"] = stringFunc(func([]string) (string, error) {
@@ -163,44 +202,23 @@ func (s *scope) functions(tofu map[string]function.Function) map[string]function
 	funcs["get_platform"] = stringFunc(func([]string) (string, error) {
 		return runtime.GOOS, nil
 	})
-	funcs["get_terraform_commands_that_need_vars"] = stringListFunc(commandsThatNeedVars)
-	funcs["get_terraform_commands_that_need_locking"] = stringListFunc(commandsThatNeedLocking)
-	funcs["get_terraform_commands_that_need_input"] = stringListFunc(commandsThatNeedInput)
-	funcs["get_terraform_commands_that_need_parallelism"] = stringListFunc(commandsThatNeedParallelism)
-	funcs[funcGetDefaultRetryableErrors] = defaultRetryableErrorsFunc()
 	funcs["deep_merge"] = deepMergeFunc()
 	funcs["constraint_check"] = constraintCheckFunc()
 	funcs["base64gzip_compat"] = tofu["base64gzip"]
 
 	// Environment.
 	funcs["get_env"] = s.getEnvFunc()
-	funcs["run_cmd"] = s.runCmdFunc()
 
-	// The command line of Terragrunt. Terragrunt returns the command that it
-	// runs, such as plan, apply or render, and never an empty one. Unless
-	// the caller tells the command line, Terramate does not know which one
-	// runs.
-	if cl := s.run.env.CommandLine; cl != nil {
-		funcs["get_terraform_command"] = stringFunc(func([]string) (string, error) {
-			return cl.Command, nil
-		})
-		funcs["get_terraform_cli_args"] = stringListFunc(cl.Args)
-		funcs["get_terragrunt_source_cli_flag"] = stringFunc(func([]string) (string, error) {
-			return cl.SourceFlag, nil
-		})
-	} else {
-		funcs["get_terraform_command"] = s.unknownFunc(cty.String,
-			"the command that Terragrunt runs is only known when Terragrunt runs")
-		funcs["get_terraform_cli_args"] = s.unknownFunc(cty.List(cty.String),
-			"the arguments of the command that Terragrunt runs are only known when Terragrunt runs")
-		// The --source flag, which the environment sets as it redirects
-		// the source of the module.
-		funcs["get_terragrunt_source_cli_flag"] = stringFunc(func([]string) (string, error) {
-			return s.run.firstEnv(envSource, envSourceDeprecated), nil
-		})
+	// The --source flag, which the environment sets as it redirects the
+	// source of the module.
+	funcs["get_terragrunt_source_cli_flag"] = stringFunc(func([]string) (string, error) {
+		return s.run.firstEnv(envSource, envSourceDeprecated), nil
+	})
+
+	for name, spec := range unsupportedFuncs {
+		funcs[name] = s.unsupportedFunc(name, spec)
 	}
-	funcs["get_working_dir"] = s.unknownFunc(cty.String,
-		"the working directory of Terragrunt is only known when Terragrunt runs")
+	s.addUnsupportedTofuFuncs(funcs, tofu)
 
 	// The AWS identity, which Terramate only asks AWS for when a fact
 	// needs it.
@@ -234,6 +252,61 @@ func (s *scope) unknownFunc(retType cty.Type, reason string) function.Function {
 	})
 }
 
+// unsupportedFunc returns the function with the given name, which change
+// detection does not support yet. Its result is not known. It takes the
+// arguments that the function takes, so that a call that Terragrunt rejects
+// fails.
+func (s *scope) unsupportedFunc(name string, spec unsupportedSpec) function.Function {
+	params := make([]function.Parameter, len(spec.params))
+	for i, param := range spec.params {
+		params[i] = anyValue(param)
+	}
+	var varParam *function.Parameter
+	if spec.varParam != nil {
+		param := anyValue(*spec.varParam)
+		varParam = &param
+	}
+	reason := unsupportedReason(name + "()")
+	return function.New(&function.Spec{
+		Params:   params,
+		VarParam: varParam,
+		Type:     function.StaticReturnType(spec.ret),
+		Impl: func(args []cty.Value, retType cty.Type) (cty.Value, error) {
+			if len(args) < spec.minArgs {
+				return cty.UnknownVal(retType), errors.E("%s expects at least %d argument(s)", name, spec.minArgs)
+			}
+			if spec.maxArgs > 0 && len(args) > spec.maxArgs {
+				return cty.UnknownVal(retType), errors.E("%s expects at most %d argument(s)", name, spec.maxArgs)
+			}
+			s.run.reason("%s", reason)
+			return cty.UnknownVal(retType), nil
+		},
+	})
+}
+
+// addUnsupportedTofuFuncs adds to funcs the OpenTofu functions that change
+// detection does not support yet, also in the namespace core::. They take
+// the arguments of the functions in tofu.
+func (s *scope) addUnsupportedTofuFuncs(funcs, tofu map[string]function.Function) {
+	for name, spec := range unsupportedTofuFuncs {
+		tofuFunc := tofu[name]
+		spec.params = tofuFunc.Params()
+		spec.varParam = tofuFunc.VarParam()
+		funcs[name] = s.unsupportedFunc(name, spec)
+		funcs[corePrefix+name] = funcs[name]
+	}
+}
+
+// anyValue returns param, which also accepts values that are not known or
+// whose type is not known, so that the function records why its result is
+// not known.
+func anyValue(param function.Parameter) function.Parameter {
+	param.AllowUnknown = true
+	param.AllowDynamicType = true
+	param.AllowMarked = true
+	return param
+}
+
 // stringFunc returns a function that takes strings and returns a string.
 func stringFunc(impl func(params []string) (string, error)) function.Function {
 	return function.New(&function.Spec{
@@ -249,25 +322,6 @@ func stringFunc(impl func(params []string) (string, error)) function.Function {
 				return cty.UnknownVal(cty.String), err
 			}
 			return cty.StringVal(res), nil
-		},
-	})
-}
-
-// stringListFunc returns a function that takes no arguments and returns the
-// given strings.
-func stringListFunc(strs []string) function.Function {
-	vals := make([]cty.Value, len(strs))
-	for i, str := range strs {
-		vals[i] = cty.StringVal(str)
-	}
-	res := cty.ListValEmpty(cty.String)
-	if len(vals) > 0 {
-		res = cty.ListVal(vals)
-	}
-	return function.New(&function.Spec{
-		Type: function.StaticReturnType(cty.List(cty.String)),
-		Impl: func([]cty.Value, cty.Type) (cty.Value, error) {
-			return res, nil
 		},
 	})
 }
@@ -461,91 +515,6 @@ func (s *scope) getEnvFunc() function.Function {
 				errors.E("required environment variable %s is not set", params[0])
 		},
 	})
-}
-
-// reasonNoCommand is why the output of a command is not known in the sweep.
-const reasonNoCommand = "Terramate does not run commands that no fact needs"
-
-// runCmdFunc returns the function run_cmd. The output of the command is not
-// printed. In the sweep, a command is only run for a read whose path needs
-// its output: otherwise the output is the one of the same command that the
-// facts ran with cache, or else it is not known. A command without cache
-// runs once for each evaluation of the expression of the read.
-func (s *scope) runCmdFunc() function.Function {
-	return function.New(&function.Spec{
-		VarParam: knownParam,
-		Type:     function.StaticReturnType(cty.String),
-		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
-			params, err := stringParams(args)
-			if err != nil {
-				return cty.UnknownVal(cty.String), err
-			}
-			out, known, err := s.runCmd(params)
-			switch {
-			case err != nil:
-				return cty.UnknownVal(cty.String), err
-			case !known:
-				s.run.reason("%s", reasonNoCommand)
-				return cty.UnknownVal(cty.String), nil
-			}
-			return cty.StringVal(out), nil
-		},
-	})
-}
-
-// runCmd runs the command of run_cmd and returns its output. It tells if the
-// output is known, which it is not for a command that the sweep does not
-// run.
-func (s *scope) runCmd(params []string) (string, bool, error) {
-	var noCache, globalCache bool
-	for len(params) > 0 {
-		switch params[0] {
-		case "--terragrunt-quiet":
-		case "--terragrunt-global-cache":
-			globalCache = true
-		case "--terragrunt-no-cache":
-			noCache = true
-		default:
-			if noCache && globalCache {
-				// Before Terragrunt 0.91, --terragrunt-no-cache is not an
-				// option, and is run as the command, which fails as well.
-				return "", true, errors.E("the --terragrunt-global-cache and --terragrunt-no-cache " +
-					"options of run_cmd cannot be used together")
-			}
-			dir := filepath.Dir(s.cfgPath)
-			key := cmdKey(dir, params, globalCache)
-			if s.run.sweeping && !s.run.sweepCommands {
-				// A command without cache may give another output each
-				// time, so the output of the facts is not reused.
-				res, ok := s.run.cmdResults[key]
-				if !ok || noCache {
-					return "", false, nil
-				}
-				return res.out, true, res.err
-			}
-			if noCache && s.run.replayCommands {
-				res, ok := s.run.rootCmdResults[key]
-				return res.out, ok, res.err
-			}
-			s.run.runsCommands = true
-			vars, err := s.run.vars()
-			if err != nil {
-				return "", false, err
-			}
-			out, err := s.run.x.cmds.run(dir, params, vars, noCache, globalCache)
-			switch {
-			case !noCache:
-				// Terragrunt keeps no output of a command without cache:
-				// the same command with cache runs again.
-				s.run.cmdResults[key] = cmdResult{out: out, err: err}
-			case s.run.rootCmdResults != nil:
-				s.run.rootCmdResults[key] = cmdResult{out: out, err: err}
-			}
-			return out, true, err
-		}
-		params = params[1:]
-	}
-	return "", true, errors.E("run_cmd expects a command")
 }
 
 // readTerragruntConfigFunc returns the function read_terragrunt_config.

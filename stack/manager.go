@@ -135,6 +135,10 @@ var parseModules = tf.ParseModules
 const (
 	ErrList        errors.Kind = "listing stacks error"
 	ErrListChanged errors.Kind = "listing changed stacks error"
+
+	// ErrUndeterminedRead indicates that a Terragrunt module reads a file
+	// whose path cannot be determined, so whether it changed is not known.
+	ErrUndeterminedRead errors.Kind = "cannot determine the path of a file that a Terragrunt module reads"
 )
 
 var _ config.List[Entry]
@@ -348,10 +352,19 @@ func (m *Manager) ListChanged(cfg ChangeConfig) (*Report, error) {
 
 	modCache := moduleChangeCache{}
 
+	// The errors of the Terragrunt modules are collected, so that all
+	// stacks whose changes cannot be determined are reported together.
+	tgErrs := errors.L()
+
 rangeStacks:
 	for _, stackEntry := range allstacks {
 		stack := stackEntry.Stack
 		if _, ok := stackSet[stack.Dir]; ok {
+			continue
+		}
+		if _, ok := ignoreSet[stack.Dir]; ok {
+			// The changes of the stack are ignored, so they are not
+			// detected, and its modules cannot fail change detection.
 			continue
 		}
 
@@ -426,7 +439,8 @@ rangeStacks:
 
 		tgMod, err := stackTree.TerragruntModule()
 		if err != nil {
-			return nil, errors.E(ErrListChanged, err, "loading Terragrunt module")
+			tgErrs.Append(errors.E(ErrListChanged, err, "loading Terragrunt module"))
+			continue
 		}
 
 		if tgMod == nil {
@@ -435,7 +449,8 @@ rangeStacks:
 		}
 		changed, why, err := m.tgModuleChanged(stack, tgMod, cfg.BaseRef, stackSet, map[project.Path]struct{}{}, modCache)
 		if err != nil {
-			return nil, errors.E(ErrListChanged, err, "checking if Terragrunt module changes")
+			tgErrs.Append(errors.E(ErrListChanged, err, "checking if Terragrunt module changes"))
+			continue
 		}
 
 		if changed {
@@ -451,6 +466,11 @@ rangeStacks:
 			}
 			continue rangeStacks
 		}
+	}
+
+	if err := tgErrs.AsError(); err != nil {
+		// Each error is printed, not only the first one.
+		return nil, errors.D("cannot determine the changed stacks").WithError(err).WithCause(err)
 	}
 
 	for ignored := range ignoreSet {
@@ -878,6 +898,12 @@ func (m *Manager) tgModuleChanged(
 	}
 	visited[tgMod.Path] = struct{}{}
 
+	// Whether a file whose path cannot be determined changed is not known,
+	// so neither is whether the module changed.
+	if err := m.undeterminedReadsError(tgMod); err != nil {
+		return false, "", err
+	}
+
 	tfMod := tf.Module{Source: tgMod.Source}
 	if tfMod.IsLocal() {
 		modDir := project.AbsPath(m.root.HostDir(), tgMod.Path.String())
@@ -971,28 +997,24 @@ func (m *Manager) tgModuleChanged(
 		}
 	}
 
-	// A file whose path cannot be determined is not tracked, as before
-	// Terramate read Terragrunt configurations itself.
-	for _, read := range tgMod.UndeterminedReads {
-		log.Debug().
-			Stringer("module", tgMod.Path).
-			Str("position", m.undeterminedReadPosition(read)).
-			Str("reason", read.Reason).
-			Msg("Terragrunt module reads a file whose path cannot be determined; it is not tracked.")
-	}
-
 	return false, "", nil
 }
 
-// undeterminedReadPosition returns the place of the read in the
-// configuration, with the file as a path of the project if it is in it.
-func (m *Manager) undeterminedReadPosition(read tg.UndeterminedRead) string {
-	file := read.Range.Filename
+// undeterminedReadsError returns an error for each place where the module
+// reads a file whose path cannot be determined, or nil if there is none. The
+// errors name the module and tell why the path cannot be determined. The file
+// of a place in the project is shown as a path of the project.
+func (m *Manager) undeterminedReadsError(tgMod *tg.Module) error {
+	errs := errors.L()
 	rootdir := m.root.HostDir()
-	if file == rootdir || strings.HasPrefix(file, rootdir+string(filepath.Separator)) {
-		file = project.PrjAbsPath(rootdir, file).String()
+	for _, read := range tgMod.UndeterminedReads {
+		rng := read.Range
+		if rng.Filename == rootdir || strings.HasPrefix(rng.Filename, rootdir+string(filepath.Separator)) {
+			rng.Filename = project.PrjAbsPath(rootdir, rng.Filename).String()
+		}
+		errs.Append(errors.E(ErrUndeterminedRead, rng, "module %s: %s", tgMod.Path, read.Reason))
 	}
-	return fmt.Sprintf("%s:%d,%d", file, read.Range.Start.Line, read.Range.Start.Column)
+	return errs.AsError()
 }
 
 // listChangedFiles lists all changed files in the dir directory.
