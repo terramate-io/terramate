@@ -61,12 +61,14 @@ else
 fi
 
 # The packages of the new side that have benchmarks, relative to the module.
+# A plain assignment, so that a failing go list stops the script.
+dirs=$(cd "$newsrc" && "$go" list -f '{{.Dir}}' $pkgs)
 rels=()
 while read -r dir; do
 	if grep -q '^func Benchmark' "$dir"/*_test.go 2>/dev/null; then
 		rels+=("${dir#"$newsrc"}")
 	fi
-done < <(cd "$newsrc" && "$go" list -f '{{.Dir}}' $pkgs)
+done <<<"$dirs"
 if [ ${#rels[@]} -eq 0 ]; then
 	echo "no benchmarks in $pkgs" >&2
 	exit 1
@@ -76,25 +78,32 @@ echo "old: $old" >&2
 echo "new: $newname" >&2
 
 # One test binary per side and package. A package that the old side does not
-# have is only run on the new side.
+# have is only run on the new side; a package that does not build stops the
+# script.
 mkdir "$tmp/bin"
+binary() {
+	echo "$tmp/bin/$1$(echo "$2" | tr / _).test"
+}
 build() {
 	local side=$1 src=$2 rel=$3
-	local bin=$tmp/bin/$side$(echo "$rel" | tr / _).test
-	if [ -d "$src$rel" ] && (cd "$src" && "$go" test -c -o "$bin" ".$rel" >&2); then
-		echo "$bin"
+	[ -d "$src$rel" ] || return 0
+	if ! (cd "$src" && "$go" test -c -o "$(binary "$side" "$rel")" ".$rel" >&2); then
+		echo "building .$rel of the $side side failed" >&2
+		exit 1
 	fi
 }
 oldbins=() newbins=()
 for rel in "${rels[@]}"; do
 	echo "building .$rel" >&2
-	oldbins+=("$(build old "$oldsrc" "$rel")")
-	newbins+=("$(build new "$newsrc" "$rel")")
+	build old "$oldsrc" "$rel"
+	build new "$newsrc" "$rel"
+	oldbins+=("$(binary old "$rel")")
+	newbins+=("$(binary new "$rel")")
 done
 
 run() {
 	local bin=$1 dir=$2
-	[ -n "$bin" ] || return 0
+	[ -e "$bin" ] || return 0
 	(cd "$dir" && "$bin" -test.run='^$' -test.bench="$bench" -test.benchtime="$benchtime" \
 		-test.benchmem -test.count=1)
 }
