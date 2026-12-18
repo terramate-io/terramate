@@ -104,6 +104,10 @@ This release has breaking changes, see **Changed**.
   and `--changed` and the dependency flags still read the Terragrunt configurations and reported their errors and warnings.
 - Fix change detection failing on the Terragrunt module of a stack whose changes are ignored with `terramate trigger --ignore-change`.
   Such a stack is now skipped before its module is read.
+- Fix the run order of the selected stacks ignoring `before`, `after` and nested stacks when the order goes through a stack that is not selected.
+  E.g. `list --changed --run-order` could print a nested stack before its parent stack, and a stack that is not selected with `after = ["/a"]` and `before = ["/b"]` did not run `a` before `b`.
+  For the same stacks, `list --run-order` now prints the order in which `run` without `--parallel` runs them.
+  A cycle of `before` and `after` among stacks that are not selected now fails the command if it is connected to a selected stack, as it already did when all stacks were selected.
 
 ## 0.17.4
 

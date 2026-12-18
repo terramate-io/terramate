@@ -20,10 +20,13 @@ func TestStableSortOrder(t *testing.T) {
 	s := sandbox.NoGit(t, true)
 	s.BuildTree([]string{
 		"s:s1",
-		"s:s1/s2",
+		// s1/s2 waits for z, so alphabetical order alone would run the
+		// stacks nested in s1/s2 before it.
+		`s:s1/s2:after=["/z"]`,
 		"s:s1/s2/s3",
 		"s:s1/s2/s3/s4",
 		"s:s1/s2/s3/s4/s5",
+		"s:z",
 	})
 
 	root, err := config.LoadRoot(s.RootDir())
