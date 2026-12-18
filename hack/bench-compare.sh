@@ -35,7 +35,8 @@ benchtime=${BENCHTIME:-1s}
 tmp=$(mktemp -d)
 worktrees=()
 cleanup() {
-	for wt in "${worktrees[@]}"; do
+	# The + form, because Bash 3.2 (macOS) takes an empty array as unset.
+	for wt in ${worktrees[@]+"${worktrees[@]}"}; do
 		git -C "$root" worktree remove --force "$wt" || true
 	done
 	rm -rf "$tmp"
