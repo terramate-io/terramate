@@ -282,6 +282,28 @@ go test -cover ./ls/...
 - ✅ Test edge cases (empty files, malformed HCL, circular imports)
 - ✅ Test real-world scenarios (like iac-gcloud examples)
 
+### Benchmarks
+
+CI does not run the benchmarks on pull requests: on shared runners, their
+times vary more than a regression check can tell apart. A change to code that
+change detection, HCL parsing or evaluation, or code generation runs through
+comes with a comparison of the benchmarks of the packages that it changes, and
+of `./benchmarks/changed` for change detection:
+
+```bash
+# Working tree against the merge base with origin/main
+make bench/compare pkg=./tg/...
+
+# Two commits, fewer rounds, raw results kept
+make bench/compare pkg=./hcl/... old=<commit> new=<commit> count=10 out=bench-out
+```
+
+`bench/compare` (`hack/bench-compare.sh`) builds one test binary per package
+for each side and runs old and new in turns, so that a drift of the machine
+affects both alike; benchstat compares them. Run it on an otherwise idle
+machine. Allocations (`allocs/op`, `B/op`) are deterministic; times are not,
+so only a change that benchstat marks as significant counts.
+
 ### Test File Patterns
 
 Use sandbox for LSP tests:
@@ -449,7 +471,8 @@ if !strings.HasPrefix(resolvedPath, s.workspace) {
 2. **Run race detector**: `go test -race ./ls/...`
 3. **Format code**: `make fmt`
 4. **Check linting**: `make lint/all`
-5. **Update documentation**: If adding features, update `ls/README.md`
+5. **Compare benchmarks**: for changes to performance-relevant code, `make bench/compare` (see Benchmarks)
+6. **Update documentation**: If adding features, update `ls/README.md`
 
 ### PR Title Format
 
@@ -466,6 +489,7 @@ test(ls): add tests for nested object navigation
 - **Why**: Problem being solved
 - **How**: Implementation approach
 - **Testing**: How it was tested
+- **Performance**: The `make bench/compare` output, for changes to performance-relevant code
 - **Breaking changes**: If any
 
 ### Review Checklist

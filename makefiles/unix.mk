@@ -19,6 +19,12 @@ ifneq "$(IS_VALID_GIT_VERSION)" "1"
 $(error "$(IS_VALID_GIT_VERSION) Unsupported git version $(GIT_CURRENT_VERSION). Minimum supported version: $(GIT_MIN_VERSION)")
 endif
 
+## compare the benchmarks of 'pkg' between 'old' and the working tree or 'new' (see hack/bench-compare.sh)
+.PHONY: bench/compare
+bench/compare:
+	@PKGS='$(pkg)' OLD='$(old)' NEW='$(new)' COUNT='$(count)' BENCH='$(name)' \
+		BENCHTIME='$(time)' OUT='$(out)' ./hack/bench-compare.sh
+
 ## build a test binary -- not static, telemetry sent to localhost, etc
 .PHONY: test/build
 test/build: test/testserver
