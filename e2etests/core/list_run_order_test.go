@@ -237,6 +237,53 @@ func TestRunOrderWarnsOnlyForConnectedStacks(t *testing.T) {
 	})
 }
 
+// TestRunOrderFailsOnInvalidTagOfConnectedStack checks that an invalid tag
+// filter of a stack connected to the selected stacks fails the order, also
+// when the stack is only connected through other entries of the same
+// attribute.
+func TestRunOrderFailsOnInvalidTagOfConnectedStack(t *testing.T) {
+	t.Parallel()
+
+	s := sandbox.New(t)
+	s.BuildTree([]string{
+		"s:a",
+		`s:b:after=["/a", "tag:_invalid"]`,
+	})
+	s.Git().CommitAll("create stacks")
+	s.Git().Push("main")
+	s.Git().CheckoutNew("change")
+	s.RootEntry().CreateFile("a/changed.txt", "changed")
+	s.Git().CommitAll("change stacks")
+
+	cli := NewCLI(t, s.RootDir())
+	want := RunExpected{
+		Status:        defaultErrExitStatus,
+		StderrRegexes: []string{`stack "/b"`, `invalid order entry "tag:_invalid"`},
+	}
+	AssertRunResult(t, cli.Run("list", "--changed", "--run-order"), want)
+	AssertRunResult(t, cli.Run("--quiet", "run", "-X", "--changed", "--", HelperPath, "stack-abs-path", s.RootDir()), want)
+}
+
+// TestRunOrderOfNoSelectedStacks checks that ordering no stacks loads none,
+// so a stack that fails to load does not fail a --changed run without
+// changes, as without --run-order.
+func TestRunOrderOfNoSelectedStacks(t *testing.T) {
+	t.Parallel()
+
+	s := sandbox.New(t)
+	s.BuildTree([]string{
+		"s:a",
+		`s:b:watch=["/b/dir"]`,
+		"f:b/dir/file.txt:content",
+	})
+	s.Git().CommitAll("create stacks")
+	s.Git().Push("main")
+	s.Git().CheckoutNew("no-change")
+
+	cli := NewCLI(t, s.RootDir())
+	AssertRunResult(t, cli.Run("list", "--changed", "--run-order"), RunExpected{})
+}
+
 // assertRunOrder checks that list --run-order and run, without --parallel,
 // both give the wanted order of stacks.
 func assertRunOrder(t *testing.T, cli CLI, rootdir string, flags []string, want []string) {

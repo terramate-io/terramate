@@ -141,6 +141,14 @@ func buildOrderDAG(root *config.Root, selected []project.Path) (*dag.DAG[*config
 		Str("root", root.HostDir()).
 		Logger()
 
+	d := dag.New[*config.Stack]()
+	if len(selected) == 0 {
+		// Nothing to order: load no stacks, as an unrelated stack must not
+		// fail an empty selection.
+		reason, err := d.Validate()
+		return d, reason, err
+	}
+
 	trees := root.Tree().Stacks()
 	orders := make(map[string]*stackOrder, len(trees))
 	for _, tree := range trees {
@@ -225,7 +233,6 @@ func buildOrderDAG(root *config.Root, selected []project.Path) (*dag.DAG[*config
 		return nil, "", err
 	}
 
-	d := dag.New[*config.Stack]()
 	for _, dir := range subgraph {
 		order, ok := orders[dir]
 		if !ok {
@@ -267,12 +274,11 @@ func resolveStackOrder(root *config.Root, s *config.Stack) *stackOrder {
 	errs := errors.L()
 
 	resolve := func(fieldname string, paths []string) []string {
+		// Keep the paths that resolved even if others failed: they still
+		// connect the stack to the subgraph, so its error gets reported.
 		resolved, warnings, err := resolveOrderPaths(root, s, fieldname, paths)
 		order.warnings = append(order.warnings, warnings...)
-		if err != nil {
-			errs.Append(err)
-			return nil
-		}
+		errs.Append(err)
 
 		var dirs []string
 		seen := map[string]struct{}{}
@@ -310,16 +316,19 @@ func resolveStackOrder(root *config.Root, s *config.Stack) *stackOrder {
 
 // resolveOrderPaths resolves the paths of an order attribute of a stack.
 // Tags are resolved to the paths of the stacks that have them. Paths that do
-// not exist or are not directories are dropped with a warning.
+// not exist or are not directories are dropped with a warning. Invalid tag
+// filters are returned as errors, together with the paths that resolved.
 func resolveOrderPaths(root *config.Root, s *config.Stack, fieldname string, paths []string) ([]string, []string, error) {
 	var warnings []string
+	errs := errors.L()
 	uniqPaths := map[string]struct{}{}
 	for _, pathstr := range paths {
 		if strings.HasPrefix(pathstr, "tag:") {
 			filter := strings.TrimPrefix(pathstr, "tag:")
 			stacksPaths, err := root.StacksByTagsFilters([]string{filter})
 			if err != nil {
-				return nil, warnings, errors.E(err, "invalid order entry %q", pathstr)
+				errs.Append(errors.E(err, "invalid order entry %q", pathstr))
+				continue
 			}
 			for _, stackPath := range stacksPaths {
 				uniqPaths[stackPath.String()] = struct{}{}
@@ -354,7 +363,7 @@ func resolveOrderPaths(root *config.Root, s *config.Stack, fieldname string, pat
 		cleanpaths = append(cleanpaths, p)
 	}
 	slices.Sort(cleanpaths)
-	return cleanpaths, warnings, nil
+	return cleanpaths, warnings, errs.AsError()
 }
 
 // BuildDAG builds a run order DAG for the given stack.
