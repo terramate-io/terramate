@@ -415,10 +415,11 @@ inputs = {
 		_, _, errs[i] = tg.LoadModule(s.RootDir(), project.NewPath(tc.dir), "terragrunt.hcl", true)
 	}
 	// Every call that ran is reported.
+	report := assert.New(t, assert.Err)
 	for _, marker := range markers {
-		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("the command of %s ran: %v", strings.TrimSuffix(filepath.Base(marker), ".ran"), err)
-		}
+		_, err := os.Stat(marker)
+		report.IsTrue(errors.Is(err, os.ErrNotExist), "the command of %s ran: %v",
+			strings.TrimSuffix(filepath.Base(marker), ".ran"), err)
 	}
 	for i, tc := range cases {
 		if tc.wantErr != "" {
