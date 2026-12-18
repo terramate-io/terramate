@@ -155,7 +155,7 @@ jobs:
           go-version-file: "go.mod"
           check-latest: true
 
-      - name: lint all Go packages for Linux and Windows
+      - name: lint all Go packages for Linux, Windows and macOS
         run: make lint/all
 
   release_dry_run:
