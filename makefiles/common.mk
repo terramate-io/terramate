@@ -5,7 +5,6 @@ include makefiles/_mkconfig.mk
 
 COVERAGE_REPORT ?= coverage.txt
 RUN_ADD_LICENSE=go run github.com/google/addlicense@$(ADDLICENSE_VERSION) -l mpl -s=only -ignore 'docs/**' -ignore '.tmtriggers/**' -ignore '**/*.tf'
-BENCH_CHECK=go run github.com/madlambda/benchcheck/cmd/benchcheck@743137fbfd827958b25ab6b13fa1180e0e933eb1
 
 ## Build terramate tools into bin directory
 .PHONY: build
@@ -164,22 +163,6 @@ bench/all:
 	@for benchfile in $(shell find $(dir) | grep _bench_); do \
 		go test -bench=. -benchtime=$(time) -benchmem $$(dirname $$benchfile); \
 	done
-
-## check benchmark
-.PHONY: bench/check
-bench/check: allocdelta="+20%"
-bench/check: timedelta="+20%"
-bench/check: count?=20
-bench/check: parallel?=1
-bench/check: name=github.com/terramate-io/terramate
-bench/check: pkg?=./...
-bench/check: old?=main
-bench/check: new?=$(shell git rev-parse HEAD)
-bench/check:
-	@$(BENCH_CHECK) -mod $(name) -pkg $(pkg) -go-test-flags "-benchmem,-count=$(count),-run=Bench,-parallel=$(parallel)" \
-		-old $(old) -new $(new) \
-		-check allocs/op=$(allocdelta) \
-		-check time/op=$(timedelta)
 
 ## cleanup artifacts produced by the benchmarking process
 bench/cleanup:
