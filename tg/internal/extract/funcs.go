@@ -50,32 +50,51 @@ var knownParam = &function.Parameter{
 }
 
 // unsupportedFuncs are the functions of Terragrunt that change detection
-// does not support yet, with the types of their results. Their results are
-// only known when Terragrunt runs, or Terramate does not compute them. A
-// fact that depends on one of them is an error.
-var unsupportedFuncs = map[string]cty.Type{
-	"get_terraform_command":                        cty.String,
-	"get_terraform_cli_args":                       cty.List(cty.String),
-	"get_working_dir":                              cty.String,
-	"get_default_retryable_errors":                 cty.List(cty.String),
-	"get_terraform_commands_that_need_vars":        cty.List(cty.String),
-	"get_terraform_commands_that_need_locking":     cty.List(cty.String),
-	"get_terraform_commands_that_need_input":       cty.List(cty.String),
-	"get_terraform_commands_that_need_parallelism": cty.List(cty.String),
+// does not support yet, with the types of their results and the arguments
+// that Terragrunt accepts. Their results are only known when Terragrunt
+// runs, or Terramate does not compute them. A fact that depends on one of
+// them is an error.
+var unsupportedFuncs = map[string]unsupportedSpec{
+	"get_terraform_command":                        {ret: cty.String},
+	"get_terraform_cli_args":                       {ret: cty.List(cty.String)},
+	"get_working_dir":                              {ret: cty.String},
+	"get_default_retryable_errors":                 {ret: cty.List(cty.String)},
+	"get_terraform_commands_that_need_vars":        {ret: cty.List(cty.String)},
+	"get_terraform_commands_that_need_locking":     {ret: cty.List(cty.String)},
+	"get_terraform_commands_that_need_input":       {ret: cty.List(cty.String)},
+	"get_terraform_commands_that_need_parallelism": {ret: cty.List(cty.String)},
 	// Terramate does not run commands: what they output, and what they
 	// read, is not known.
-	"run_cmd": cty.String,
+	"run_cmd": {
+		ret:      cty.String,
+		varParam: &function.Parameter{Name: "args", Type: cty.String},
+		minArgs:  1,
+	},
+}
+
+// unsupportedSpec is the type of the result of a function that change
+// detection does not support yet, and the arguments that it accepts.
+type unsupportedSpec struct {
+	ret      cty.Type
+	params   []function.Parameter
+	varParam *function.Parameter
+	// minArgs and maxArgs, if not 0, are the least and the most number
+	// of arguments of a call that takes varParam.
+	minArgs int
+	maxArgs int
 }
 
 // unsupportedTofuFuncs are the OpenTofu functions that change detection does
 // not support yet, with the types of their results. They return another
 // value each time, or one that depends on the directory that Terragrunt
-// runs in. They are also not supported in the namespace core::.
-var unsupportedTofuFuncs = map[string]cty.Type{
-	"timestamp": cty.String,
-	"uuid":      cty.String,
-	"bcrypt":    cty.String,
-	"abspath":   cty.String,
+// runs in. They are also not supported in the namespace core::. Their
+// parameters are the ones of OpenTofu.
+var unsupportedTofuFuncs = map[string]unsupportedSpec{
+	"timestamp": {ret: cty.String},
+	"uuid":      {ret: cty.String},
+	// The cost is optional: OpenTofu takes it as a variadic parameter.
+	"bcrypt":  {ret: cty.String, maxArgs: 2},
+	"abspath": {ret: cty.String},
 }
 
 // tofuContext returns the evaluation context with the OpenTofu functions for
@@ -135,9 +154,9 @@ func (s *scope) functions(tofu map[string]function.Function) map[string]function
 		}
 		return params[0], nil
 	}))
-	funcs[funcMarkGlobAsRead] = s.unsupportedFunc(funcMarkGlobAsRead, cty.List(cty.String))
+	funcs[funcMarkGlobAsRead] = s.unsupportedFunc(funcMarkGlobAsRead, unsupportedSpec{ret: cty.List(cty.String), varParam: anyParam})
 	funcs[funcSopsDecryptFile] = s.tracked(funcSopsDecryptFile,
-		s.unsupportedFunc(funcSopsDecryptFile, cty.String))
+		s.unsupportedFunc(funcSopsDecryptFile, unsupportedSpec{ret: cty.String, varParam: anyParam}))
 
 	// Paths.
 	funcs["get_terragrunt_dir"] = stringFunc(func([]string) (string, error) {
@@ -196,13 +215,10 @@ func (s *scope) functions(tofu map[string]function.Function) map[string]function
 		return s.run.firstEnv(envSource, envSourceDeprecated), nil
 	})
 
-	for name, retType := range unsupportedFuncs {
-		funcs[name] = s.unsupportedFunc(name, retType)
+	for name, spec := range unsupportedFuncs {
+		funcs[name] = s.unsupportedFunc(name, spec)
 	}
-	for name, retType := range unsupportedTofuFuncs {
-		funcs[name] = s.unsupportedFunc(name, retType)
-		funcs[corePrefix+name] = funcs[name]
-	}
+	s.addUnsupportedTofuFuncs(funcs, tofu)
 
 	// The AWS identity, which Terramate only asks AWS for when a fact
 	// needs it.
@@ -237,9 +253,58 @@ func (s *scope) unknownFunc(retType cty.Type, reason string) function.Function {
 }
 
 // unsupportedFunc returns the function with the given name, which change
-// detection does not support yet. Its result is not known.
-func (s *scope) unsupportedFunc(name string, retType cty.Type) function.Function {
-	return s.unknownFunc(retType, unsupportedReason(name+"()"))
+// detection does not support yet. Its result is not known. It takes the
+// arguments that the function takes, so that a call that Terragrunt rejects
+// fails.
+func (s *scope) unsupportedFunc(name string, spec unsupportedSpec) function.Function {
+	params := make([]function.Parameter, len(spec.params))
+	for i, param := range spec.params {
+		params[i] = anyValue(param)
+	}
+	var varParam *function.Parameter
+	if spec.varParam != nil {
+		param := anyValue(*spec.varParam)
+		varParam = &param
+	}
+	reason := unsupportedReason(name + "()")
+	return function.New(&function.Spec{
+		Params:   params,
+		VarParam: varParam,
+		Type:     function.StaticReturnType(spec.ret),
+		Impl: func(args []cty.Value, retType cty.Type) (cty.Value, error) {
+			if len(args) < spec.minArgs {
+				return cty.UnknownVal(retType), errors.E("%s expects at least %d argument(s)", name, spec.minArgs)
+			}
+			if spec.maxArgs > 0 && len(args) > spec.maxArgs {
+				return cty.UnknownVal(retType), errors.E("%s expects at most %d argument(s)", name, spec.maxArgs)
+			}
+			s.run.reason("%s", reason)
+			return cty.UnknownVal(retType), nil
+		},
+	})
+}
+
+// addUnsupportedTofuFuncs adds to funcs the OpenTofu functions that change
+// detection does not support yet, also in the namespace core::. They take
+// the arguments of the functions in tofu.
+func (s *scope) addUnsupportedTofuFuncs(funcs, tofu map[string]function.Function) {
+	for name, spec := range unsupportedTofuFuncs {
+		tofuFunc := tofu[name]
+		spec.params = tofuFunc.Params()
+		spec.varParam = tofuFunc.VarParam()
+		funcs[name] = s.unsupportedFunc(name, spec)
+		funcs[corePrefix+name] = funcs[name]
+	}
+}
+
+// anyValue returns param, which also accepts values that are not known or
+// whose type is not known, so that the function records why its result is
+// not known.
+func anyValue(param function.Parameter) function.Parameter {
+	param.AllowUnknown = true
+	param.AllowDynamicType = true
+	param.AllowMarked = true
+	return param
 }
 
 // stringFunc returns a function that takes strings and returns a string.

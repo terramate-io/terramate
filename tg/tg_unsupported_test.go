@@ -156,6 +156,68 @@ inputs = {
 	}
 }
 
+// A function that change detection does not support yet takes the arguments
+// that Terragrunt accepts: a call that Terragrunt rejects fails the load, as
+// it fails Terragrunt, also in the namespace core:: and in a template. A
+// call with arguments that Terragrunt accepts is no error, and neither is a
+// call whose error try catches.
+func TestExtractorFailsOnUnsupportedCallsThatTerragruntRejects(t *testing.T) {
+	t.Parallel()
+
+	const tooMany = "Too many function arguments"
+	const notEnough = "Not enough function arguments"
+	for _, tc := range []struct {
+		expr    string
+		wantErr string
+	}{
+		{expr: `timestamp(1)`, wantErr: tooMany},
+		{expr: `core::timestamp(1)`, wantErr: tooMany},
+		{expr: `uuid("x")`, wantErr: tooMany},
+		{expr: `bcrypt()`, wantErr: notEnough},
+		{expr: `bcrypt("x", 10, 1)`, wantErr: "bcrypt expects at most 2 argument(s)"},
+		{expr: `abspath()`, wantErr: notEnough},
+		{expr: `run_cmd()`, wantErr: "run_cmd expects at least 1 argument(s)"},
+		{expr: `get_terraform_command("x")`, wantErr: tooMany},
+		{expr: `get_default_retryable_errors("x")`, wantErr: tooMany},
+		{expr: `templatestring("$${timestamp(1)}", {})`, wantErr: tooMany},
+		{expr: `timestamp()`},
+		{expr: `core::timestamp()`},
+		{expr: `uuid()`},
+		{expr: `bcrypt("x")`},
+		{expr: `bcrypt("x", 10)`},
+		{expr: `abspath(".")`},
+		{expr: `run_cmd("echo", "x")`},
+		{expr: `run_cmd("--terragrunt-quiet", "echo")`},
+		{expr: `get_terraform_command()`},
+		{expr: `get_default_retryable_errors()`},
+		{expr: `templatestring("$${timestamp()}", {})`},
+		{expr: `try(run_cmd(), "x")`},
+	} {
+		t.Run(tc.expr, func(t *testing.T) {
+			t.Parallel()
+			s := sandbox.NoGit(t, true)
+			s.BuildTree([]string{
+				`f:mod/terragrunt.hcl:terraform {
+  source = "https://some.etc/prj"
+}
+
+locals {
+  value = ` + tc.expr + `
+}
+`,
+			})
+			mod, ok, err := tg.LoadModule(s.RootDir(), project.NewPath("/mod"), "terragrunt.hcl", false)
+			if tc.wantErr != "" {
+				assertErrorContains(t, err, tc.wantErr)
+				return
+			}
+			assert.NoError(t, err)
+			assert.IsTrue(t, ok, "the configuration is a module")
+			assert.EqualStrings(t, "https://some.etc/prj", mod.Source)
+		})
+	}
+}
+
 // mark_glob_as_read is an error wherever a configuration that a module loads
 // calls it, also where Terragrunt does not evaluate the call: the files that
 // it marks as read are not tracked yet. In a fact, the fact fails. In the
