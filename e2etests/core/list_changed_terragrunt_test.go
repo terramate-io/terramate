@@ -606,9 +606,8 @@ func TestListTerragruntDependencyWhosePathIsNotKnown(t *testing.T) {
 		StderrRegex: regexp.QuoteMeta("dependencies of stack /a: /a/terragrunt.hcl:") +
 			".*" + regexp.QuoteMeta("get_terraform_command() is not yet supported"),
 	})
-	if strings.Contains(res.Stderr, s.RootDir()) {
-		t.Errorf("the error has a path of the host: %s", res.Stderr)
-	}
+	assert.IsTrue(t, !strings.Contains(res.Stderr, s.RootDir()),
+		"the error has a path of the host: %s", res.Stderr)
 }
 
 // A Terragrunt module can read a directory through a symbolic link. Change
