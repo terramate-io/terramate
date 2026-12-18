@@ -6,6 +6,7 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/madlambda/spells/assert"
@@ -17,6 +18,9 @@ import (
 // are real paths: compared with the linked one, they would not match.
 func TestWorkingDirectoryThroughASymbolicLinkIsItsRealPath(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symbolic links needs privileges on Windows")
+	}
 
 	tmp, err := filepath.EvalSymlinks(t.TempDir())
 	assert.NoError(t, err)
