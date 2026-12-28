@@ -84,6 +84,8 @@ This release has breaking changes, see **Changed**.
   `terramate create --all-terragrunt` still reports it.
 - Hide the deprecation warnings and log messages of Terragrunt.
 - Reduce the size of the `terramate` and `terramate-ls` binaries by about 24 MB each.
+- `run --no-recursive` and `script run --no-recursive` load the configuration of all stacks, as the other ways of selecting stacks already do.
+  An invalid `stack` block in any stack, e.g. a `watch` entry that is a directory, now fails them, also when it is not the stack in the current directory.
 - `list` adds the stacks that the selected stacks want, through `stack.wants` and `stack.wanted_by`, as `run` already does.
   `list --changed --why` gives them the reason `stack is wanted by a selected stack`.
 
@@ -106,6 +108,10 @@ This release has breaking changes, see **Changed**.
   and `--changed` and the dependency flags still read the Terragrunt configurations and reported their errors and warnings.
 - Fix change detection failing on the Terragrunt module of a stack whose changes are ignored with `terramate trigger --ignore-change`.
   Such a stack is now skipped before its module is read.
+- Fix the run order of the selected stacks ignoring `before`, `after` and nested stacks when the order goes through a stack that is not selected.
+  E.g. `list --changed --run-order` could print a nested stack before its parent stack, and a stack that is not selected with `after = ["/a"]` and `before = ["/b"]` did not run `a` before `b`.
+  For the same stacks, `list --run-order` now prints the order in which `run` without `--parallel` runs them.
+  A cycle of `before` and `after` among stacks that are not selected now fails the command if it is connected to a selected stack, as it already did when all stacks were selected.
 - Fix `run --changed` and `script run --changed` failing on an invalid `stack` block, e.g. a `watch` entry that is a directory, when no stack changed.
 
 ## 0.17.4
