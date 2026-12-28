@@ -4,6 +4,7 @@
 package core_test
 
 import (
+	"path/filepath"
 	"testing"
 
 	. "github.com/terramate-io/terramate/e2etests/internal/runner"
@@ -51,4 +52,26 @@ func TestNoSelectedStacksLoadNoStacks(t *testing.T) {
 	cli := NewCLI(t, s.RootDir())
 	AssertRunResult(t, cli.Run("list", "--changed"), RunExpected{})
 	AssertRunResult(t, cli.Run("run", "-X", "--quiet", "--changed", "--", HelperPath, "stack-abs-path", s.RootDir()), RunExpected{})
+}
+
+func TestListOfWantedStacksIsSortedByPath(t *testing.T) {
+	t.Parallel()
+
+	s := sandbox.New(t)
+	s.BuildTree([]string{
+		`s:m:wants=["/a"]`,
+		`s:m/n:wants=["/b"]`,
+		"s:a",
+		"s:b",
+	})
+
+	cli := NewCLI(t, filepath.Join(s.RootDir(), "m"))
+	AssertRunResult(t, cli.Run("list"), RunExpected{
+		Stdout: nljoin(
+			"../a",
+			"../b",
+			".",
+			"n",
+		),
+	})
 }
