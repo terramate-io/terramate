@@ -49,7 +49,7 @@ type FlagSpec struct {
 
 		cloudFilterFlags
 		Target   string `help:"Select the deployment target of the filtered stacks."`
-		RunOrder bool   `default:"false" help:"Sort listed stacks by order of execution"`
+		RunOrder bool   `default:"false" help:"List the stacks in the order in which run runs them, with the stacks that they want (wants, wanted_by)"`
 
 		changeDetectionFlags
 		outputsSharingFlags
@@ -301,7 +301,7 @@ type cloudSyncFlags struct {
 }
 
 type commonRunFlags struct {
-	NoRecursive     bool `env:"NO_RECURSIVE" default:"false" help:"Do not recurse into nested child stacks."`
+	NoRecursive     bool `env:"NO_RECURSIVE" default:"false" help:"Run only the stack in the current directory, without nested stacks and the stacks that it wants (wants, wanted_by). Dependency filters still add stacks."`
 	ContinueOnError bool `env:"CONTINUE_ON_ERROR" default:"false" help:"Continue executing next stacks when a command returns an error."`
 	DryRun          bool `env:"DRY_RUN" default:"false" help:"Plan the execution but do not execute it."`
 	Reverse         bool `env:"REVERSE" default:"false" help:"Reverse the order of execution."`
