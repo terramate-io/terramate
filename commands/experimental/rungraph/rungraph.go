@@ -16,6 +16,7 @@ import (
 	"github.com/terramate-io/terramate/engine"
 	"github.com/terramate-io/terramate/errors"
 	"github.com/terramate-io/terramate/printer"
+	"github.com/terramate-io/terramate/project"
 	"github.com/terramate-io/terramate/run"
 	"github.com/terramate-io/terramate/run/dag"
 	"github.com/terramate-io/terramate/stack"
@@ -70,47 +71,28 @@ func (s *Spec) Exec(_ context.Context, cli commands.CLI) error {
 		return errors.E(err, "listing stacks to build graph")
 	}
 
-	logger.Debug().Msg("Create new graph.")
-
-	dotGraph := dot.NewGraph(dot.Directed)
-	graph := dag.New[*config.Stack]()
-
-	visited := dag.Visited{}
-
 	filteredStacks, err := s.engine.FilterStacks(entries, engine.ByWorkingDir())
 	if err != nil {
 		return err
 	}
 
-	for _, e := range filteredStacks {
-		if _, ok := visited[dag.ID(e.Stack.Dir.String())]; ok {
-			continue
-		}
-
-		if err := run.BuildDAG(
-			graph,
-			cfg,
-			e.Stack,
-			"before",
-			func(s config.Stack) []string { return s.Before },
-			"after",
-			func(s config.Stack) []string { return s.After },
-			visited,
-		); err != nil {
-			return errors.E(err, "building order tree")
-		}
+	selected := make([]project.Path, len(filteredStacks))
+	for i, e := range filteredStacks {
+		selected[i] = e.Stack.Dir
 	}
 
-	for _, id := range graph.IDs() {
-		val, err := graph.Node(id)
-		if err != nil {
-			return errors.E(err, "generating graph")
-		}
+	// The graph by which list --run-order and run order the stacks, without
+	// the check for cycles: a cycle is drawn in red instead.
+	graph, err := run.BuildOrderGraph(cfg, selected)
+	if err != nil {
+		return errors.E(err, "building order tree")
+	}
 
-		err = generateDot(dotGraph, graph, id, val, getLabel)
-		if err != nil {
-			return err
-		}
+	logger.Debug().Msg("Create new graph.")
+
+	dotGraph, err := drawGraph(graph, getLabel)
+	if err != nil {
+		return err
 	}
 
 	logger.Debug().
@@ -141,20 +123,51 @@ func (s *Spec) Exec(_ context.Context, cli commands.CLI) error {
 	return nil
 }
 
+// drawGraph draws the stacks of graph and the edges between them.
+func drawGraph(
+	graph *dag.DAG[*config.Stack],
+	getLabel func(s *config.Stack) string,
+) (*dot.Graph, error) {
+	dotGraph := dot.NewGraph(dot.Directed)
+	visited := map[dag.ID]bool{}
+	for _, id := range graph.IDs() {
+		val, err := graph.Node(id)
+		if err != nil {
+			return nil, errors.E(err, "generating graph")
+		}
+
+		err = generateDot(dotGraph, graph, id, val, getLabel, visited)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return dotGraph, nil
+}
+
 func generateDot(
 	dotGraph *dot.Graph,
 	graph *dag.DAG[*config.Stack],
 	id dag.ID,
 	stackval *config.Stack,
 	getLabel func(s *config.Stack) string,
+	visited map[dag.ID]bool,
 ) error {
-	descendant := dotGraph.Node(getLabel(stackval))
+	// A stack can be reached through many paths: draw it and its ancestors
+	// once, or the work doubles with each stack that has two paths to the
+	// same ancestor.
+	if visited[id] {
+		return nil
+	}
+	visited[id] = true
+
+	// Nodes are keyed by stack path: stacks can have the same label.
+	descendant := dotGraph.Node(stackval.Dir.String()).Label(getLabel(stackval))
 	for _, ancestor := range graph.AncestorsOf(id) {
 		s, err := graph.Node(ancestor)
 		if err != nil {
 			return errors.E(err, "generating dot file")
 		}
-		ancestorNode := dotGraph.Node(getLabel(s))
+		ancestorNode := dotGraph.Node(s.Dir.String()).Label(getLabel(s))
 
 		// we invert the graph here.
 
@@ -171,7 +184,7 @@ func generateDot(
 			continue
 		}
 
-		err = generateDot(dotGraph, graph, ancestor, s, getLabel)
+		err = generateDot(dotGraph, graph, ancestor, s, getLabel, visited)
 		if err != nil {
 			return err
 		}

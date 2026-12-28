@@ -129,15 +129,36 @@ type stackOrder struct {
 // that a selected stack orders itself against, every stack that orders itself
 // against a selected stack, and so on, in both directions. Every stack on a
 // chain of constraints between two selected stacks is part of it, so their
-// order respects the whole chain, whatever else is selected. A parent stack
-// runs before every stack nested in it, at all levels.
+// order respects the whole chain, whatever else is selected.
+//
+// It is the graph of BuildOrderGraph, checked for cycles.
+func buildOrderDAG(root *config.Root, selected []project.Path) (*dag.DAG[*config.Stack], string, error) {
+	d, err := BuildOrderGraph(root, selected)
+	if err != nil {
+		return nil, "", err
+	}
+	reason, err := d.Validate()
+	if err != nil {
+		return nil, reason, err
+	}
+	return d, "", nil
+}
+
+// BuildOrderGraph builds the graph of the run order of the selected stacks,
+// without checking it for cycles: an edge from a to b means that a runs
+// before b.
+//
+// The graph holds the connected subgraph of the selected stacks, in both
+// directions. It has one edge per stack named in a before or after attribute,
+// and one edge from the nearest parent stack to each nested stack: a parent
+// stack runs before the stacks nested deeper through the stacks in between.
 //
 // The edges are added by stack path, so the result does not depend on which
 // copy of a stack the caller holds. Warnings and errors are only reported for
 // the stacks in the subgraph.
-func buildOrderDAG(root *config.Root, selected []project.Path) (*dag.DAG[*config.Stack], string, error) {
+func BuildOrderGraph(root *config.Root, selected []project.Path) (*dag.DAG[*config.Stack], error) {
 	logger := log.With().
-		Str("action", "run.buildOrderDAG()").
+		Str("action", "run.BuildOrderGraph()").
 		Str("root", root.HostDir()).
 		Logger()
 
@@ -145,8 +166,7 @@ func buildOrderDAG(root *config.Root, selected []project.Path) (*dag.DAG[*config
 	if len(selected) == 0 {
 		// Nothing to order: load no stacks, as an unrelated stack must not
 		// fail an empty selection.
-		reason, err := d.Validate()
-		return d, reason, err
+		return d, nil
 	}
 
 	trees := root.Tree().Stacks()
@@ -154,7 +174,7 @@ func buildOrderDAG(root *config.Root, selected []project.Path) (*dag.DAG[*config
 	for _, tree := range trees {
 		st, err := tree.Stack()
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		orders[st.Dir.String()] = resolveStackOrder(root, st)
 	}
@@ -186,6 +206,7 @@ func buildOrderDAG(root *config.Root, selected []project.Path) (*dag.DAG[*config
 		for parent := order.stack.Dir.Dir(); parent.String() != "/"; parent = parent.Dir() {
 			if _, ok := orders[parent.String()]; ok {
 				addEdge(parent.String(), dir)
+				break
 			}
 		}
 	}
@@ -230,13 +251,13 @@ func buildOrderDAG(root *config.Root, selected []project.Path) (*dag.DAG[*config
 		errs.Append(order.err)
 	}
 	if err := errs.AsError(); err != nil {
-		return nil, "", err
+		return nil, err
 	}
 
 	for _, dir := range subgraph {
 		order, ok := orders[dir]
 		if !ok {
-			return nil, "", errors.E("calculating run-order: %s is not a stack", dir)
+			return nil, errors.E("calculating run-order: %s is not a stack", dir)
 		}
 
 		descendants := make([]string, 0, len(runsBefore[dir]))
@@ -255,16 +276,10 @@ func buildOrderDAG(root *config.Root, selected []project.Path) (*dag.DAG[*config
 			ids[i] = dag.ID(other)
 		}
 		if err := d.AddNode(dag.ID(dir), order.stack, ids, nil); err != nil {
-			return nil, "", errors.E(err, "stack %q: failed to build DAG", dir)
+			return nil, errors.E(err, "stack %q: failed to build DAG", dir)
 		}
 	}
-
-	reason, err := d.Validate()
-	if err != nil {
-		return nil, reason, err
-	}
-
-	return d, "", nil
+	return d, nil
 }
 
 // resolveStackOrder resolves the before and after constraints of a stack to
