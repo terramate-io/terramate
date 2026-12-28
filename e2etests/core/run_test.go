@@ -16,6 +16,7 @@ import (
 	runcmd "github.com/terramate-io/terramate/commands/run"
 	"github.com/terramate-io/terramate/ui/tui/cliconfig"
 
+	"github.com/madlambda/spells/assert"
 	"github.com/terramate-io/terramate/config/tag"
 	. "github.com/terramate-io/terramate/e2etests/internal/runner"
 	"github.com/terramate-io/terramate/run/dag"
@@ -1619,6 +1620,21 @@ script "cmd" {
 
 			runOrderArgs := append(baseArgs, "run", "-X", "--quiet", HelperPath, "stack-abs-path", s.RootDir())
 			AssertRunResult(t, cli.Run(runOrderArgs...), tc.want)
+
+			// list --run-order selects and orders the same stacks as run, and
+			// prints them relative to the working directory.
+			listWant := tc.want
+			if tc.want.Stdout != "" {
+				var dirs []string
+				for _, dir := range strings.Split(strings.TrimSuffix(tc.want.Stdout, "\n"), "\n") {
+					rel, err := filepath.Rel(filepath.Join(s.RootDir(), tc.wd), filepath.Join(s.RootDir(), dir))
+					assert.NoError(t, err)
+					dirs = append(dirs, filepath.ToSlash(rel))
+				}
+				listWant.Stdout = nljoin(dirs...)
+			}
+			listArgs := append(append([]string{}, baseArgs...), "list", "--run-order")
+			AssertRunResult(t, cli.Run(listArgs...), listWant)
 
 			if s.IsGit() {
 				// required because `terramate run` requires a clean repo.

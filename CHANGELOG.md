@@ -84,6 +84,8 @@ This release has breaking changes, see **Changed**.
   `terramate create --all-terragrunt` still reports it.
 - Hide the deprecation warnings and log messages of Terragrunt.
 - Reduce the size of the `terramate` and `terramate-ls` binaries by about 24 MB each.
+- `list` adds the stacks that the selected stacks want, through `stack.wants` and `stack.wanted_by`, as `run` already does.
+  `list --changed --why` gives them the reason `stack is wanted by a selected stack`.
 
 ### Fixed
 
@@ -104,6 +106,7 @@ This release has breaking changes, see **Changed**.
   and `--changed` and the dependency flags still read the Terragrunt configurations and reported their errors and warnings.
 - Fix change detection failing on the Terragrunt module of a stack whose changes are ignored with `terramate trigger --ignore-change`.
   Such a stack is now skipped before its module is read.
+- Fix `run --changed` and `script run --changed` failing on an invalid `stack` block, e.g. a `watch` entry that is a directory, when no stack changed.
 
 ## 0.17.4
 
