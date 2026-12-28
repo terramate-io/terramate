@@ -7,7 +7,6 @@ package list
 import (
 	"context"
 	"fmt"
-	"sort"
 
 	"github.com/terramate-io/terramate/cloud/api/status"
 	"github.com/terramate-io/terramate/commands"
@@ -104,17 +103,18 @@ func (s *Spec) printStacksList(allStacks []stack.Entry) error {
 		reasons[entry.Stack.Dir.String()] = entry.Reason
 	}
 
-	// Add the stacks that the selected stacks want, as run does.
-	stacks, err = s.engine.StackManager().AddWantedOf(stacks)
-	if err != nil {
-		return errors.E(err, "adding wanted stacks")
-	}
-	// AddWantedOf appends the wanted stacks: keep the list sorted by path.
-	sort.Sort(stacks)
-	for _, st := range stacks {
-		dir := st.Dir().String()
-		if _, ok := reasons[dir]; !ok {
-			reasons[dir] = "stack is wanted by a selected stack"
+	if s.RunOrder {
+		// The run order lists the stacks that run runs: add the stacks that
+		// the selected stacks want, as run does.
+		stacks, err = s.engine.StackManager().AddWantedOf(stacks)
+		if err != nil {
+			return errors.E(err, "adding wanted stacks")
+		}
+		for _, st := range stacks {
+			dir := st.Dir().String()
+			if _, ok := reasons[dir]; !ok {
+				reasons[dir] = "stack is wanted by a selected stack"
+			}
 		}
 	}
 

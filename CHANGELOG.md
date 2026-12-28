@@ -86,8 +86,8 @@ This release has breaking changes, see **Changed**.
 - Reduce the size of the `terramate` and `terramate-ls` binaries by about 24 MB each.
 - `run --no-recursive` and `script run --no-recursive` load the configuration of all stacks, as the other ways of selecting stacks already do.
   An invalid `stack` block in any stack, e.g. a `watch` entry that is a directory, now fails them, also when it is not the stack in the current directory.
-- `list` adds the stacks that the selected stacks want, through `stack.wants` and `stack.wanted_by`, as `run` already does.
-  `list --changed --why` gives them the reason `stack is wanted by a selected stack`.
+- `list --run-order` adds the stacks that the selected stacks want, through `stack.wants` and `stack.wanted_by`, as `run` runs them.
+  `list --run-order --why` gives them the reason `stack is wanted by a selected stack`. `list` without `--run-order` does not add them.
 
 ### Fixed
 

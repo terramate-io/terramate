@@ -27,7 +27,7 @@ func TestListChangedWhyOfWantedStacks(t *testing.T) {
 	s.Git().CommitAll("change a")
 
 	cli := NewCLI(t, s.RootDir())
-	AssertRunResult(t, cli.Run("list", "--changed", "--why"), RunExpected{
+	AssertRunResult(t, cli.Run("list", "--changed", "--run-order", "--why"), RunExpected{
 		Stdout: nljoin(
 			"a - stack has unmerged changes",
 			"b - stack is wanted by a selected stack",
@@ -50,11 +50,11 @@ func TestNoSelectedStacksLoadNoStacks(t *testing.T) {
 	s.Git().CheckoutNew("no-change")
 
 	cli := NewCLI(t, s.RootDir())
-	AssertRunResult(t, cli.Run("list", "--changed"), RunExpected{})
+	AssertRunResult(t, cli.Run("list", "--changed", "--run-order"), RunExpected{})
 	AssertRunResult(t, cli.Run("run", "-X", "--quiet", "--changed", "--", HelperPath, "stack-abs-path", s.RootDir()), RunExpected{})
 }
 
-func TestListOfWantedStacksIsSortedByPath(t *testing.T) {
+func TestListAddsWantedStacksOnlyWithRunOrder(t *testing.T) {
 	t.Parallel()
 
 	s := sandbox.New(t)
@@ -68,8 +68,6 @@ func TestListOfWantedStacksIsSortedByPath(t *testing.T) {
 	cli := NewCLI(t, filepath.Join(s.RootDir(), "m"))
 	AssertRunResult(t, cli.Run("list"), RunExpected{
 		Stdout: nljoin(
-			"../a",
-			"../b",
 			".",
 			"n",
 		),
