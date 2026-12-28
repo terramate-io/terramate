@@ -180,12 +180,6 @@ func validateSet(field string, set []string) error {
 	return nil
 }
 
-// AppendBefore appends the path to the list of stacks that must run after this
-// stack.
-func (s *Stack) AppendBefore(path string) {
-	s.Before = append(s.Before, path)
-}
-
 // String representation of the stack.
 func (s *Stack) String() string { return s.Dir.String() }
 
