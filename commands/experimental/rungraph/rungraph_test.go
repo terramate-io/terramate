@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/madlambda/spells/assert"
 	"github.com/terramate-io/terramate/config"
 	"github.com/terramate-io/terramate/project"
 	"github.com/terramate-io/terramate/run/dag"
@@ -29,9 +30,7 @@ func TestDrawGraphDrawsEachStackOnce(t *testing.T) {
 			ids[i] = dag.ID(a)
 		}
 		st := &config.Stack{Dir: project.NewPath(dir), Name: dir}
-		if err := graph.AddNode(dag.ID(dir), st, nil, ids); err != nil {
-			t.Fatal(err)
-		}
+		assert.NoError(t, graph.AddNode(dag.ID(dir), st, nil, ids))
 	}
 	add("/d0")
 	for i := 1; i <= levels; i++ {
@@ -56,15 +55,14 @@ func TestDrawGraphDrawsEachStackOnce(t *testing.T) {
 		done <- result{edges: strings.Count(g.String(), "->")}
 	}()
 
+	var r result
+	finished := false
 	select {
-	case r := <-done:
-		if r.err != nil {
-			t.Fatal(r.err)
-		}
-		if want := 4 * levels; r.edges != want {
-			t.Fatalf("got %d edges, want %d", r.edges, want)
-		}
+	case r = <-done:
+		finished = true
 	case <-time.After(30 * time.Second):
-		t.Fatal("drawing the graph did not finish: stacks are drawn once per path")
 	}
+	assert.IsTrue(t, finished, "drawing the graph did not finish: stacks are drawn once per path")
+	assert.NoError(t, r.err)
+	assert.EqualInts(t, 4*levels, r.edges, "edges")
 }
