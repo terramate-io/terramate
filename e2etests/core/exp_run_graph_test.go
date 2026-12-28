@@ -4,6 +4,7 @@
 package core_test
 
 import (
+	"path/filepath"
 	"testing"
 
 	. "github.com/terramate-io/terramate/e2etests/internal/runner"
@@ -326,6 +327,101 @@ func TestOrderGraphAfter(t *testing.T) {
 			s.BuildTree(tc.layout)
 			cli := NewCLI(t, s.RootDir())
 			AssertRunResult(t, cli.StacksRunGraph(), tc.want)
+		})
+	}
+}
+
+func TestOrderGraphOfNestedAndConnectedStacks(t *testing.T) {
+	t.Parallel()
+
+	type testcase struct {
+		name   string
+		layout []string
+		wd     string
+		args   []string
+		want   string
+	}
+
+	for _, tc := range []testcase{
+		{
+			// One edge per nesting level: p runs before g through c, so the
+			// graph has no p -> g edge.
+			name: "nested stacks get one edge from the nearest parent stack",
+			layout: []string{
+				"s:p",
+				"s:p/c",
+				"s:p/c/g",
+				`s:z:before=["/p/c/g"]`,
+			},
+			args: []string{"-l", "stack.dir"},
+			want: `digraph  {
+				n1[label="/p"];
+				n2[label="/p/c"];
+				n3[label="/p/c/g"];
+				n4[label="/z"];
+				n1->n2;
+				n2->n3;
+				n4->n3;
+			}`,
+		},
+		{
+			name: "a directory that is not a stack is skipped",
+			layout: []string{
+				"s:p",
+				"s:p/c/g",
+			},
+			args: []string{"-l", "stack.dir"},
+			want: `digraph  {
+				n1[label="/p"];
+				n2[label="/p/c/g"];
+				n1->n2;
+			}`,
+		},
+		{
+			name: "stacks connected to the stacks of the working directory are drawn",
+			layout: []string{
+				"s:p",
+				"s:p/c",
+				"s:p/c/g",
+				`s:z:before=["/p/c/g"]`,
+				"s:other",
+			},
+			wd:   "p/c/g",
+			args: []string{"-l", "stack.dir"},
+			want: `digraph  {
+				n1[label="/p"];
+				n2[label="/p/c"];
+				n3[label="/p/c/g"];
+				n4[label="/z"];
+				n1->n2;
+				n2->n3;
+				n4->n3;
+			}`,
+		},
+		{
+			name: "stacks with the same name are different nodes",
+			layout: []string{
+				"s:a/x",
+				`s:b/x:after=["/a/x"]`,
+			},
+			want: `digraph  {
+				n1[label="x"];
+				n2[label="x"];
+				n1->n2;
+			}`,
+		},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := sandbox.NoGit(t, true)
+			s.BuildTree(tc.layout)
+			cli := NewCLI(t, filepath.Join(s.RootDir(), tc.wd))
+			AssertRunResult(t, cli.StacksRunGraph(tc.args...), RunExpected{
+				Stdout:        tc.want,
+				FlattenStdout: true,
+			})
 		})
 	}
 }

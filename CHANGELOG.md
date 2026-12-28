@@ -113,6 +113,9 @@ This release has breaking changes, see **Changed**.
   For the same stacks, `list --run-order` now prints the order in which `run` without `--parallel` runs them.
   A cycle of `before` and `after` among stacks that are not selected now fails the command if it is connected to a selected stack, as it already did when all stacks were selected.
 - Fix `run --changed` and `script run --changed` failing on an invalid `stack` block, e.g. a `watch` entry that is a directory, when no stack changed.
+- Fix `experimental run-graph` drawing no edges from parent stacks to their nested stacks, and drawing stacks with the same name as one node.
+  It now draws the graph by which `list --run-order` and `run` order the stacks: one edge per stack named in `before` or `after`, and one edge from the nearest parent stack to each nested stack.
+  It also draws the stacks that connect to the stacks of the working directory through `before` and `after` in either direction.
 
 ## 0.17.4
 

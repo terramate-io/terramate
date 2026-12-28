@@ -16,6 +16,7 @@ import (
 	"github.com/terramate-io/terramate/engine"
 	"github.com/terramate-io/terramate/errors"
 	"github.com/terramate-io/terramate/printer"
+	"github.com/terramate-io/terramate/project"
 	"github.com/terramate-io/terramate/run"
 	"github.com/terramate-io/terramate/run/dag"
 	"github.com/terramate-io/terramate/stack"
@@ -73,32 +74,22 @@ func (s *Spec) Exec(_ context.Context, cli commands.CLI) error {
 	logger.Debug().Msg("Create new graph.")
 
 	dotGraph := dot.NewGraph(dot.Directed)
-	graph := dag.New[*config.Stack]()
-
-	visited := dag.Visited{}
 
 	filteredStacks, err := s.engine.FilterStacks(entries, engine.ByWorkingDir())
 	if err != nil {
 		return err
 	}
 
-	for _, e := range filteredStacks {
-		if _, ok := visited[dag.ID(e.Stack.Dir.String())]; ok {
-			continue
-		}
+	selected := make([]project.Path, len(filteredStacks))
+	for i, e := range filteredStacks {
+		selected[i] = e.Stack.Dir
+	}
 
-		if err := run.BuildDAG(
-			graph,
-			cfg,
-			e.Stack,
-			"before",
-			func(s config.Stack) []string { return s.Before },
-			"after",
-			func(s config.Stack) []string { return s.After },
-			visited,
-		); err != nil {
-			return errors.E(err, "building order tree")
-		}
+	// The graph by which list --run-order and run order the stacks, without
+	// the check for cycles: a cycle is drawn in red instead.
+	graph, err := run.BuildOrderGraph(cfg, selected)
+	if err != nil {
+		return errors.E(err, "building order tree")
 	}
 
 	for _, id := range graph.IDs() {
@@ -148,13 +139,14 @@ func generateDot(
 	stackval *config.Stack,
 	getLabel func(s *config.Stack) string,
 ) error {
-	descendant := dotGraph.Node(getLabel(stackval))
+	// Nodes are keyed by stack path: stacks can have the same label.
+	descendant := dotGraph.Node(stackval.Dir.String()).Label(getLabel(stackval))
 	for _, ancestor := range graph.AncestorsOf(id) {
 		s, err := graph.Node(ancestor)
 		if err != nil {
 			return errors.E(err, "generating dot file")
 		}
-		ancestorNode := dotGraph.Node(getLabel(s))
+		ancestorNode := dotGraph.Node(s.Dir.String()).Label(getLabel(s))
 
 		// we invert the graph here.
 
