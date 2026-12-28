@@ -84,6 +84,8 @@ This release has breaking changes, see **Changed**.
   `terramate create --all-terragrunt` still reports it.
 - Hide the deprecation warnings and log messages of Terragrunt.
 - Reduce the size of the `terramate` and `terramate-ls` binaries by about 24 MB each.
+- `run --no-recursive` and `script run --no-recursive` load the configuration of all stacks, as the other ways of selecting stacks already do.
+  An invalid `stack` block in any stack, e.g. a `watch` entry that is a directory, now fails them, also when it is not the stack in the current directory.
 
 ### Fixed
 
