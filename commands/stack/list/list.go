@@ -103,6 +103,21 @@ func (s *Spec) printStacksList(allStacks []stack.Entry) error {
 		reasons[entry.Stack.Dir.String()] = entry.Reason
 	}
 
+	if s.RunOrder {
+		// The run order lists the stacks that run runs: add the stacks that
+		// the selected stacks want, as run does.
+		stacks, err = s.engine.StackManager().AddWantedOf(stacks)
+		if err != nil {
+			return errors.E(err, "adding wanted stacks")
+		}
+		for _, st := range stacks {
+			dir := st.Dir().String()
+			if _, ok := reasons[dir]; !ok {
+				reasons[dir] = "stack is wanted by a selected stack"
+			}
+		}
+	}
+
 	// Apply dependency filters
 	stacks, err = s.engine.ApplyDependencyFilters(s.DependencyFilters, stacks, s.Target)
 	if err != nil {

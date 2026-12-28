@@ -529,6 +529,11 @@ func (m *Manager) StackByID(id string) (*config.Stack, bool, error) {
 
 // AddWantedOf returns all wanted stacks from the given stacks.
 func (m *Manager) AddWantedOf(scopeStacks config.List[*config.SortableStack]) (config.List[*config.SortableStack], error) {
+	if len(scopeStacks) == 0 {
+		// Nothing selected wants anything: load no stacks, as an unrelated
+		// stack must not fail an empty selection.
+		return scopeStacks, nil
+	}
 	wantsDag := dag.New[*config.Stack]()
 	allstacks, err := config.LoadAllStacks(m.root, m.root.Tree())
 	if err != nil {
