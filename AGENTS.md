@@ -285,10 +285,12 @@ go test -cover ./ls/...
 ### Benchmarks
 
 CI does not run the benchmarks on pull requests: on shared runners, their
-times vary more than a regression check can tell apart. A change to code that
-change detection, HCL parsing or evaluation, or code generation runs through
-comes with a comparison of the benchmarks of the packages that it changes, and
-of `./benchmarks/changed` for change detection:
+times vary more than a regression check can tell apart. A benchmark comparison
+is optional: the author of a pull request decides whether to add one, and a
+pull request without one is not incomplete. For a change to code that change
+detection, HCL parsing or evaluation, or code generation runs through, compare
+the benchmarks of the packages that it changes, and `./benchmarks/changed` for
+change detection:
 
 ```bash
 # Working tree against the merge base with origin/main
@@ -471,7 +473,7 @@ if !strings.HasPrefix(resolvedPath, s.workspace) {
 2. **Run race detector**: `go test -race ./ls/...`
 3. **Format code**: `make fmt`
 4. **Check linting**: `make lint/all`
-5. **Compare benchmarks**: for changes to performance-relevant code, `make bench/compare` (see Benchmarks)
+5. **Compare benchmarks** (optional, the author decides): `make bench/compare` (see Benchmarks)
 6. **Update documentation**: If adding features, update `ls/README.md`
 
 ### PR Title Format
@@ -489,7 +491,7 @@ test(ls): add tests for nested object navigation
 - **Why**: Problem being solved
 - **How**: Implementation approach
 - **Testing**: How it was tested
-- **Performance**: The `make bench/compare` output, for changes to performance-relevant code
+- **Performance** (optional, the author decides): The `make bench/compare` output
 - **Breaking changes**: If any
 
 ### Review Checklist
