@@ -24,12 +24,9 @@ jobs:
           - name: ubuntu
             value: "blacksmith-4vcpu-ubuntu-2404"
             parallel: 12
-          # Each package lints in its own golangci-lint, which type-checks
-          # the module from a cold cache. 12 of them at once overload
-          # the macOS runner: none finishes within the timeout.
-          - name: macos-15
-            value: "macos-15"
-            parallel: 6
+          # No macOS here: pull requests build for macOS in Release Dry Run
+          # and lint for it in Lint. The tests run on macOS after the merge,
+          # in ci-sync-deployment.yml.
 
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # pin@v4
