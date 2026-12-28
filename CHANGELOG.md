@@ -116,6 +116,7 @@ This release has breaking changes, see **Changed**.
 - Fix `experimental run-graph` drawing no edges from parent stacks to their nested stacks, and drawing stacks with the same name as one node.
   It now draws the graph by which `list --run-order` and `run` order the stacks: one edge per stack named in `before` or `after`, and one edge from the nearest parent stack to each nested stack.
   It also draws the stacks that connect to the stacks of the working directory through `before` and `after` in either direction.
+- Fix `experimental run-graph` taking time that doubles with each stack that has two paths to the same stack, so that a graph of a few dozen stacks never finished.
 
 ## 0.17.4
 

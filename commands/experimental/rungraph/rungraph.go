@@ -71,10 +71,6 @@ func (s *Spec) Exec(_ context.Context, cli commands.CLI) error {
 		return errors.E(err, "listing stacks to build graph")
 	}
 
-	logger.Debug().Msg("Create new graph.")
-
-	dotGraph := dot.NewGraph(dot.Directed)
-
 	filteredStacks, err := s.engine.FilterStacks(entries, engine.ByWorkingDir())
 	if err != nil {
 		return err
@@ -92,16 +88,11 @@ func (s *Spec) Exec(_ context.Context, cli commands.CLI) error {
 		return errors.E(err, "building order tree")
 	}
 
-	for _, id := range graph.IDs() {
-		val, err := graph.Node(id)
-		if err != nil {
-			return errors.E(err, "generating graph")
-		}
+	logger.Debug().Msg("Create new graph.")
 
-		err = generateDot(dotGraph, graph, id, val, getLabel)
-		if err != nil {
-			return err
-		}
+	dotGraph, err := drawGraph(graph, getLabel)
+	if err != nil {
+		return err
 	}
 
 	logger.Debug().
@@ -132,13 +123,43 @@ func (s *Spec) Exec(_ context.Context, cli commands.CLI) error {
 	return nil
 }
 
+// drawGraph draws the stacks of graph and the edges between them.
+func drawGraph(
+	graph *dag.DAG[*config.Stack],
+	getLabel func(s *config.Stack) string,
+) (*dot.Graph, error) {
+	dotGraph := dot.NewGraph(dot.Directed)
+	visited := map[dag.ID]bool{}
+	for _, id := range graph.IDs() {
+		val, err := graph.Node(id)
+		if err != nil {
+			return nil, errors.E(err, "generating graph")
+		}
+
+		err = generateDot(dotGraph, graph, id, val, getLabel, visited)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return dotGraph, nil
+}
+
 func generateDot(
 	dotGraph *dot.Graph,
 	graph *dag.DAG[*config.Stack],
 	id dag.ID,
 	stackval *config.Stack,
 	getLabel func(s *config.Stack) string,
+	visited map[dag.ID]bool,
 ) error {
+	// A stack can be reached through many paths: draw it and its ancestors
+	// once, or the work doubles with each stack that has two paths to the
+	// same ancestor.
+	if visited[id] {
+		return nil
+	}
+	visited[id] = true
+
 	// Nodes are keyed by stack path: stacks can have the same label.
 	descendant := dotGraph.Node(stackval.Dir.String()).Label(getLabel(stackval))
 	for _, ancestor := range graph.AncestorsOf(id) {
@@ -163,7 +184,7 @@ func generateDot(
 			continue
 		}
 
-		err = generateDot(dotGraph, graph, ancestor, s, getLabel)
+		err = generateDot(dotGraph, graph, ancestor, s, getLabel, visited)
 		if err != nil {
 			return err
 		}
